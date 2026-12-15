@@ -8,3 +8,5 @@ so editing a mod here (or pulling) updates it everywhere.
 - Herdr's own shipped mods are not here: Herdr replaces them on every start.
 - Backup files (*.bak*), generated type files (*.d.ts) and the herdr-nvim app build are left out.
 - session-bar comes from duat (it includes the Pi support); the other mods were identical on both machines.
+
+`services/` holds the background services a mod needs, with their installers and tests. sync-mods.sh only copies `mods/`, so nothing in `services/` reaches Herdr's mods folder. Currently: `services/claude-scheduler`.
