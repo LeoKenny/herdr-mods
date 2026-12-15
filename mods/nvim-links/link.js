@@ -1,4 +1,4 @@
-// Cmd-click (Ctrl-click) on a file path in a terminal opens it in the tab's
+// Ctrl-click (Cmd-click on macOS) on a file path in a terminal opens it in the tab's
 // herdr-nvim, at the line the path ends with (`src/app.ts:42`, `src/app.ts:42:7`,
 // `src/app.ts(42,7)`, `src/app.ts#L42`). Anything it can't open in nvim goes on
 // ("pass") to the next handler, then to Herdr's own opener: folders, missing
