@@ -40,6 +40,7 @@ EXCLUDES=(
   --exclude='*.bak*'
   --exclude='node_modules'
   --exclude='/app'          # herdr-nvim's local build, made per machine by its install command
+  --exclude='/bin/herdr-nvim' # herdr-nvim's wrapper, written per machine by its install.sh (paths differ)
 )
 
 sync_once() {
