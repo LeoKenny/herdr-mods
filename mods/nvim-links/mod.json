@@ -1,0 +1,5 @@
+{
+  "place": "none",
+  "title": "nvim links",
+  "link_handlers": [{ "kind": "file", "pattern": "." }]
+}
