@@ -27,7 +27,9 @@ export async function handleLink({ link, source }) {
   if (link.kind !== "file" || !source?.tab || source.machine) return "pass";
   const own = place(link.raw);
   const line = link.line ?? own.line;
-  const path = link.path ?? own.rest;
+  let path = link.path ?? own.rest;
+  // A relative path is relative to the terminal's folder.
+  if (path && !path.startsWith("/") && source.cwd) path = `${source.cwd.replace(/\/+$/, "")}/${path.replace(/^\.\//, "")}`;
   if (!path || !path.startsWith("/") || BINARY.test(path)) return "pass";
   try {
     const r = await exec("test", ["-f", path], { timeout: 5000 });
