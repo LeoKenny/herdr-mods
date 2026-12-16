@@ -1,0 +1,141 @@
+"""offline.py's session records: a closed session keeps the space it ran in.
+
+    python3 -m unittest discover -s tests
+"""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPT = os.path.join(HERE, "..", "..", "mods", "better-sidebar", "offline.py")
+
+A = "11111111-1111-4111-8111-111111111111"
+B = "22222222-2222-4222-8222-222222222222"
+
+
+class Records(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = self.tmp.name
+        self.env = dict(os.environ)
+        os.environ["HOME"] = self.home
+        os.environ["CLAUDE_OFFLINE_TMP"] = os.path.join(self.home, "tmp")
+        spec = importlib.util.spec_from_file_location("offline", SCRIPT)
+        self.off = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.off)
+        # Terminals and their spaces, as `hc get` reports them.
+        self.terms = {}
+        self.off.hc_get = lambda term: self.terms.get(term)
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.env)
+        self.tmp.cleanup()
+
+    def transcript(self, sid, cwd="/w"):
+        d = os.path.join(self.home, ".claude", "projects", "-w")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, sid + ".jsonl"), "w") as f:
+            f.write(json.dumps({"type": "user", "cwd": cwd, "entrypoint": "cli", "message": {"content": "hello"}}) + "\n")
+
+    def track(self, action, sid, term, space="sp1"):
+        self.terms[term] = {"labels": {"herdr.space": space}, "foreground": {"name": "zsh"}, "state": "live"}
+        os.environ["HC_TERMINAL_ID"] = term
+        sys.stdin = io.StringIO(json.dumps({"session_id": sid, "cwd": "/w"}))
+        try:
+            self.off.track(action)
+        finally:
+            sys.stdin = sys.__stdin__
+
+    def listing(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.off.listing()
+        return {s["id"]: s for s in json.loads(out.getvalue())["sessions"]}
+
+    def records(self, kind):
+        d = self.off.RECORDS if kind == "open" else self.off.CLOSED
+        return sorted(p[:-5] for p in os.listdir(d)) if os.path.isdir(d) else []
+
+    def test_a_clean_end_keeps_the_space(self):
+        self.transcript(A)
+        self.track("start", A, "t1", "sp9")
+        self.assertEqual(self.records("open"), [A])
+        self.track("end", A, "t1")
+        self.assertEqual(self.records("open"), [])
+        self.assertEqual(self.records("closed"), [A])
+        s = self.listing()[A]
+        self.assertEqual((s["kind"], s["space"]), ("closed", "sp9"))
+
+    def test_a_record_left_open_is_interrupted_with_its_space(self):
+        self.transcript(A)
+        self.track("start", A, "t1", "sp9")
+        self.terms["t1"]["foreground"] = {"name": "zsh"}
+        s = self.listing()[A]
+        self.assertEqual((s["kind"], s["space"]), ("interrupted", "sp9"))
+
+    def test_a_new_session_in_the_same_terminal_closes_the_old_record(self):
+        self.transcript(A)
+        self.transcript(B)
+        self.track("start", A, "t1", "sp9")
+        self.track("start", B, "t1", "sp9")
+        self.assertEqual(self.records("open"), [B])
+        self.assertEqual(self.records("closed"), [A])
+
+    def test_resuming_drops_the_closed_record(self):
+        self.transcript(A)
+        self.track("start", A, "t1", "sp1")
+        self.track("end", A, "t1")
+        self.track("start", A, "t2", "sp2")
+        self.assertEqual(self.records("closed"), [])
+        self.assertEqual(self.records("open"), [A])
+
+    def test_a_closed_record_lasts_as_long_as_its_transcript(self):
+        self.transcript(A)
+        self.track("start", A, "t1")
+        self.track("end", A, "t1")
+        for p in os.listdir(os.path.join(self.home, ".claude", "projects", "-w")):
+            os.remove(os.path.join(self.home, ".claude", "projects", "-w", p))
+        self.listing()
+        self.assertEqual(self.records("closed"), [])
+
+    def test_delete_removes_the_closed_record(self):
+        self.transcript(A)
+        self.track("start", A, "t1")
+        self.track("end", A, "t1")
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.off.delete(A)
+        self.assertEqual(self.records("closed"), [])
+
+    def test_close_keeps_the_session_as_closed_in_its_space(self):
+        self.transcript(A)
+        self.track("start", A, "t1", "sp9")
+        self.off.stop = lambda term: A
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.off.close("t1")
+        self.assertEqual(self.records("open"), [])
+        self.assertEqual(self.records("closed"), [A])
+        s = self.listing()[A]
+        self.assertEqual((s["kind"], s["space"]), ("closed", "sp9"))
+
+    def test_a_session_closed_before_records_has_no_space(self):
+        self.transcript(A)
+        self.assertEqual(self.listing()[A]["space"], "")
+
+    def test_outside_herdr_nothing_is_written(self):
+        os.environ.pop("HC_TERMINAL_ID", None)
+        sys.stdin = io.StringIO(json.dumps({"session_id": A}))
+        try:
+            self.off.track("start")
+        finally:
+            sys.stdin = sys.__stdin__
+        self.assertEqual(self.records("open"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
