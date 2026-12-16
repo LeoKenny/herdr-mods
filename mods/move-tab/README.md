@@ -1,0 +1,30 @@
+# Move tab
+
+Moves a Herdr tab, with its running terminals, to another space on the same machine, or to a
+new space. Open the mod on the focused tab. On this machine it is bound to `ctrl-shift-m` in
+`keys.json` (the binding is local config, not part of the repo). Type to filter, use ↑/↓ and Enter to pick, Esc to leave.
+
+Terminals keep running: each one is parked and relabelled into the target space, so Herdr adopts
+it there as a new tab. Splits and mod panes of the tab are not carried over.
+
+## Requirements
+
+- Herdr desktop app.
+- `~/.local/bin/herdr-move-tab`, a Python script that does the move. **It is not in this repo
+  yet**; it lives only in `~/.local/bin` on each machine.
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `main.js` | the popup: the source tab, the list of spaces, the filter |
+| `mod.json` | popup size and place |
+
+## Tests
+
+`tests/move-tab/rows.test.cjs` checks which spaces are offered: never the tab's own space, only
+spaces on the same machine, "New space" last, the filter, and a target passed in the props.
+
+## License
+
+MIT (see `LICENSE`).

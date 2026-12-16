@@ -1,0 +1,30 @@
+# nvim links
+
+Ctrl-click (Cmd-click on macOS) a file path in a terminal to open it in the tab's
+[herdr-nvim](../herdr-nvim), at the line the path names:
+
+- `src/app.ts:42`, `src/app.ts:42:7`, `src/app.ts(42,7)`, `src/app.ts#L42`
+
+Anything it can't open in nvim goes on to the next link handler, and then to Herdr's own
+opener: folders, missing files, binaries and archives, and paths on another machine.
+
+## Requirements
+
+- herdr-nvim installed on this machine (its wrapper is `mods/herdr-nvim/bin/herdr-nvim` under
+  the app home; the mod calls it to open the file).
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `link.js` | the handler: reads the line, checks the file, opens it |
+| `mod.json` | registers `link.js` as a handler for file links |
+
+## Tests
+
+`tests/nvim-links/link.test.cjs` checks the line forms, relative paths, the cases that pass on,
+and what happens when nvim fails.
+
+## License
+
+MIT (see `LICENSE`).
