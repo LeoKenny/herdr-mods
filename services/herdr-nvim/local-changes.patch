@@ -1,0 +1,412 @@
+diff -ruN a/mods/herdr-nvim/lib.js b/mods/herdr-nvim/lib.js
+--- a/herdr-app/mods/herdr-nvim/lib.js	2026-12-15 22:41:08.130428167 -0300
++++ b/mods/herdr-nvim/lib.js	2026-12-15 22:41:08.149678002 -0300
+@@ -10,6 +10,43 @@
+   return `${appHome()}/mods/herdr-nvim/bin/herdr-nvim`;
+ }
+ 
++// Remote spaces (local patch): a space, tab, pane or terminal of another
++// machine has a `machine/` prefix; on that machine its id is the bare part.
++// herdr-nvim reads the core of the machine it runs on, so for a remote tab
++// it runs there (`exec` with `on`), with bare ids, and the ids it answers
++// with get the prefix back.
++export function machineOf(id) {
++  const i = typeof id === "string" ? id.indexOf("/") : -1;
++  return i > 0 ? id.slice(0, i) : null;
++}
++
++export function bare(id) {
++  const m = machineOf(id);
++  return m ? id.slice(m.length + 1) : id;
++}
++
++function qualify(machine, id) {
++  return machine && typeof id === "string" && id && !id.includes("/") ? `${machine}/${id}` : id;
++}
++
++// Runs the helper with `args` here, or on `machine` (its own install there,
++// under that machine's home).
++export function runBin(args, machine = null) {
++  if (!machine) return exec(bin(), args);
++  return exec("sh", ["-c", 'exec "$HOME/.config/herdr-app/mods/herdr-nvim/bin/herdr-nvim" "$@"', "herdr-nvim", ...args], { on: machine });
++}
++
++// The ids in a remote answer (`toggle`, `app-preview`, `pick-file`), with
++// their machine prefix.
++function qualifyOut(machine, stdout) {
++  if (!machine) return stdout;
++  let out;
++  try { out = JSON.parse(stdout); } catch { return stdout; }
++  if (!out || typeof out !== "object") return stdout;
++  for (const key of ["terminal", "closed", "closed_preview", "pane"]) out[key] = qualify(machine, out[key]);
++  return JSON.stringify(out);
++}
++
+ // The focused tab as `herdr-nvim --ctx` takes it (parsed), or null without
+ // one. Capture it before any await: the person may switch tabs meanwhile.
+ export function place(f = focused()) {
+@@ -40,16 +77,20 @@
+ // wrong. No Neovim to start the tab's nvim with (exit 3): the card that
+ // offers to install it instead, unless `quiet`.
+ export async function nvim(command, args = [], tab = null, { quiet = false } = {}) {
+-  const ctx = tab ? JSON.stringify(tab) : context();
+-  if (!ctx) {
++  const at = tab ?? place();
++  if (!at) {
+     notify({ title: "herdr-nvim", body: "Open a tab first.", level: "warning" });
+     return null;
+   }
++  const machine = machineOf(at.tab) ?? machineOf(at.space);
++  const ctx = JSON.stringify(machine
++    ? { ...at, space: bare(at.space), tab: bare(at.tab), terminal: at.terminal ? bare(at.terminal) : null }
++    : at);
+   try {
+-    const r = await exec(bin(), [command, ...args, "--ctx", ctx]);
++    const r = await runBin([command, ...args, "--ctx", ctx], machine);
+     if (r.code === 0) {
+       noticeIn(r.stdout);
+-      return r.stdout;
++      return qualifyOut(machine, r.stdout);
+     }
+     if (r.code === 3) {
+       let missing = null;
+diff -ruN a/mods/herdr-nvim/ops.js b/mods/herdr-nvim/ops.js
+--- a/herdr-app/mods/herdr-nvim/ops.js	2026-12-15 22:41:08.130813038 -0300
++++ b/mods/herdr-nvim/ops.js	2026-12-15 22:41:08.148146409 -0300
+@@ -4,7 +4,7 @@
+ // where a path may go.
+ 
+ import { exec, focused, notify, readTextFile, setShared, shared, window } from "herdr";
+-import { bin, nvim } from "./lib.js";
++import { bin, nvim, runBin } from "./lib.js";
+ 
+ // The tab the tree works for: what `--ctx` takes. No folder: herdr-nvim
+ // finds where the tab works from its terminals (where its nvim starts). The
+@@ -49,8 +49,9 @@
+   return out === null ? null : JSON.parse(out);
+ }
+ 
+-export async function findFiles(root, query) {
+-  const r = await exec(bin(), ["app-find", "--root", root, "--query", query]).catch(() => null);
++// `machine`: the machine `root` is on (a remote space's), null for this one.
++export async function findFiles(root, query, machine = null) {
++  const r = await runBin(["app-find", "--root", root, "--query", query], machine).catch(() => null);
+   return r?.code === 0 ? JSON.parse(r.stdout).paths : [];
+ }
+ 
+@@ -87,7 +88,11 @@
+   return (await appConfig()).tree;
+ }
+ 
+-export async function systemOpen(path) {
++export async function systemOpen(path, machine = null) {
++  if (machine) {
++    notify({ title: "Cannot open", body: `${path} is on ${machine}; this computer's apps can't open it.`, level: "warning" });
++    return;
++  }
+   const opener = window()?.platform === "windows" ? "explorer.exe" : window()?.platform === "linux" ? "xdg-open" : "open";
+   const r = await exec(opener, [path]).catch((e) => ({ code: 1, stderr: String(e) }));
+   if (r.code !== 0) notify({ title: "Cannot open", body: r.stderr || path, level: "error" });
+diff -ruN a/mods/herdr-nvim/panel.js b/mods/herdr-nvim/panel.js
+--- a/herdr-app/mods/herdr-nvim/panel.js	2026-12-15 22:41:08.130966264 -0300
++++ b/mods/herdr-nvim/panel.js	2026-12-15 22:41:08.148904353 -0300
+@@ -2,6 +2,7 @@
+ // the commands the tab bar's Files button runs on it (mods/tabs/main.js).
+ 
+ import { panes, run, setShared, shared, terminals } from "herdr";
++import { bare, machineOf } from "./lib.js";
+ 
+ // The tab bar's Files button, on or off (`tree = "nvim"`: off; nvim and its
+ // own explorer are on cmd-e). The app's own setting for the tab bar's panel
+@@ -63,8 +64,13 @@
+ }
+ 
+ // The tab's live herdr-nvim terminals (nvim's screen in its pane).
++// A remote tab's nvim is labelled on its machine, with the bare tab id
++// (lib.js `bare`); its address carries the machine.
+ function nvimTerminals(tab) {
+-  return terminals().filter((t) => t.state === "live" && t.labels?.["herdr-nvim.sidebar"] === tab).map((t) => t.address);
++  const machine = machineOf(tab), id = bare(tab);
++  return terminals()
++    .filter((t) => t.state === "live" && t.labels?.["herdr-nvim.sidebar"] === id && machineOf(t.address) === machine)
++    .map((t) => t.address);
+ }
+ 
+ // The ones a pane of the tab shows: the tab's nvim pane.
+diff -ruN a/mods/herdr-nvim/preview.js b/mods/herdr-nvim/preview.js
+--- a/herdr-app/mods/herdr-nvim/preview.js	2026-12-15 22:41:08.131393867 -0300
++++ b/mods/herdr-nvim/preview.js	2026-12-15 22:41:08.148367190 -0300
+@@ -11,7 +11,8 @@
+ 
+ import { div, image } from "gpui-kit";
+ import { v_flex, TextView } from "gpui-base";
+-import { appHome, exec, panes, setShared, shared, theme, watchFolder } from "herdr";
++import { appHome, exec, panes, readTextFile, setShared, shared, theme, watchFolder } from "herdr";
++import { machineOf } from "./lib.js";
+ import * as fs from "fs/promises";
+ 
+ const KINDS = {
+@@ -83,13 +84,39 @@
+   }
+ }
+ 
++// A remote tab's file (local patch): read on its machine. Bytes come as
++// base64 text (exec's output is text).
++const B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++function fromBase64(s) {
++  const clean = s.replace(/[^A-Za-z0-9+/]/g, "");
++  const out = new Uint8Array(Math.floor((clean.length * 3) / 4));
++  let bits = 0, n = 0, o = 0;
++  for (let i = 0; i < clean.length; i++) {
++    bits = (bits << 6) | B64.indexOf(clean[i]);
++    n += 6;
++    if (n >= 8) { n -= 8; out[o++] = (bits >> n) & 0xff; }
++  }
++  return out.subarray(0, o);
++}
++
++async function readRemote(file, kind, on) {
++  if (kind === "markdown") {
++    const text = await readTextFile(file, { on });
++    if (text === null) throw new Error("gone");
++    return text;
++  }
++  const r = await exec("base64", [file], { on });
++  if (r.code !== 0) throw new Error(r.stderr);
++  return fromBase64(r.stdout);
++}
++
+ // {kind, text} / {kind, src}, or {error}.
+-async function load(file) {
++async function load(file, on = null) {
+   const kind = previewKind(file);
+   if (!kind) return { error: "Can't preview this kind of file." };
+   let data;
+   try {
+-    data = kind === "markdown" ? await readText(file) : await readBytes(file);
++    data = on ? await readRemote(file, kind, on) : kind === "markdown" ? await readText(file) : await readBytes(file);
+   } catch {
+     return { error: "The file is gone." };
+   }
+@@ -111,9 +138,18 @@
+     cx.spawn(async (cx) => {
+       // A changed path of the folder's root means "anything may have changed".
+       const ours = (changed) => !changed.length || changed.some((p) => p === this.file || p === dirname(this.file));
++      const on = machineOf(this.tab);
+       while (!this.closed) {
+-        this.shown = await load(this.file);
++        this.shown = await load(this.file, on);
+         cx.notify();
++        // Another machine's folder can't be watched from here: its size and
++        // time are looked at every 2 s, and it loads again when they change.
++        if (on) {
++          const stamp = async () => (await exec("stat", ["-c", "%Y %s", this.file], { on }).catch(() => null))?.stdout ?? null;
++          const was = await stamp();
++          while (!this.closed && (await cx.sleep(2000), await stamp()) === was);
++          continue;
++        }
+         while (!this.closed && !ours(await watchFolder(dirname(this.file))));
+       }
+     });
+diff -ruN a/mods/herdr-nvim/sync.js b/mods/herdr-nvim/sync.js
+--- a/herdr-app/mods/herdr-nvim/sync.js	2026-12-15 22:41:08.131763531 -0300
++++ b/mods/herdr-nvim/sync.js	2026-12-15 22:41:08.147932185 -0300
+@@ -186,7 +186,8 @@
+     if (prev?.files && !cur.files) t.keepAt = 0;
+     const want = wanted(cur, prev, {
+       native: shared("herdr-nvim.tree") !== "nvim",
+-      local: !spaces().find((s) => s.id === f.space)?.machine,
++      // Remote spaces too (local patch): lib.js runs herdr-nvim on their machine.
++      local: true,
+       kept: t.kept,
+       hidByTreeKey,
+     });
+diff -ruN a/mods/herdr-nvim/tree-model.js b/mods/herdr-nvim/tree-model.js
+--- a/herdr-app/mods/herdr-nvim/tree-model.js	2026-12-15 22:41:08.132188410 -0300
++++ b/mods/herdr-nvim/tree-model.js	2026-12-15 22:41:08.149134870 -0300
+@@ -33,9 +33,11 @@
+     this.showIgnored = false;
+   }
+ 
+-  reset(root) {
++  // `machine`: the machine the root is on (a remote space's), null for this one.
++  reset(root, machine = null) {
+     this.version = (this.version ?? 0) + 1;
+     this.root = root;
++    this.machine = machine;
+     this.marksAt = 0;
+     this.entries = new Map(); // folder -> [{name, dir}]
+     this.loads = new Map(); // folder -> the latest listing's number
+@@ -50,7 +52,7 @@
+   async load(folder) {
+     const root = this.root, seq = (this.loads.get(folder) ?? 0) + 1;
+     this.loads.set(folder, seq);
+-    const { entries, ignored } = await listFolder(folder);
++    const { entries, ignored } = await listFolder(folder, this.machine);
+     if (this.root !== root || this.loads.get(folder) !== seq) return false;
+     const same = (a, b) => a && a.length === b.length && a.every((e, i) => e.name === b[i].name && e.dir === b[i].dir);
+     const was = this.ignored.get(folder);
+@@ -69,7 +71,7 @@
+   async refreshMarks() {
+     const root = this.root;
+     this.marksAt = Date.now();
+-    const marks = await gitMarks(root);
++    const marks = await gitMarks(root, this.machine);
+     if (this.root === root) this.marks = marks;
+   }
+ 
+diff -ruN a/mods/herdr-nvim/tree-view.js b/mods/herdr-nvim/tree-view.js
+--- a/herdr-app/mods/herdr-nvim/tree-view.js	2026-12-15 22:41:08.132482552 -0300
++++ b/mods/herdr-nvim/tree-view.js	2026-12-15 22:41:08.149335060 -0300
+@@ -25,6 +25,18 @@
+ 
+ const HINT = "? keys";
+ 
++// A remote space's folder (local patch): watchFolder watches this machine
++// only, so a folder on another one is looked at again every so often (the
++// tree's listing; nvim's state file, more often). Returns what changed, as
++// watchFolder does: the path itself means "anything may have".
++const REMOTE_LIST_MS = 3000;
++const REMOTE_STATE_MS = 700;
++async function watchOn(path, machine, cx, every = REMOTE_LIST_MS) {
++  if (!machine) return watchFolder(path);
++  await cx.sleep(every);
++  return [path];
++}
++
+ // `/` finds once typing pauses this long, one search at a time.
+ const FIND_PAUSE_MS = 120;
+ 
+@@ -87,7 +99,7 @@
+     // Until the new tab's state file is known, none is read (the old tab's
+     // would put its file and folder in this one).
+     this.watching = null;
+-    if (next.machine || !next.cwd) {
++    if (!next.cwd) {
+       this.rootTab = next.tab;
+       this.tabRoot = null;
+       return this.setRoot(null, cx);
+@@ -127,10 +139,12 @@
+   // back to a tab) keeps the loop, the listing and the selection.
+   setRoot(root, cx) {
+     if (this.rootTab && root) this.roots.remember(this.rootTab, this.tabRoot, root);
+-    if (root && root === this.model.root && !this.error) return;
++    // The same path on another machine (/home/kenny on both) is another root.
++    const machine = this.place?.machine ?? null;
++    if (root && root === this.model.root && machine === this.model.machine && !this.error) return;
+     const gen = (this.rootGen = (this.rootGen ?? 0) + 1);
+     const keep = { hidden: this.model.showHidden, ignored: this.model.showIgnored };
+-    this.model.reset(root);
++    this.model.reset(root, machine);
+     Object.assign(this.model, { showHidden: keep.hidden, showIgnored: keep.ignored });
+     this.selected = 0;
+     this.picked.clear();
+@@ -142,7 +156,7 @@
+         await this.model.reload();
+         cx.notify();
+         while (this.rootGen === gen) {
+-          const changed = await watchFolder(root);
++          const changed = await watchOn(root, machine, cx);
+           if (this.rootGen !== gen) return;
+           // Hidden (Files closed): no listing or git status for every change
+           // (a build makes many); it catches up once when shown (`render`).
+@@ -191,6 +205,7 @@
+       if (this.currentGen !== gen) return;
+       this.watching = watch;
+       this.watchingTab = where.tab;
++      this.watchingOn = where.machine ?? null;
+       this.readTreeKey();
+       if (file) await this.reveal(file, cx);
+       if (!watch) return;
+@@ -199,7 +214,7 @@
+       // only for a new file or a new FocusGained.
+       let seen = await this.nvimState();
+       while (this.currentGen === gen) {
+-        const changed = await watchFolder(dirname(watch));
++        const changed = await watchOn(dirname(watch), where.machine, cx, REMOTE_STATE_MS);
+         if (this.currentGen !== gen) return;
+         // Its own file, or the temp file nvim renames over it.
+         if (changed.length && !changed.some((p) => p.startsWith(watch) || p === dirname(watch))) continue;
+@@ -219,7 +234,7 @@
+     // Only the shown tab's file: right after a switch the old one is no
+     // answer for this tab.
+     const ours = this.watching && this.watchingTab === this.place?.tab;
+-    const text = ours ? await readTextFile(this.watching).catch(() => null) : null;
++    const text = ours ? await readTextFile(this.watching, { on: this.watchingOn ?? null }).catch(() => null) : null;
+     try { return (text && JSON.parse(text)) || {}; } catch { return {}; }
+   }
+ 
+@@ -447,7 +462,7 @@
+       delete: (row, _rows, cx) => this.action("delete", row, cx),
+       yank: (row, _rows, cx) => this.action("yank", row, cx),
+       paste: (row, _rows, cx) => this.action("paste", row, cx),
+-      systemOpen: (row) => { if (row) systemOpen(row.abs); },
++      systemOpen: (row) => { if (row) systemOpen(row.abs, this.place?.machine ?? null); },
+       hidden: () => { this.model.showHidden = !this.model.showHidden; },
+       ignored: () => { this.model.showIgnored = !this.model.showIgnored; },
+       collapse: () => this.model.collapseAll(),
+@@ -501,7 +516,7 @@
+     do {
+       f.again = false;
+       const query = f.query;
+-      const results = query ? await findFiles(f.root, query) : [];
++      const results = query ? await findFiles(f.root, query, this.place?.machine ?? null) : [];
+       if (this.filter !== f) return;
+       if (!f.again) { f.results = results; this.selected = 0; cx.notify(); }
+     } while (f.again);
+@@ -616,8 +631,7 @@
+       this.scrolledTo = key;
+       this.scroll.scroll_to_item(this.selected);
+     }
+-    const empty = this.place?.machine ? `This space is on ${this.place.machine}; herdr-nvim runs nvim on this computer.`
+-      : this.error ?? (this.filter ? (this.filter.query ? "No match" : "Type to find a file") : !this.model.root ? "No folder" : this.model.entries.has(this.model.root) ? "No files" : "Loading files…");
++    const empty = this.error ?? (this.filter ? (this.filter.query ? "No match" : "Type to find a file") : !this.model.root ? "No folder" : this.model.entries.has(this.model.root) ? "No files" : "Loading files…");
+     return v_flex().id("herdr-nvim-files").size_full().min_h(0).rounded(10).overflow_hidden()
+       // The controller hands this tree the keyboard with `pane.go`, which
+       // needs it laid out: say when it is.
+diff -ruN a/mods/herdr-nvim/tree.js b/mods/herdr-nvim/tree.js
+--- a/herdr-app/mods/herdr-nvim/tree.js	2026-12-15 22:41:08.132590028 -0300
++++ b/mods/herdr-nvim/tree.js	2026-12-15 22:41:08.151619354 -0300
+@@ -15,8 +15,9 @@
+   + '[ "$#" -gt 0 ] && printf "%s\\0" "$@" | git -C "$dir" check-ignore -z --stdin 2>/dev/null; exit 0';
+ 
+ // {entries: folders first, then by name; ignored: the names git ignores}.
+-export async function listFolder(path) {
+-  const r = await exec("sh", ["-c", LIST, "herdr-nvim", path]);
++// `on`: the machine the folder is on (a remote space's), null for this one.
++export async function listFolder(path, on = null) {
++  const r = await exec("sh", ["-c", LIST, "herdr-nvim", path], { on });
+   if (r.code !== 0) throw new Error(r.stderr.trim() || `Cannot list ${path}`);
+   const fields = r.stdout.split("\0"), entries = [];
+   let i = 0;
+@@ -29,21 +30,22 @@
+ // A folder's repo top (null outside one).
+ const tops = new Map();
+ // Only a repo found is kept: a folder may become one (`git init`).
+-async function topOf(cwd) {
+-  if (!tops.has(cwd)) {
+-    const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd }).catch(() => null);
++async function topOf(cwd, on) {
++  const key = `${on ?? ""}:${cwd}`;
++  if (!tops.has(key)) {
++    const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
+     if (top?.code !== 0) return null;
+-    tops.set(cwd, top.stdout.trim());
++    tops.set(key, top.stdout.trim());
+   }
+-  return tops.get(cwd);
++  return tops.get(key);
+ }
+ 
+ // Absolute path -> "M" | "A" | "D" | "U" for files git reports, {} outside a repo.
+-export async function gitMarks(cwd) {
+-  const top = await topOf(cwd);
++export async function gitMarks(cwd, on = null) {
++  const top = await topOf(cwd, on);
+   if (!top) return {};
+   // Writes nothing under .git, so the folder watch doesn't fire again.
+-  const status = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal"], { cwd }).catch(() => null);
++  const status = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=normal"], { cwd, on }).catch(() => null);
+   const marks = {};
+   if (status?.code !== 0) return marks;
+   for (const entry of status.stdout.split("\0").filter(Boolean)) {

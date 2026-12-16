@@ -1,0 +1,11 @@
+--- a/mods/git/main.js	2026-12-15 22:43:01.377963219 -0300
++++ b/mods/git/main.js	2026-12-15 22:43:01.383367096 -0300
+@@ -12056,7 +12056,7 @@
+     this.refreshTimer = cx.timer.every(this.settings.refreshSeconds * 1000, (cx) => {
+       if (!this.active || !this.settings.autoRefresh)
+         return;
+-      this.fetchInBackground(cx);
++      // Local change: no timed fetch; Fetch and Pull still reach the remote.
+       this.refresh("changes", cx);
+     });
+   }
