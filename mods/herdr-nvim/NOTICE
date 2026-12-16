@@ -1,11 +1,12 @@
 herdr-nvim
-Copyright 2026 LeoKenny
+Upstream: Copyright (c) 2026 Adam Chmara, MIT (see LICENSE).
+Local changes to the upstream code are in services/herdr-nvim/local-changes.patch.
 
 Parts of this mod follow Herdr Desktop's shipped files mod
 (https://github.com/herdrdev/herdr-app). tree.js lists files the way that mod
 does, and tree-parts.js carries a workaround from herdr-app (commit 558cf56,
 issue #362). Those parts are noted in their own comments.
 
-Herdr Desktop is licensed under the Apache License, Version 2.0; its LICENSE,
-copied here by scripts/copy-herdr-notice.sh (sha256
-c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4), is LICENSE beside this file. Herdr Desktop has no NOTICE file of its own.
+Herdr Desktop is licensed under the Apache License, Version 2.0; its LICENSE is
+LICENSE-herdr-desktop beside this file, copied by scripts/copy-herdr-notice.sh (sha256
+c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4). Herdr Desktop has no NOTICE file of its own.
