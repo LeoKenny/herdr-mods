@@ -1,0 +1,10 @@
+file-icons
+Copyright (c) 2026 cybertron288
+
+This mod is based on Herdr Desktop's own files mod (https://github.com/herdrdev/herdr-app),
+restyled and given new features. Its icons are Material Icon Theme (MIT, copyright
+(c) 2025 Material Extensions), kept in LICENSE-material-icon-theme.txt.
+
+Herdr Desktop is licensed under the Apache License, Version 2.0; its LICENSE,
+copied here by scripts/copy-herdr-notice.sh (sha256
+c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4), is LICENSE beside this file. Herdr Desktop has no NOTICE file of its own.

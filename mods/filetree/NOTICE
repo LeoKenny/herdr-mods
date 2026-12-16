@@ -1,0 +1,8 @@
+filetree
+Copyright (c) 2026 cybertron288
+
+The tree is a port of claude-code-filetree (MIT, copyright (c) 2026 Kurt Buhler),
+and bridge.ts keeps its command parsing (a trimmed port of its hooks/git.ts).
+
+Icons (icons.js and the SVGs in mods/file-icons/icons) are Material Icon Theme
+(MIT, copyright (c) 2025 Material Extensions); see LICENSE-material-icon-theme.txt.

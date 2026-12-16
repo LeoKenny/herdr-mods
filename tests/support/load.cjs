@@ -15,6 +15,7 @@ function source(file) {
     .readFileSync(file, "utf8")
     .replace(/^import\s[\s\S]*?;\n/gm, "")
     .replace(/^export\s*\{[^}]*\}\s*;?\s*$/gm, "")
+    .replace(/^export\s+default\s+(?=\{)/gm, "const __default = ")
     .replace(/^export\s+default\s+/gm, "")
     .replace(/^export\s+/gm, "");
 }

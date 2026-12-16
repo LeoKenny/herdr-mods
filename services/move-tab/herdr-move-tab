@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Move a herdr-app tab, with its running terminals, to another space.
+
+usage: herdr-move-tab [--name NAME] [--no-follow] TAB_ID (SPACE_ID | new)
+
+Herdr has no cross-space tab move, but it adopts any terminal labelled
+herdr.space/herdr.tab it doesn't already show. So each terminal of the tab is
+parked (pane removed, process kept) and relabelled into the target space
+under a fresh tab id; "new" makes a fresh space id, which Herdr turns into a
+new space. Terminals keep running throughout. Same machine only. A tab's
+split arrangement and mod panes are not carried over.
+"""
+import argparse
+import json
+import secrets
+import subprocess
+import sys
+import time
+
+
+def sh(*args):
+    r = subprocess.run(args, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise SystemExit(f"{' '.join(args)}: {(r.stderr or r.stdout).strip()}")
+    return r.stdout
+
+
+def app_ls():
+    return json.loads(sh("herdr-app", "ls"))["spaces"]
+
+
+def labels(term):
+    return json.loads(sh("hc", "get", term, "--json")).get("labels") or {}
+
+
+def wait(cond, what, timeout=8.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return
+        time.sleep(0.1)
+    raise SystemExit(f"timed out waiting for {what}")
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Move a herdr-app tab to another space.")
+    ap.add_argument("tab")
+    ap.add_argument("dest", help='target space id, or "new" for a new space')
+    ap.add_argument("--name", help="name for the moved tab (default: keep a non-numeric name)")
+    ap.add_argument("--no-follow", action="store_true", help="don't switch to the moved tab")
+    a = ap.parse_args()
+
+    spaces = app_ls()
+    src = next((s for s in spaces if any(t["id"] == a.tab for t in s["tabs"])), None)
+    if not src:
+        sys.exit(f"no tab {a.tab}")
+    tab = next(t for t in src["tabs"] if t["id"] == a.tab)
+    if src.get("machine"):
+        sys.exit("tabs on other machines aren't supported yet")
+    if a.dest == "new":
+        dest = "sp" + secrets.token_hex(16)
+    else:
+        d = next((s for s in spaces if s["id"] == a.dest), None)
+        if not d:
+            sys.exit(f"no space {a.dest}")
+        if d.get("machine"):
+            sys.exit("can't move a tab to another machine")
+        if d["id"] == src["id"]:
+            sys.exit("the tab is already in that space")
+        dest = d["id"]
+
+    terms = [x["terminal"] for x in tab["terminals"] if x.get("terminal")]
+    if not terms:
+        sys.exit("that tab has no terminals to move")
+    name = a.name if a.name is not None else (None if tab["name"].isdigit() else tab["name"])
+    new_tab = "tb" + secrets.token_hex(16)
+
+    for t in terms:
+        sh("herdr-app", "do", "terminal.park", "--terminal", t)
+    # Parking finishes in the background and drops the labels; relabelling
+    # before that would be undone.
+    for t in terms:
+        wait(lambda: "herdr.tab" not in labels(t), f"{t} to park")
+    for t in terms:
+        sh("hc", "label", t, f"herdr.space={dest}", f"herdr.tab={new_tab}")
+
+    def landed():
+        for s in app_ls():
+            for tb in s["tabs"]:
+                if tb["id"] == new_tab:
+                    return len([x for x in tb["terminals"] if x.get("terminal")]) == len(terms)
+        return False
+
+    wait(landed, "Herdr to show the moved tab")
+    if name:
+        sh("herdr-app", "do", "tab.rename", "--id", new_tab, "--name", name)
+    if not a.no_follow:
+        sh("herdr-app", "do", "space.select", "--id", dest)
+        sh("herdr-app", "do", "tab.select", "--id", new_tab)
+    print(json.dumps({"space": dest, "tab": new_tab, "terminals": terms}))
+
+
+if __name__ == "__main__":
+    main()
