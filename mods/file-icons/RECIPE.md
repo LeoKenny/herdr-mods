@@ -93,7 +93,7 @@ It does not appear anywhere until a layout shows it, for example `{ "id": "files
   light: { fileNames: {…179}, fileExtensions: {…32}, folderNames: {…5} } }
 ```
 
-Keys are lowercase names; values are icon ids, meaning file names in `icons/` without `.svg`. A build script is not part of this folder; generate the tables from the `material-icon-theme` 5.40.0 package's icon definitions and its `light` section (names, extensions, folder names). Every id used must exist in `icons/`. A check found none missing, and every folder id has a `-open` file.
+Keys are lowercase names; values are icon ids, meaning file names in `icons/` without `.svg`. The generator is `mods/filetree/tools/build-icons.mjs`; it reads the `material-icon-theme` 5.40.0 package's `dist/material-icons.json` and writes both `icons.js` files (see filetree's RECIPE for the command). Every id used must exist in `icons/`. A check found none missing, and every folder id has a `-open` file.
 
 **`icon(path, isDir, isOpen, dark)` rules** (path is relative to the root, lowercased, split on `/`; light themes check `ICONS.light[table]` first, then the normal table):
 

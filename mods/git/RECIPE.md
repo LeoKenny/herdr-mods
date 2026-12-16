@@ -13,17 +13,21 @@ like `// src/git/diff.ts`. The modules, by area:
 - `src/ui/*`: the changes view, the explorer, the history graph, the command catalog and dialogs,
   the code view with syntax colours, the theme and widgets.
 
-## Important: the source is not in this repo
+## The source is vendored: `services/git/upstream`
 
-Only the built file is here. **The TypeScript source is not in this repo.** To change the mod, the
-project it was built from is needed; this repo can only replace the bundle. Until the source is
-added (for example under `mods/git/src/`), treat `main.js` as the thing to edit, and expect the
-next build to overwrite any change made to it directly.
+`main.js` here is JeHwanYoo/herdr-git-mods at v0.4.0 (MIT, Je-hwan Yoo), built, with one local
+change. The whole upstream project is in `services/git/upstream`, and `services/git/local-changes.patch`
+holds the change: it drops a timed background fetch in `src/git/`. The patch applies to the vendored
+`mods/git/main.js` and gives this repo's `main.js` byte for byte; `tests/git/vendor.test.cjs` checks it.
 
 ## Changing it
 
-- Edit the source and rebuild, then copy the output over `main.js`; run the smoke test.
-- If you edit `main.js` directly, keep the module comments: they are the only map of the file.
+- Edit the source in `services/git/upstream/src`, then `bun install` once and `bun run build`
+  there; the output is `services/git/upstream/mods/git/main.js`.
+- Our copy is that build plus the local patch. To keep the local change, re-apply
+  `services/git/local-changes.patch` to the new build, or drop the patch if upstream has a fix.
+- Copy the result to `mods/git/main.js`, then run `bun test` in `services/git/upstream` and the root tests.
+- If you edit `mods/git/main.js` directly, keep the module comments: they are the only map of the file.
 
 ## Checks
 
