@@ -20,10 +20,12 @@
   git runs there.
 - Only one git refresh runs at a time; a request during one is queued, not run in parallel.
 
-## Gaps
+## Dependencies
 
-- The Claude plugin should live in this repo (`session-bar/claude-plugin`), as `main.js` already
-  says. Until it does, a fresh machine has no source for it here.
+- The Claude plugin is `services/session-bar/claude-plugin`. `main.js` reads the file it writes;
+  the plugin and the mod must agree on that file's fields.
+- The "changed" chip opens filetree's Changed view (`mods/filetree`, which loads its icons from
+  `mods/file-icons/icons`).
 
 ## Checks
 

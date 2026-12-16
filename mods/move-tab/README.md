@@ -10,8 +10,8 @@ it there as a new tab. Splits and mod panes of the tab are not carried over.
 ## Requirements
 
 - Herdr desktop app.
-- `~/.local/bin/herdr-move-tab`, a Python script that does the move. **It is not in this repo
-  yet**; it lives only in `~/.local/bin` on each machine.
+- `herdr-move-tab`, a Python script in `services/move-tab/`. Run `services/move-tab/install.sh` on
+  each machine to put it in `~/.local/bin`, where the mod runs it.
 
 ## Files
 

@@ -15,11 +15,10 @@ Colours come from the theme.
 ## Requirements
 
 - Herdr desktop app, git.
-- The **session-bar Claude Code plugin** (`session-bar/claude-plugin`) installed in Claude Code.
-  The plugin is **not in this repo yet**: its source is in the marketplace clone at
-  `~/.claude/plugins/marketplaces/herdr-mods/session-bar/claude-plugin`.
-- The filetree mod, for the "changed" chip's view. It is not in this repo either (see the root
-  README).
+- The session-bar Claude Code plugin, in `services/session-bar/claude-plugin`. Install it in Claude
+  Code as a local plugin from that folder.
+- The filetree mod (`mods/filetree`, with `mods/file-icons`), for the "changed" chip's view. Both
+  are installed by `sync-mods.sh`.
 
 ## Files
 

@@ -17,11 +17,12 @@ and SVG files can be previewed in nvim's place.
 ## Requirements
 
 - Herdr desktop app.
-- Neovim on each machine that runs nvim tabs. The card in the mod offers to install it.
-- herdr-nvim's own install, which builds the app part and writes the wrapper
-  `mods/herdr-nvim/bin/herdr-nvim` on each machine. The wrapper is per machine and is not in the
-  repo (`sync-mods.sh` leaves `bin/` and `app/` alone). **The install script is not in this repo
-  yet.**
+- Neovim 0.10 or newer on each machine that runs nvim tabs. `services/herdr-nvim/app/bin/install-nvim.sh`
+  installs it (Homebrew, or Neovim's release into the user's data folder); the card in the mod offers
+  to run it.
+- herdr-nvim's app and wrapper, built and written per machine by its install command, which is not
+  in this repo yet. The app's Lua source is in `services/herdr-nvim/app/` (`lua/`, `plugin/`).
+  `sync-mods.sh` never copies the wrapper or the build.
 
 ## Files
 
