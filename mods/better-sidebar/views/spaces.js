@@ -571,7 +571,7 @@ export class Spaces {
     return (
       layout === "loading" ||
       (!layout && this.machines.some((k) => k.name === m && k.state === "connected")) ||
-      sp.some((s) => (s.machine ?? null) === m && !this.shown.has(s.id))
+      sp.some((s) => !s.kept && (s.machine ?? null) === m && !this.shown.has(s.id))
     );
   }
 
@@ -978,7 +978,7 @@ export class Spaces {
       .when((this.renderFrame?.sort ?? spaceSortOf()).id === "manual" && this.pressed === w.id && this.over !== w.id, (el) =>
         el.opacity(0.5),
       )
-      .on_mouse_down("right", () => this.menu(w))
+      .when(!w.kept, (el) => el.on_mouse_down("right", () => this.menu(w)))
       .child(this.rowTitle(w, g, tree, t))
       .when(hasPRLine, (el) => el.child(this.prLine(w, t, Boolean(tree))));
     if (this.pressed !== null && this.over === w.id && this.pressed !== w.id)
@@ -1007,6 +1007,8 @@ export class Spaces {
   // Press to select or start a drag; spaces only move within their machine.
   // The space's id is kept, not its place: the list may change under the press.
   withDragging(row, w) {
+    // A kept space is not one of Herdr's: it can't be selected, moved or dragged.
+    if (w.kept) return row;
     return row
       .on_mouse_down("left", () => {
         this.pressed = w.id;
@@ -1079,7 +1081,7 @@ export class Spaces {
       .gap(4)
       .when(w.active, (el) => el.bg(t.raised))
       .hover((s) => s.bg(t.hover))
-      .on_click(() => run("space.select", { id: w.id }))
+      .on_click(() => { if (!w.kept) run("space.select", { id: w.id }); })
       .child(
         div()
           .text_color(w.active ? t.foreground : t.muted)

@@ -327,9 +327,15 @@ export class Idle {
     const all = spaces();
     const old = s.space ? (s.machine ? `${s.machine}/${s.space}` : s.space) : null;
     const here = all.find((sp) => sp.id === focused()?.space);
-    const space = all.find((sp) => sp.id === old && mine(sp)) ?? (here && mine(here) ? here : all.find(mine));
-    if (space) run("tab.new", { space: space.id, folder, argv });
-    else run("space.new", { machine: s.machine ?? "", folder, argv });
+    // A space Herdr no longer lists is kept for its sessions: resuming makes a new space with
+    // its name, and the session's record moves there when it starts.
+    if (old && !all.some((sp) => sp.id === old)) {
+      run("space.new", { machine: s.machine ?? "", name: s.space_name || undefined, folder, argv });
+    } else {
+      const space = all.find((sp) => sp.id === old && mine(sp)) ?? (here && mine(here) ? here : all.find(mine));
+      if (space) run("tab.new", { space: space.id, folder, argv });
+      else run("space.new", { machine: s.machine ?? "", folder, argv });
+    }
     // Records without a session id are restored by hand only once.
     if (!s.id && s.record) this.offlineCall(s, ["forget", s.record]);
   }
@@ -633,21 +639,36 @@ export class Idle {
     return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : t.dim + "00");
   }
 
-  // Offline sessions: each one whose space is open goes to that space (grouped views
-  // only), the rest are homeless and go to the Offline group. Read once per frame.
+  // Offline sessions go under their space (grouped views only), open or not: a space Herdr
+  // no longer lists is kept for its sessions, as `kept` (id -> name, machine). Only sessions
+  // with no space at all are homeless and go to the Offline group. Read once per frame.
   placeOffline(byPriority, collapsed, sp = spaces()) {
     const offline = collapsed ? [] : this.offlineItems();
     const spaceIds = new Set(sp.map((s) => s.id));
     const bySpace = new Map();
     const homeless = [];
+    const kept = new Map();
     for (const s of offline) {
       const sid = spaceOf(s);
-      if (byPriority || !sid || !spaceIds.has(sid)) { homeless.push(s); continue; }
+      if (byPriority || !sid) { homeless.push(s); continue; }
+      if (!spaceIds.has(sid) && !kept.has(sid)) {
+        const folder = s.cwd_ok ? s.cwd : "";
+        kept.set(sid, { name: s.space_name || base(s.cwd) || "Unnamed", machine: s.machine ?? null, folder });
+      }
       let g = bySpace.get(sid);
       if (!g) bySpace.set(sid, (g = { ints: [], closed: [] }));
       (s.kind === "interrupted" ? g.ints : g.closed).push(s);
     }
-    return { bySpace, homeless };
+    return { bySpace, homeless, kept };
+  }
+
+  // Kept spaces as rows the Spaces tab draws like Herdr's own: no tabs, no focus, and no
+  // actions that need a space Herdr has (see `kept` in spaces.js).
+  keptSpaces(placed) {
+    return [...placed.kept].map(([id, k], i) => ({
+      id, index: 1e6 + i, name: k.name, named: true, folder: k.folder, machine: k.machine,
+      branch: null, active: false, status: null, tabs: [], kept: true,
+    }));
   }
 
   // A group's header; it folds the group. Folded, it says how many and the most urgent state.
@@ -923,7 +944,7 @@ export class Idle {
     const placed = this.placeOffline(byPriority, collapsed);
     const spaceNames = new Map(spaces().map((sp) => [sp.id, sp.name]));
     for (const sid of placed.bySpace.keys())
-      if (!groups.some((g) => g.id === `sp-${sid}`)) groups.push({ id: `sp-${sid}`, label: spaceNames.get(sid) || "", status: null, members: [], space: sid });
+      if (!groups.some((g) => g.id === `sp-${sid}`)) groups.push({ id: `sp-${sid}`, label: spaceNames.get(sid) || placed.kept.get(sid)?.name || "", status: null, members: [], space: sid });
     const groupRows = (g) => {
       const items = g.space && !byPriority ? this.spaceItems(t, g.space, placed, now) : [];
       const own = g.space && !byPriority ? placed.bySpace.get(g.space) : null;

@@ -12,9 +12,9 @@
 #                   mod runs it on every refresh; a record is dropped only once it is sent.
 #   track start|end the Claude Code SessionStart/SessionEnd hook that writes the records.
 #
-# Records: SessionStart writes sessions/<id>.json (terminal, folder, Herdr space). One left
-# there while its session isn't running means the session was cut off (Interrupted). A
-# clean SessionEnd moves it to closed/<id>.json, so a closed session keeps its space. A
+# Records: SessionStart writes sessions/<id>.json (terminal, folder, Herdr space and its name).
+# One left there while its session isn't running means the session was cut off (Interrupted).
+# A clean SessionEnd moves it to closed/<id>.json, so a closed session keeps its space. A
 # closed record lasts as long as its transcript.
 import glob, json, os, re, shlex, shutil, signal, subprocess, sys, time
 
@@ -131,18 +131,55 @@ def scan(path):
                     m["cwd"] = e["cwd"]
                 if not m["entry"] and e.get("entrypoint"):
                     m["entry"] = e["entrypoint"]
-                if t == "user" and not e.get("isMeta") and not e.get("isSidechain") and not m["prompt"]:
-                    m["prompt"] = prompt_text(e.get("message"))
-                    if m["prompt"]:
-                        m["user"] = True
+                if t == "user" and not e.get("isMeta") and not e.get("isSidechain"):
+                    # Any message counts, so worker sessions (whose first message is an agent
+                    # message, starting with "<") are listed too.
+                    m["user"] = True
+                    if not m["prompt"]:
+                        m["prompt"] = prompt_text(e.get("message"))
     except OSError:
         return None
     return m
 
 
-def closed_spaces(files):
-    """{session id: Herdr space} from the closed records; drops records whose transcript
-    is gone (Claude Code's own cleanup, or a delete elsewhere)."""
+def where_name(info):
+    """The Herdr space a terminal is in, by name: the first part of its `where` label."""
+    where = ((info or {}).get("labels") or {}).get("where") or ""
+    return where.split(" / ")[0].strip()
+
+
+def herdr_space_names():
+    """{Herdr space id: name} from the labels of every terminal, finished ones included, so a
+    space whose terminals have all finished still has the name it had."""
+    out = {}
+    exe = shutil.which("hc") or os.path.join(HOME, ".local/bin/hc")
+    try:
+        r = subprocess.run([exe, "ls", "--all", "--json"], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+        terms = json.loads(r.stdout).get("terminals", []) if r.returncode == 0 else []
+    except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
+        return out
+    for t in terms:
+        info = hc_get(t.get("address") or "") or {}
+        sp = (info.get("labels") or {}).get("herdr.space") or ""
+        name = where_name(info)
+        if sp and name and sp not in out:
+            out[sp] = name
+    return out
+
+
+def save_record(path, r):
+    try:
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(r, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def closed_spaces(files, name_of):
+    """{session id: (Herdr space, its name)} from the closed records; drops records whose
+    transcript is gone (Claude Code's own cleanup, or a delete elsewhere)."""
     out = {}
     for rp in glob.glob(os.path.join(CLOSED, "*.json")):
         sid = os.path.basename(rp)[:-5]
@@ -154,7 +191,7 @@ def closed_spaces(files):
             continue
         r = load(rp)
         if isinstance(r, dict) and r.get("space"):
-            out[sid] = r["space"]
+            out[sid] = (r["space"], name_of(rp, r, r["space"]))
     return out
 
 
@@ -195,7 +232,7 @@ def listing():
             st = os.stat(path)
         except OSError:
             return None
-        key = f"v2:{int(st.st_mtime)}:{st.st_size}"
+        key = f"v3:{int(st.st_mtime)}:{st.st_size}"
         c = cache.get(path)
         if not (isinstance(c, dict) and c.get("key") == key):
             c = {"key": key, "m": scan(path)}
@@ -214,6 +251,24 @@ def listing():
         if isinstance(s, dict) and s.get("bridgeSessionId"):
             bridges.add(bridge(s["bridgeSessionId"]))
     out, taken = [], set()
+
+    # A space's name for a record: the one it has, else the name herdr shows for the space
+    # now (its terminals' labels, finished ones too), else the folder. Saved to the record,
+    # so each record is looked up once.
+    lookup = []
+
+    def name_of(path, r, space, info=None):
+        if r.get("space_name"):
+            return r["space_name"]
+        name = where_name(info)
+        if not name:
+            if not lookup:
+                lookup.append(herdr_space_names())
+            name = lookup[0].get(space, "")
+        name = name or os.path.basename((r.get("cwd") or "").rstrip("/")) or "Unnamed"
+        r["space_name"] = name
+        save_record(path, r)
+        return name
 
     # Interrupted: restore records whose session isn't running.
     for rp in sorted(glob.glob(os.path.join(RECORDS, "*.json"))):
@@ -236,6 +291,8 @@ def listing():
             reason = f"terminal busy ({fg.get('name') or 'unknown'})"
         m = meta(files[sid]) if sid in files else None
         cwd = r.get("cwd") or (m or {}).get("cwd") or ""
+        space = r.get("space") or ((info or {}).get("labels") or {}).get("herdr.space", "")
+        here = info if ((info or {}).get("labels") or {}).get("herdr.space") == space else None
         out.append({
             "id": sid if UUID.match(sid) else "",
             "record": os.path.basename(rp)[:-5],
@@ -247,14 +304,15 @@ def listing():
             "cwd_ok": bool(cwd) and os.path.isdir(cwd),
             "updated": (m or {}).get("updated") or int(r.get("started", 0)) * 1000,
             "terminal": term,
-            "space": r.get("space") or ((info or {}).get("labels") or {}).get("herdr.space", ""),
+            "space": space,
+            "space_name": name_of(rp, r, space, here) if space else "",
             "reason": reason,
         })
         taken.add(sid)
 
     # Closed: every other transcript that isn't running, has a prompt someone typed,
     # and wasn't a headless (`claude -p`, SDK) run. Its space comes from its closed record.
-    spaces = closed_spaces(files)
+    spaces = closed_spaces(files, name_of)
     for sid, p in files.items():
         if sid in running or sid in taken:
             continue
@@ -270,7 +328,8 @@ def listing():
             "cwd": m["cwd"],
             "cwd_ok": bool(m["cwd"]) and os.path.isdir(m["cwd"]),
             "updated": m["updated"],
-            "space": spaces.get(sid, ""),
+            "space": spaces.get(sid, ("", ""))[0],
+            "space_name": spaces.get(sid, ("", ""))[1],
         })
 
     out.sort(key=lambda s: s["updated"], reverse=True)
@@ -514,6 +573,7 @@ def track(action):
                 "cwd": data.get("cwd") or os.getcwd(),
                 "started": int(time.time()),
                 "space": (info.get("labels") or {}).get("herdr.space", ""),
+                "space_name": where_name(info),
             }
             with open(os.path.join(RECORDS, sid + ".json"), "w") as f:
                 json.dump(entry, f)

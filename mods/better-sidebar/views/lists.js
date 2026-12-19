@@ -140,7 +140,8 @@ export class Lists {
       if (!n) return null;
       return this.foldButton(w.id, this.folded.has(w.id), n, t);
     };
-    const frame = this.spaces.createFrame({ sp: view.sp, ps: view.allPanes });
+    // Spaces Herdr no longer lists, kept for their sessions, come after its own.
+    const frame = this.spaces.createFrame({ sp: [...view.sp, ...this.idle.keptSpaces(placed)], ps: view.allPanes });
     const body = this.spaces.body(t, false, frame);
     setAgentOrder(order);
     return root.child(body);
