@@ -305,13 +305,19 @@ test("Spaces puts a space's interrupted sessions and a folded Closed row under i
     session("c3", "closed", "gone"),
     session("c4", "closed", ""),
   ]);
+  // A space Herdr no longer lists is kept as a row; it shows once its first sight is a moment old.
+  mod.spaces.born.gone = Date.now() - 2000;
   const root = mod.render();
   assert.deepEqual(offIds(root), [
     "space-shop", "ag-t1", "ag-t3", "off-|i1", "closed-shop",
     "space-docs", "ag-t2",
-    "off", "off-closed", "off-|c3", "off-|c4",
+    "space-gone", "closed-gone",
+    "off", "off-closed", "off-|c4",
   ]);
   assert.match(text(find(root, "closed-shop")), /Closed\s+2/);
+  assert.match(text(find(root, "closed-gone")), /Closed\s+1/);
+  find(root, "closed-gone").handlers.click({}, cx);
+  assert.ok(offIds(mod.render()).includes("off-|c3"));
   // Opened, its sessions follow it, and it stays open.
   find(root, "closed-shop").handlers.click({}, cx);
   const open = offIds(mod.render());
