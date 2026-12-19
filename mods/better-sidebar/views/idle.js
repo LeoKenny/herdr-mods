@@ -14,7 +14,6 @@ const SCRIPT = "mods/better-sidebar/offline.py";
 // claude.ai sessions; read-only, signs in with Claude Code's login (see claude_ai.py).
 const CLOUD = "mods/better-sidebar/claude_ai.py";
 const CLOUD_EVERY = 4; // timer ticks of 30 s: claude.ai every 2 minutes
-const RESTORE_WINDOW_MS = 20 * 60 * 1000; // a record waiting on its terminal is retried this long
 const bridgeOf = (id) => String(id ?? "").split("_").slice(1).join("_");
 const offKey = (s) => `${s.machine ?? ""}|${s.id || s.record}`;
 const base = (p) => (p ?? "").replace(/\/+$/, "").split("/").pop() || p || "";
@@ -270,20 +269,12 @@ export class Idle {
         this.src ??= await readTextFile(`${appHome()}/${SCRIPT}`);
         if (!this.src) return;
         const names = [null, ...machines().filter((m) => m.name && m.layout !== "unavailable").map((m) => m.name)];
-        // Restore cut-off sessions per machine. herdr-core brings terminals back after the window
-        // opens, so a pass can find them still missing: restore exits 2 then and is retried on
-        // the next refresh, for RESTORE_WINDOW_MS from its first try. Kept on globalThis so
-        // saving the mod (which re-runs init) doesn't restore again or restart the clock.
-        const restored = (globalThis.__idleAgentRestored ??= new Set());
-        const since = (globalThis.__idleAgentRestoreSince ??= new Map());
+        // Restore cut-off sessions per machine, on every refresh. A record is dropped once its
+        // session is typed into its terminal, so each one is resumed once; a record whose terminal
+        // isn't ready yet (herdr-core brings them back after a restart) is simply tried again.
         await Promise.all(names.map(async (on) => {
-          const key = on ?? "";
           try {
-            if (!restored.has(key)) {
-              if (!since.has(key)) since.set(key, Date.now());
-              const r = await exec("python3", ["-I", "-c", this.src, "restore"], { on, timeout: 60000 });
-              if (r.code === 0 || Date.now() - since.get(key) > RESTORE_WINDOW_MS) restored.add(key);
-            }
+            await exec("python3", ["-I", "-c", this.src, "restore"], { on, timeout: 60000 });
             const r = await exec("python3", ["-I", "-c", this.src, "list"], { on, timeout: 60000 });
             if (r.code !== 0) return;
             const d = JSON.parse(r.stdout);

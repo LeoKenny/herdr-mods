@@ -9,7 +9,7 @@
 #   forget <record> drops a restore record that has no session id.
 #   restore [--dry] resumes cut-off sessions in their terminals. Exits 2 while a record still
 #                   waits on its terminal (gone, busy, send failed), 0 when nothing waits. The
-#                   mod runs it after the window opens and again until it exits 0.
+#                   mod runs it on every refresh; a record is dropped only once it is sent.
 #   track start|end the Claude Code SessionStart/SessionEnd hook that writes the records.
 #
 # Records: SessionStart writes sessions/<id>.json (terminal, folder, Herdr space). One left
