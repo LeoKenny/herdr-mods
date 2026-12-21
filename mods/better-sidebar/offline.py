@@ -39,6 +39,13 @@ def load(path):
         return None
 
 
+def drop_record(path):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 def hc_get(term):
     exe = shutil.which("hc") or os.path.join(HOME, ".local/bin/hc")
     try:
@@ -283,6 +290,10 @@ def listing():
         if fg.get("name") == "claude":
             running.add(sid)  # Claude is up in that terminal again: online, not closed
             continue
+        if UUID.match(sid) and sid not in files:
+            # No transcript: no prompt was ever sent in that session, so there is nothing to resume.
+            drop_record(rp)
+            continue
         if info is None:
             reason = "terminal gone"
         elif fg.get("name") in SHELLS and info.get("state") == "live":
@@ -507,7 +518,8 @@ def restore(dry=False):
         r = load(rp)
         if isinstance(r, dict) and r.get("terminal"):
             by_term.setdefault(r["terminal"], []).append((rp, r))
-    done, kept = [], []
+    known = transcripts()
+    done, kept, dropped = [], [], []
     for term, group in sorted(by_term.items()):
         info = hc_get(term)
         fg = (info or {}).get("foreground") or {}
@@ -526,6 +538,13 @@ def restore(dry=False):
             kept.append({"terminal": term, "reason": "folder missing"})
             continue
         sid = newest.get("session_id") or ""
+        if UUID.match(sid) and sid not in known:
+            # Never resumed from here: its transcript is gone, so `claude --resume` would only fail.
+            if not dry:
+                for p, _ in group:
+                    drop_record(p)
+            dropped.append({"terminal": term, "session": sid})
+            continue
         cmd = f"cd {shlex.quote(cwd)} && " + (f"claude --resume {sid}" if UUID.match(sid) else "claude --continue")
         if not dry:
             ok, err = hc_send(term, cmd)
@@ -533,12 +552,9 @@ def restore(dry=False):
                 kept.append({"terminal": term, "reason": f"send failed: {err}"})
                 continue
             for p, _ in group:
-                try:
-                    os.remove(p)
-                except OSError:
-                    pass
+                drop_record(p)
         done.append({"terminal": term, "session": sid, "cwd": cwd})
-    print(json.dumps({"restored": done, "kept": kept, "dry": dry}))
+    print(json.dumps({"restored": done, "kept": kept, "dropped": dropped, "dry": dry}))
     return not dry and any(k["reason"].startswith(("terminal gone", "busy", "send failed")) for k in kept)
 
 

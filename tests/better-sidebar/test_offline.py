@@ -136,6 +136,46 @@ class Records(unittest.TestCase):
             sys.stdin = sys.__stdin__
         self.assertEqual(self.records("open"), [])
 
+    def test_a_record_without_a_transcript_is_not_listed_and_is_dropped(self):
+        # A session cut off before any prompt has no transcript: nothing to resume.
+        self.track("start", A, "t1", "sp9")
+        self.terms["t1"]["foreground"] = {"name": "zsh"}
+        self.assertNotIn(A, self.listing())
+        self.assertEqual(self.records("open"), [])
+
+    def point_record_at_home(self, sid, term):
+        path = os.path.join(self.off.RECORDS, sid + ".json")
+        with open(path) as f:
+            r = json.load(f)
+        r["cwd"] = self.home
+        with open(path, "w") as f:
+            json.dump(r, f)
+        self.terms[term].update(foreground={"name": "zsh"}, state="live", cwd=self.home)
+
+    def test_restore_never_types_a_resume_for_a_missing_transcript(self):
+        self.track("start", A, "t1", "sp9")
+        self.point_record_at_home(A, "t1")
+        sent = []
+        self.off.hc_send = lambda term, text: (sent.append(text), (True, ""))[1]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.off.restore()
+        self.assertEqual(sent, [])
+        self.assertEqual(json.loads(out.getvalue())["dropped"], [{"terminal": "t1", "session": A}])
+        self.assertEqual(self.records("open"), [])
+
+    def test_restore_still_resumes_a_session_with_a_transcript(self):
+        self.transcript(A)
+        self.track("start", A, "t1", "sp9")
+        self.point_record_at_home(A, "t1")
+        sent = []
+        self.off.hc_send = lambda term, text: (sent.append(text), (True, ""))[1]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.off.restore()
+        self.assertEqual(len(sent), 1)
+        self.assertIn(f"claude --resume {A}", sent[0])
+        self.assertEqual(self.records("open"), [])
+
 
 if __name__ == "__main__":
     unittest.main()
