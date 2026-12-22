@@ -99,9 +99,12 @@ export const args = {
   editStep: (id, n, text) => ["step", String(id), "edit", String(n), words(text)],
   removeStep: (id, n) => ["step", String(id), "rm", String(n)],
   remove: (id) => ["rm", String(id)],
-  link: (id, { take, ...link }) => ["link", String(id), ...(take ? ["--take"] : []),
+  link: (id, { take, started, ...link }) => ["link", String(id), ...(take ? ["--take"] : []),
+    ...(started ? ["--started"] : []),
     ...["terminal", "session", "cwd", "setup", "worktree"].filter((k) => link[k]).map((k) => `--${k}=${link[k]}`)],
   unlink: (id) => ["unlink", String(id)],
+  sessions: (id) => ["sessions", String(id)],
+  erase: (id, sessions) => ["erase", String(id), ...sessions.flatMap((s) => ["--session", s])],
 };
 
 // What waits for the user, by open space in Herdr's order. `read` has a machine's boards, or null when
@@ -247,4 +250,19 @@ export function ago(iso, now = Date.now()) {
   if (m < 60 * 24) return `${Math.floor(m / 60)}h ago`;
   if (m < 60 * 24 * 30) return `${Math.floor(m / 60 / 24)}d ago`;
   return iso.slice(0, 10);
+}
+
+// A session is known by its id, or by its terminal while it has none yet.
+export const keyOf = (row) => row.id || `terminal:${row.terminal}`;
+
+// Whether a card has any session at all: the trash button asks about them first.
+export const hasSessions = (card) => !!(card.session?.id || card.session?.terminal || card.sessions?.length);
+
+// Ticked at first: in Done only, and only the sessions the board started that are not working or waiting
+// for an answer and that no other unfinished card holds. In any other column nothing is ticked.
+export function ticksAtFirst(card, rows, stateOf) {
+  if (card.column !== "done") return new Set();
+  return new Set(rows
+    .filter((r) => r.started && !r.holder && !["working", "blocked"].includes(stateOf(r)))
+    .map(keyOf));
 }

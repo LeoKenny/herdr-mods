@@ -42,10 +42,31 @@ order of `cards` is the order inside each column. A card has:
 | `id`, `title`, `description`, `project`, `column` | `project` is a folder on the board's machine, or null |
 | `checklist` | `[{ text, done }]` |
 | `stuck`, `result`, `feedback` | why it is stuck, what the agent handed over, what you said when you sent it back |
-| `session` | null, or `{ terminal, id, cwd, setup, worktree, linked }`: `id` is Claude's conversation, `cwd` the folder it was started in; `setup` and `worktree` are only shown |
+| `session` | null, or `{ terminal, id, cwd, setup, worktree, linked, started }`: `id` is Claude's conversation, `cwd` the folder it was started in; `setup` and `worktree` are only shown; `started` is true when the board started it |
+| `sessions` | every session the card has had, the current one included: the same fields, and `role` (`plan` while the card was in Ideas or Tasks, else `work`). Cards from before it have none: their `session` is the only one known. A session is known by its `id`, or by its `terminal` until it has one |
 | `createdBy`, `fromCard`, `created`, `moved`, `history` | `createdBy` is `you` or `agent`; `fromCard` is the card whose agent filed it |
 
 Raise `VERSION` in the command and in `board.js` together when a change can't be read by the older one.
+A new field like `sessions` needs no new version: the old board is read as it is, and the command adds the field
+when it next changes the card.
+
+## Sessions and erasing them
+
+- `keep_session()` in the command records the current session in `sessions` wherever `session` changes: a
+  link, a new conversation after `/clear`, unlinking, taking a session from another card. Nothing else writes
+  `sessions`.
+- `kanban board erase` removes from the card and from every card the sessions it erased. It checks each one
+  on its own, in this order: the session is on the card; no other unfinished card holds it; Claude isn't running
+  (`~/.claude/sessions/<pid>.json` names it, and the pid is alive). Then it erases only what Claude keeps of the
+  conversation: `projects/<folder>/<id>.jsonl` and its folder, `file-history/<id>`, `session-env/<id>`, and
+  `<tmp>/claude-<uid>/<folder>/<id>`. Never the project's memory, the prompt history, worktrees or branches.
+- The mod ends a session before erasing it, and only when the terminal still runs that session's process
+  (`hc get`'s foreground pid is the one in the list). Otherwise the terminal is left alone and the command
+  reports the session as running.
+- Herdr: `pane.close` ends the program in the pane and closes the pane, and closes the tab when it was the last
+  one (checked with a throwaway tab). A Claude that ends leaves its shell in the tab, so a Claude that has ended
+  still needs its pane closed.
+- Agents can't erase: `board` is refused when `CLAUDECODE` is set.
 
 ## Rules that are easy to break
 
@@ -76,7 +97,7 @@ Raise `VERSION` in the command and in `board.js` together when a change can't be
 ## Checks
 
 ```sh
-node --test tests/kanban/*.test.cjs
+node --test tests/kanban/*.test.cjs tests/smoke/*.test.cjs
 python3 -I -m unittest discover -s tests/kanban
 herdr-app check mods/kanban
 ```

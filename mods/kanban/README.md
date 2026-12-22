@@ -31,7 +31,17 @@ started is kept first by the count in the sidebar (below), so without that block
   tells it to plan or do the card. A session has one unfinished card at a time. A board works only with
   the sessions of its own space, not with those of other spaces or machines.
 - **Review** cards have Accept and Send back. A card sent back goes to the top of Tasks.
-- **Done** shows the last 7 days; a button shows the rest.
+- **Done** shows the last 7 days; a button shows the rest. A card in Done has a **Delete sessions** button, and on its tile two buttons: **Delete sessions** (the same list, to erase only) and **Delete card** (the list in delete mode when it has sessions, else deletes the card at once).
+- **Delete sessions** opens every Claude session the card has had: the planning one and the work, started
+  by the board or linked by hand, and how each one is doing now. The board's own sessions are ticked; those
+  linked by hand, and those working or waiting for an answer, are not. A session that another unfinished card
+  holds is shown but can't be ticked. Confirming ends Claude in each ticked session, closes its pane (and its
+  tab, if nothing else is in it) and erases its saved conversation. That can't be undone, and the dialog says
+  so. What is written on the card stays. If a session can't be erased, the others still are, and the dialog
+  says which one and why.
+- **Deleting a card** (trash) that has sessions opens the same list first, in any column; nothing is ticked
+  unless the card is in Done. You can delete the card with its ticked sessions, or only the card. A card whose
+  sessions failed to delete is not deleted.
 - **Keys:** `n` new idea, `/` search, Esc closes one thing at a time, Ctrl-Enter confirms a long text.
 
 **The count in the sidebar** shows how many cards are in Review and Stuck, over all spaces and machines.
@@ -61,7 +71,9 @@ A session started from a card may run `kanban` without asking you each time; eve
 your Claude Code settings. An agent you link while it runs asks for permission as usual.
 
 `kanban board` is your side, for scripts: `kanban board ls` in a terminal of the space lists its board,
-`kanban board waiting` the cards in Review and Stuck of the whole machine. Agents are refused.
+`kanban board waiting` the cards in Review and Stuck of the whole machine. `kanban board sessions ID` lists
+a card's sessions and whether each can be erased; `kanban board erase ID --session S...` erases the chosen
+ones (their files only: the board ends them first). Agents are refused both.
 
 ### Cards move by themselves
 
@@ -107,6 +119,7 @@ doesn't move, `~/.config/herdr-app/data/kanban/boards/.hook-error` has the last 
 | `waiting.js` | the count in the sidebar and its list |
 | `store.js` | reads the board and runs the `kanban` command |
 | `session.js` | starts, resumes, links and talks to the session of a card |
+| `sessions.js` | the list of a card's sessions, and ending and erasing the chosen ones |
 | `start.js` | the session settings, the start dialog and the list of running sessions |
 | `ui.js`, `icons/` | buttons, fields and icons |
 
@@ -114,8 +127,9 @@ Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the m
 
 ## Tests
 
-`tests/kanban/board.test.cjs` (the logic), `tests/kanban/test_kanban.py` (the command) and
-`tests/kanban/install.test.cjs` (its installer).
+`tests/kanban/board.test.cjs` (the logic), `tests/kanban/test_kanban.py` and `tests/kanban/test_sessions.py`
+(the command, the second one for the sessions and erasing them: a temporary Claude folder, never the real one)
+and `tests/kanban/install.test.cjs` (its installer).
 
 ## License
 
