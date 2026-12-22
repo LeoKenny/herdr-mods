@@ -123,12 +123,17 @@ test("a session's tab is named after its card, cut between words", () => {
   assert.ok(tabName({ id: 3, title: "x".repeat(90) }).length <= 36);
 });
 
-test("the planning message only asks for `kanban agree` while the card is an idea", () => {
+// What the hook in the command looks for.
+const COMMAND = require("node:fs").readFileSync(require("node:path").join(__dirname, "..", "..", "services", "kanban", "kanban"), "utf8");
+const constant = (name) => COMMAND.match(new RegExp(`^${name} = "(.*)"$`, "m"))[1];
+
+test("the planning message only asks for the agreement while the card is an idea", () => {
   const idea = planTask({ id: 3, title: "Fix login", column: "ideas" });
   assert.match(idea, /#3 .*"Fix login"/);
-  assert.match(idea, /kanban agree/);
+  assert.ok(idea.includes(`"${constant("AGREE_QUESTION")}"`) && idea.includes(`"${constant("AGREE_ANSWER")}"`), "the words the hook knows");
+  assert.match(idea, /AskUserQuestion dialog, never in plain text/);
   assert.match(idea, /don't start the work/);
-  assert.doesNotMatch(planTask({ id: 3, title: "Fix login", column: "tasks" }), /kanban agree/);
+  assert.doesNotMatch(planTask({ id: 3, title: "Fix login", column: "tasks" }), /Do you agree/);
 });
 
 const DEFAULT = readSetup(null);
@@ -178,7 +183,8 @@ test("starting asks only when there is something to choose", () => {
 test("the work message says how to report, and goes on after a first try", () => {
   const first = workTask(card(1, "executing", { history: [{ to: "executing" }] }));
   assert.match(first, /^Do card #1/);
-  assert.match(first, /kanban review/);
+  assert.match(first, /AskUserQuestion dialog, never in plain text/);
+  assert.doesNotMatch(first, /kanban (start|stuck|review)/, "the hook moves the card");
   assert.doesNotMatch(first, /worktree/);
   assert.match(workTask(card(1, "executing", { history: [{ to: "executing" }, { to: "stuck" }, { to: "executing" }] }), "card-1-1111"), /^Go on with .*worktree named card-1-1111/);
 });

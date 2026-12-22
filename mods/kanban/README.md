@@ -49,17 +49,13 @@ A small program that owns the boards: every change goes through it, from the boa
 agents. You don't have to type it.
 
 Agents don't see the board. An agent whose session is linked to a card runs `kanban` to see that card
-and what it can do with it now, and can take it as far as Review. Only you accept, send back or delete.
+and how to write on it. Its session takes it as far as Review. Only you accept, send back or delete.
 
 | An agent runs | to |
 |---|---|
 | `kanban` | see its card |
 | `kanban edit`, `kanban step add\|done\|undo\|edit\|rm` | keep the title, description, project and steps up to date |
-| `kanban agree` | move an idea to Tasks, once you agreed |
-| `kanban start` | move the card to Executing, when you tell it to start or go on |
-| `kanban stuck "REASON"` | say that it can't go on without you |
-| `kanban review "RESULT"` | hand over the finished work |
-| `kanban idea "TITLE"` | file other work it found in Ideas |
+| `kanban idea "TITLE"` | file other work it found in Ideas; it isn't told about this unless you ask |
 
 A session started from a card may run `kanban` without asking you each time; everything else follows
 your Claude Code settings. An agent you link while it runs asks for permission as usual.
@@ -67,13 +63,33 @@ your Claude Code settings. An agent you link while it runs asks for permission a
 `kanban board` is your side, for scripts: `kanban board ls` in a terminal of the space lists its board,
 `kanban board waiting` the cards in Review and Stuck of the whole machine. Agents are refused.
 
+### Cards move by themselves
+
+A Claude Code hook (`kanban hook`) moves the card of a session. The session doesn't notice it and is told
+nothing about the board, only to write its card, to tick steps and to ask you everything with a dialog.
+
+| Column | What happens | The card goes to |
+|---|---|---|
+| Ideas | you answer "I agree" to "Do you agree with this plan?" | Tasks |
+| Executing | a dialog asks you something, or a permission prompt waits for about 6 seconds | Stuck |
+| Executing | the session stops, and every step is ticked or there are none | Review, with its last message as the result |
+| Executing | the session stops with open steps, or by an error | Stuck, with its last message as the reason |
+| Stuck | you answer, or write to the session | Executing |
+
+Everything else is yours: starting the work, accepting it and sending it back. A card stays in Executing
+when you press Esc, and while the session has work running in the background: a server that it leaves
+running keeps the card there. A card that you put in Stuck stays until you write to the session.
+
+The hook runs in every Claude session of the machine and does nothing in one without a card. If a card
+doesn't move, `~/.config/herdr-app/data/kanban/boards/.hook-error` has the last problem.
+
 ## Requirements
 
 - Herdr desktop app.
 - Claude Code (`claude`), to plan and do cards with it.
 - The `kanban` command (Python 3), in `services/kanban/`. Run `services/kanban/install.sh` on this
   machine, and on each other machine whose spaces should have a board; run it again on all of them after
-  an update. `kanban --help` and `kanban board --help` explain it.
+  an update. It also adds the hook to `~/.claude/settings.json`. `kanban --help` and `kanban board --help` explain it.
 
 ## Not there yet
 

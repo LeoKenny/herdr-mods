@@ -2,14 +2,11 @@
 """The task board of a Herdr space, from the command line.
 
 A board has six columns: Ideas, Tasks, Executing, Stuck, Review, Done. The user sees all of it in
-Herdr. An agent sees one card: the one linked to its session.
+Herdr. An agent sees one card: the one linked to its session. It writes the card; a Claude Code hook
+(`kanban hook`) moves it.
 
 For the agent working on a card:
   kanban                        your card, and what you can do with it now
-  kanban agree [NOTE]           Ideas -> Tasks, only once the user agreed to it
-  kanban start                  -> Executing, before you start or go back to the work
-  kanban stuck REASON           Executing -> Stuck
-  kanban review RESULT          Executing -> Review: what you did and where to look
   kanban step add TEXT...       add steps to the checklist
   kanban step done|undo N...    tick or untick steps
   kanban step edit N TEXT       reword a step
@@ -17,6 +14,11 @@ For the agent working on a card:
   kanban edit [--title T] [--desc D] [--project DIR]
   kanban idea TITLE [DESC] [--project DIR]
                                 file other work you found, in Ideas
+Where the hook isn't installed, an agent moves its card itself:
+  kanban agree [NOTE]           Ideas -> Tasks, only once the user agreed to it
+  kanban start                  -> Executing, before you start or go back to the work
+  kanban stuck REASON           Executing -> Stuck
+  kanban review RESULT          Executing -> Review: what you did and where to look
 Only the user accepts a card into Done, sends it back, or deletes it.
 
 For the user and the Herdr board: kanban board --help
@@ -29,10 +31,11 @@ import fcntl
 import json
 import os
 import re
-import subprocess
 import sys
-import tempfile
 from datetime import datetime, timezone
+
+# subprocess and tempfile are imported where they are used: the hook runs after every tool call of
+# every session, and mostly needs neither.
 
 VERSION = 1
 COLUMNS = ["ideas", "tasks", "executing", "stuck", "review", "done"]
@@ -49,27 +52,35 @@ PLAN = """\
   kanban edit [--title T] [--desc D] [--project DIR]
   kanban step add "TEXT" ["TEXT" ...]      also: step edit N "TEXT", step rm N"""
 
+# The hook sees a dialog, but not a question in plain text.
+ASK = "Ask the user everything with the AskUserQuestion dialog, never in plain text."
+
+# The dialog that ends the planning. The hook looks for this question and this answer.
+AGREE_QUESTION = "Do you agree with this plan?"
+AGREE_ANSWER = "I agree"
+
 NEXT = {
     "ideas": f"""\
 This is still an idea. Discuss it with the user and write on the card what you decide together.
 Don't start the work.
 {PLAN}
-  kanban agree                  once the user agrees to do it""",
+{ASK}
+When the plan is complete, show it and ask with the dialog exactly "{AGREE_QUESTION}", with the options
+"{AGREE_ANSWER}" and "Not yet".""",
     "tasks": f"""\
-Agreed, but not started. Don't work on it until the user tells you to start.
+Agreed, but not started. Don't work on it until the user starts it by moving the card to Executing.
 {PLAN}
-  kanban start                  when they do""",
-    "executing": """\
+{ASK}""",
+    "executing": f"""\
 Work on it now.
   kanban step done N            as you finish each step
-  kanban review "RESULT"        when it's finished: what you did and where to look
-  kanban stuck "REASON"         when you can't go on without the user""",
-    "stuck": """\
-Waiting for what the reason says.
-  kanban start                  once you can go on""",
-    "review": """\
-Waiting for the user to accept it.
-  kanban start                  if they ask you for changes""",
+{ASK}
+When everything is finished and checked, say what you did and where to look.""",
+    "stuck": f"""\
+Waiting for what the reason says. Go on once you can.
+  kanban step done N            as you finish each step
+{ASK}""",
+    "review": "Waiting for the user to accept it.",
     "done": "The user accepted it. There is nothing left to do on this card.",
 }
 
@@ -153,6 +164,8 @@ class Store:
         return boards
 
     def save(self, board):
+        import tempfile
+
         path = self.path(board["space"]["id"])
         fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=self.folder)
         try:
@@ -460,13 +473,11 @@ def agent_command(store, args):
     if command == "done":
         raise Refused(
             "not-yours",
-            'only the user accepts a card into Done; hand it over with: kanban review "RESULT"',
+            "only the user accepts a card into Done",
         )
     if command == "show":
         with my_card(store, change=False) as (_, card):
             print(render(card) + "\n\n" + NEXT[card["column"]])
-            if card["column"] != "done":
-                print('Other work you find: kanban idea "TITLE" "DESCRIPTION"')
         return
 
     if command == "idea":  # an agent whose card is done can still file what it found
@@ -511,19 +522,146 @@ def agent_move(board, card, command, args):
     return message + "\n" + NEXT[column]
 
 
+# --- The hook: Claude Code runs it, and it moves the card -----------------------------------------
+
+# A permission prompt can be a subagent's, so then its tools count as going on.
+PERMISSION = "Needs your permission"
+
+
+def terminal_info(timeout):
+    """What herdr-core knows of this terminal; {} without it."""
+    import subprocess
+
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    if not terminal:
+        return {}
+    try:
+        r = subprocess.run(["hc", "get", terminal, "--json"], capture_output=True, text=True, timeout=timeout)
+        info = json.loads(r.stdout)
+        return info if isinstance(info, dict) else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def permission_reason():
+    """Claude Code doesn't tell the hook what the permission is for; herdr-core knows."""
+    status = terminal_info(3).get("status") or {}
+    what = status.get("msg") if status.get("kind") == "permission" else None
+    return f"{PERMISSION}: {what}" if what else PERMISSION
+
+
+def agreed(event):
+    answers = (event.get("tool_response") or {}).get("answers")
+    return isinstance(answers, dict) and any(
+        question.strip() == AGREE_QUESTION and answer == AGREE_ANSWER for question, answer in answers.items()
+    )
+
+
+def hook_move(card, event):
+    """Where an event of its session moves a card, as (column, note); None leaves it.
+
+    The note can be a function, for one that takes time to find out.
+    """
+    name, tool, column = event.get("hook_event_name"), event.get("tool_name"), card["column"]
+    last = card["history"][-1] if card["history"] else {}
+    # A card that the user or the agent put in Stuck stays until the user writes to the session.
+    held = column == "stuck" and last.get("by") == "hook"
+    used_tool = name in ("PostToolUse", "PostToolUseFailure")
+
+    if column == "ideas":
+        return ("tasks", None) if used_tool and tool == "AskUserQuestion" and agreed(event) else None
+
+    if column == "executing":
+        if name == "PreToolUse" and tool == "AskUserQuestion":
+            asked = [q.get("question", "") for q in (event.get("tool_input") or {}).get("questions") or []]
+            return "stuck", "\n".join(filter(None, asked)) or "Asks you something."
+        if name == "Notification" and event.get("notification_type") == "permission_prompt":
+            return "stuck", permission_reason
+
+    if column == "stuck":
+        if name == "UserPromptSubmit":
+            return "executing", None
+        if held and used_tool and (not event.get("agent_id") or (card["stuck"] or "").startswith(PERMISSION)):
+            return "executing", None
+
+    if column == "executing" or held:
+        said = (event.get("last_assistant_message") or "").strip()
+        if name == "StopFailure":
+            return "stuck", said or event.get("error") or "Stopped by an error."
+        # With work in the background, or a wake-up planned, the session goes on by itself.
+        if name == "Stop" and not event.get("background_tasks") and not event.get("session_crons"):
+            if all(s["done"] for s in card["checklist"]):
+                return "review", said or "Finished."
+            return "stuck", said or "Stopped with open steps."
+    return None
+
+
+def hook_card(boards, terminal, session_id):
+    """The unfinished card of this conversation.
+
+    Stricter than own_card(): a `claude -p` that the session runs has the same terminal, and must not
+    move the card.
+    """
+    for board in boards:
+        for card in board["cards"]:
+            link = card.get("session")
+            if link and card["column"] != "done" and (
+                link.get("id") == session_id or (not link.get("id") and terminal and link.get("terminal") == terminal)
+            ):
+                return board, card
+    return None
+
+
+def hook(store):
+    """Handles one event, read from standard input."""
+    event = json.load(sys.stdin)
+    session_id = event.get("session_id")
+    terminal = os.environ.get("HC_TERMINAL_ID") or None
+    if not session_id:
+        return
+    if event.get("hook_event_name") == "SessionStart":  # after /clear: the same card, a new conversation
+        found = own_card(store.load_all(), terminal, session_id)
+        if event.get("source") == "clear" and found and found[1]["column"] != "done":
+            with store.edit(found[0]["space"]["id"]) as board:
+                find(board, found[1]["id"])["session"]["id"] = session_id
+        return
+
+    found = hook_card(store.load_all(), terminal, session_id)
+    move = found and hook_move(found[1], event)
+    if not move:
+        return
+    note = move[1]() if callable(move[1]) else move[1]
+    with store.edit(found[0]["space"]["id"]) as board:
+        card = find(board, found[1]["id"])
+        if not hook_move(card, event):  # it was moved in the meantime
+            return
+        card["session"]["id"] = session_id
+        if terminal:
+            card["session"]["terminal"] = terminal
+        if card["column"] == "stuck" and move[0] == "stuck":
+            card["stuck"] = note
+        else:
+            move_card(board, card, move[0], "hook", note)
+
+
+def run_hook():
+    """Never prints and never fails: either would reach the session. Errors go to a file."""
+    try:
+        with open(os.devnull, "w") as quiet, contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
+            hook(Store(boards_folder()))
+    except Exception as e:
+        with contextlib.suppress(OSError):
+            with open(os.path.join(boards_folder(), ".hook-error"), "w", encoding="utf-8") as f:
+                f.write(f"{now()} {type(e).__name__}: {e}\n")
+
+
 # --- Commands of the user, also run by the Herdr board -------------------------------------------
 
 
 def current_space():
-    terminal = os.environ.get("HC_TERMINAL_ID")
-    if terminal:
-        try:
-            r = subprocess.run(["hc", "get", terminal, "--json"], capture_output=True, text=True, timeout=10)
-            space = (json.loads(r.stdout).get("labels") or {}).get("herdr.space")
-            if space:
-                return space
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            pass
+    space = (terminal_info(10).get("labels") or {}).get("herdr.space")
+    if space:
+        return space
     raise Refused("bad-space", "run this in a Herdr terminal, or give --space ID")
 
 
@@ -679,6 +817,8 @@ def parser():
 
 
 def main():
+    if sys.argv[1:] == ["hook"]:
+        return run_hook()
     args = parser().parse_args()
     store = Store(boards_folder())
     as_json = args.command == "board" and args.json
