@@ -200,6 +200,7 @@ class Links(Case):
             shown = self.agent()
             self.assertIn("kanban edit [--title", shown, column)
             self.assertIn("kanban step add", shown, column)
+            self.assertIn("AskUserQuestion", shown, column)
             self.board("move", 1, "tasks")
 
     def test_linked_by_session_before_the_terminal_is_known(self):
@@ -263,6 +264,12 @@ class AgentSide(Case):
         self.assertEqual({h["by"] for h in card["history"][1:]}, {"agent"})
         self.assertEqual(card["history"][1]["note"], "the user said go")
 
+    def test_it_is_not_told_how_to_move_the_card(self):
+        self.linked("ideas")
+        for column in kanban.COLUMNS:
+            self.board("move", 1, column)
+            self.assertNotRegex(self.agent(), r"kanban (agree|start|stuck|review|idea)")
+
     def test_moves_that_are_not_an_agents(self):
         for i, (column, command) in enumerate([("ideas", ["start"]), ("ideas", ["review", "x"]), ("tasks", ["review", "x"]),
                                 ("tasks", ["agree"]), ("stuck", ["review", "x"]), ("review", ["agree"]),
@@ -318,6 +325,158 @@ class AgentSide(Case):
                          ("ideas", "agent", 1, self.home, None))
 
 
+def ask(question, answer=None):
+    """The question dialog, as Claude Code 2.1.355 reports it: opened, or answered."""
+    questions = {"questions": [{"question": question, "header": "Plan", "options": [], "multiSelect": False}]}
+    if answer is None:
+        return {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": questions}
+    answers = {**questions, "answers": {question: answer}}
+    return {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_input": answers, "tool_response": answers}
+
+
+def stop(said="All done, see main.js", **more):
+    return {"hook_event_name": "Stop", "last_assistant_message": said, "background_tasks": [], "session_crons": [], **more}
+
+
+PROMPT = {"hook_event_name": "UserPromptSubmit", "prompt": "go on"}
+PERMISSION = {"hook_event_name": "Notification", "notification_type": "permission_prompt", "message": "Claude needs your permission"}
+TOOL = {"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_input": {}, "tool_response": {}}
+FAILED = {**TOOL, "hook_event_name": "PostToolUseFailure"}
+ERROR = {"hook_event_name": "StopFailure", "error": "server_error", "last_assistant_message": "API Error: 500"}
+ESC = {"hook_event_name": "Interrupt", "reason": "stop"}
+AGREED = ask("Do you agree with this plan?", "I agree")
+
+
+class Hook(Case):
+    def hook(self, event, terminal="t1", session=A, **env):
+        r = self.run_kanban(["hook"], json.dumps({"session_id": session, **event}),
+                            CLAUDECODE="1", HC_TERMINAL_ID=terminal, **env)
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""), "the session never notices it")
+        self.assertFalse(os.path.exists(os.path.join(self.boards, ".hook-error")))
+        return self.card()["column"]
+
+    def put(self, column):
+        self.linked(column)
+        self.board("link", 1, "--terminal", "t1", "--session", A)
+
+    def steps(self, *done):
+        self.board("step", 1, "add", *(f"step {i}" for i in range(len(done))))
+        for i, d in enumerate(done, 1):
+            if d:
+                self.board("step", 1, "done", i)
+
+    def test_only_the_agreement_moves_an_idea(self):
+        self.put("ideas")
+        for event in (ask("Tea?"), ask("Tea?", "I agree"), ask("Do you agree with this plan?"), PERMISSION, TOOL, PROMPT, stop(), ERROR,
+                      ask("Do you agree with this plan?", "Not yet"), ask("Do you agree with this plan?", "I agree, but later")):
+            self.assertEqual(self.hook(event), "ideas", event)
+        self.assertEqual(self.hook(AGREED), "tasks")
+        self.assertEqual(self.card()["history"][-1]["by"], "hook")
+
+    def test_only_the_user_takes_a_card_out_of_tasks_review_and_done(self):
+        self.put("tasks")
+        for column in ("tasks", "review", "done"):
+            self.board("move", 1, column)
+            for event in (AGREED, ask("Tea?"), PERMISSION, TOOL, PROMPT, stop(), ERROR):
+                self.assertEqual(self.hook(event), column, event)
+
+    def test_a_question_is_stuck_until_it_is_answered(self):
+        self.put("executing")
+        self.assertEqual(self.hook(ask("Which port?")), "stuck")
+        self.assertEqual(self.card()["stuck"], "Which port?")
+        self.assertEqual(self.hook({**TOOL, "agent_id": "helper"}), "stuck", "a subagent in the background goes on")
+        self.assertEqual(self.hook(ask("Which port?", "80")), "executing")
+        self.assertIsNone(self.card()["stuck"])
+
+    def test_a_permission_prompt_is_stuck_until_the_tool_ran(self):
+        self.put("executing")
+        fake = os.path.join(self.home, "hc")
+        with open(fake, "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\necho \'{"status": {"kind": "permission", "msg": "approve Write: /a.txt"}}\'\n')
+        os.chmod(fake, 0o755)
+        self.assertEqual(self.hook(PERMISSION, PATH=f"{self.home}:/usr/bin:/bin"), "stuck")
+        self.assertEqual(self.card()["stuck"], "Needs your permission: approve Write: /a.txt")
+        self.assertEqual(self.hook(TOOL), "executing")
+        for ran in (FAILED, {**TOOL, "agent_id": "helper"}):
+            self.assertEqual(self.hook(PERMISSION), "stuck")
+            self.assertEqual(self.card()["stuck"], "Needs your permission", "without herdr-core")
+            self.assertEqual(self.hook(ran), "executing")
+
+    def test_a_stop_with_every_step_ticked_or_no_steps_is_finished(self):
+        self.put("executing")
+        self.assertEqual(self.hook(stop()), "review")
+        self.assertEqual(self.card()["result"], "All done, see main.js")
+        self.board("move", 1, "executing")
+        self.steps(True, True)
+        self.assertEqual(self.hook(stop("")), "review")
+
+    def test_a_stop_with_open_steps_is_stuck_until_the_user_writes(self):
+        self.put("executing")
+        self.steps(True, False)
+        self.assertEqual(self.hook(stop("Which port do you want?")), "stuck")
+        self.assertEqual(self.card()["stuck"], "Which port do you want?")
+        self.assertEqual(self.hook(PROMPT), "executing")
+        self.board("step", 1, "done", 2)
+        self.assertEqual(self.hook(stop()), "review")
+
+    def test_work_in_the_background_and_esc_are_not_the_end(self):
+        self.put("executing")
+        for event in (stop(background_tasks=[{"id": "b1", "status": "running"}]), stop(session_crons=[{"id": "c1"}]), ESC, TOOL, PROMPT):
+            self.assertEqual(self.hook(event), "executing", event)
+
+    def test_an_error_is_stuck(self):
+        self.put("executing")
+        self.assertEqual(self.hook(ERROR), "stuck")
+        self.assertEqual(self.card()["stuck"], "API Error: 500")
+        self.assertEqual(self.hook(PROMPT), "executing")
+
+    def test_a_denied_permission_stays_stuck_and_a_later_stop_counts(self):
+        self.put("executing")
+        self.hook(PERMISSION)
+        self.assertEqual(self.hook({**ESC, "reason": "permission_denied"}), "stuck")
+        self.assertEqual(self.hook(stop()), "review", "it went on without that tool")
+
+    def test_a_card_the_user_put_in_stuck_waits_for_the_user(self):
+        self.put("executing")
+        self.board("move", 1, "stuck", "--note", "wait for Dana")
+        for event in (TOOL, stop(), ERROR):
+            self.assertEqual(self.hook(event), "stuck", event)
+        self.assertEqual(self.card()["stuck"], "wait for Dana")
+        self.assertEqual(self.hook(PROMPT), "executing")
+
+    def test_other_sessions_do_not_move_the_card(self):
+        self.put("executing")
+        self.assertEqual(self.hook(stop(), terminal="t9", session=B), "executing")
+        self.assertEqual(self.hook(stop(), session=B), "executing", "a `claude -p` that the session runs has its terminal")
+
+    def test_a_linked_terminal_is_taken_by_its_session(self):
+        self.linked()
+        self.assertEqual(self.hook(stop()), "review")
+        self.assertEqual(self.card()["session"]["id"], A)
+
+    def test_the_card_stays_with_the_terminal_after_clear(self):
+        self.put("executing")
+        self.hook({"hook_event_name": "SessionStart", "source": "startup"}, session=B)
+        self.assertEqual(self.card()["session"]["id"], A)
+        self.hook({"hook_event_name": "SessionStart", "source": "clear"}, session=B)
+        self.assertEqual(self.hook(stop(), session=B), "review")
+
+    def test_what_moves_nothing_writes_nothing(self):
+        self.put("executing")
+        path = os.path.join(self.boards, "sp1.json")
+        before = os.stat(path).st_mtime_ns
+        self.hook(TOOL)
+        self.hook(PROMPT)
+        self.assertEqual(os.stat(path).st_mtime_ns, before)
+
+    def test_a_problem_goes_to_a_file_not_to_the_session(self):
+        self.put("executing")
+        r = self.run_kanban(["hook"], "not json", HC_TERMINAL_ID="t1")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        with open(os.path.join(self.boards, ".hook-error"), encoding="utf-8") as f:
+            self.assertIn("JSONDecodeError", f.read())
+
+
 class Storage(Case):
     def test_simultaneous_writes_all_land(self):
         self.linked()
@@ -357,7 +516,7 @@ class CommandLine(Case):
         r = subprocess.run([sys.executable, "-I", SCRIPT, "--help"], env=self.env(), capture_output=True, text=True,
                            timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("kanban review RESULT", r.stdout)
+        self.assertIn("kanban step add TEXT", r.stdout)
         self.assertEqual(self.run_kanban(["board", "--help"]).returncode, 0)
 
     def test_the_users_text_output(self):

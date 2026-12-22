@@ -214,14 +214,18 @@ export function asksToStart(card, state, busy, work) {
   return !wasStarted(card) && !!card.session.setup && card.session.setup !== work;
 }
 
-// The first message of a planning session. `kanban` itself tells the agent how to change the card.
+// The hook of the `kanban` command moves the card. It sees a dialog, but not a question in plain text,
+// and it looks for exactly this agreement (AGREE_QUESTION and AGREE_ANSWER in the command).
+const ASK = "Ask me everything with the AskUserQuestion dialog, never in plain text. ";
+
+// The first message of a planning session. `kanban` itself tells the agent how to write the card.
 export function planTask(card) {
   const agreed = card.column === "ideas"
-    ? "When I say I agree with the plan, run `kanban agree`. "
+    ? "When the plan is complete, show it to me and ask with the dialog exactly \"Do you agree with this plan?\", with the options \"I agree\" and \"Not yet\". "
     : "";
-  return `Help me plan card #${card.id} of my Kanban board, "${card.title}". Run \`kanban\` to read it and to see how to change it. `
+  return `Help me plan card #${card.id} of my Kanban board, "${card.title}". Run \`kanban\` to read it and to see how to write on it. `
     + "Look up what you need first, then ask me questions, one at a time and the most important first, until it is clear what "
-    + "should be done, why, and how we will know it is finished. As we decide things, write them on the card: a clear title, "
+    + "should be done, why, and how we will know it is finished. " + ASK + "As we decide things, write them on the card: a clear title, "
     + "the description, the project folder and the steps. "
     + `${agreed}This is only planning: don't start the work and don't change any files.`;
 }
@@ -232,8 +236,8 @@ export function workTask(card, worktree) {
   return `${again ? "Go on with" : "Do"} card #${card.id} of my Kanban board, "${card.title}". I moved it to Executing, so start now. `
     + "Run `kanban` to read it: what to do, the steps, and what I said if I sent it back. "
     + (worktree ? `Another card is being worked on in the same folder, so first create a git worktree named ${worktree} and work there. ` : "")
-    + "Tick each step when it is finished. If you can't go on without me, run `kanban stuck \"REASON\"`. "
-    + "When it is finished and checked, run `kanban review \"RESULT\"`: what you did and where to look.";
+    + "Tick each step when it is finished. " + ASK
+    + "When everything is finished and checked, say what you did and where to look.";
 }
 
 export function ago(iso, now = Date.now()) {

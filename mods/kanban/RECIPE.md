@@ -6,6 +6,9 @@
   from the mod, goes through it: it holds the rules, takes a lock and replaces the file in one step.
   `kanban ...` is an agent's side and works on the card linked to its session; `kanban board ...` is
   the user's side and is refused when `CLAUDECODE` is set.
+- **The hook** (`kanban hook`, in the same file) gets the events of every Claude session on standard input.
+  `hook_move()` is the whole table of moves. `install.sh` adds it to `~/.claude/settings.json`; the events
+  and their matchers are listed there.
 - **`tabs.js`** finds the board's tab in a space, opens it, and goes back from it.
 - **`store.js`** reads the board (the file here, `kanban board ls` on another machine) and runs
   `kanban board --json` for changes.
@@ -61,6 +64,14 @@ Raise `VERSION` in the command and in `board.js` together when a change can't be
 - A text area types the line break of Ctrl-Enter before reporting it; `textArea()` takes it back.
 - A card answers a drag before its column does (`stop_propagation` in `dragOver`).
 - Herdr keeps its own `store-*.json` files in `data/kanban/`, so boards are in `boards/` below it.
+
+- The hook must not print or fail: on some events that reaches the session. `run_hook()` sees to it.
+- The hook finds a card by the conversation, not by the terminal: a `claude -p` that a session runs has
+  the same terminal. After `/clear` the card goes to the new conversation (`SessionStart`).
+- A tool that was allowed and then fails sends `PostToolUseFailure`, not `PostToolUse`. A denied one and Esc
+  send only `Interrupt`, which moves nothing.
+- The question and answer of the agreement are in the command and in `planTask()`; a test compares them.
+- The hook runs after every tool call, so what it imports counts (about 70 ms in all).
 
 ## Checks
 

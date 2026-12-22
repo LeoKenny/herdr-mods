@@ -1,5 +1,6 @@
 #!/bin/sh
-# Copies the kanban command into ~/.local/bin, where agents and the kanban mod run it.
+# Copies the kanban command into ~/.local/bin, where agents and the kanban mod run it, and adds its
+# hook to Claude Code's settings, so that cards move by themselves.
 # Run it on every machine that has spaces with a board.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -12,3 +13,52 @@ fi
 mkdir -p "$bin"
 install -m 755 "$here/kanban" "$bin/kanban"
 echo "installed $bin/kanban"
+
+# The hook. Other hooks stay as they are; running this again changes nothing.
+python3 -I - <<'EOF_HOOK'
+import json, os, shutil, sys
+COMMAND = 'python3 -I "$HOME/.local/bin/kanban" hook'
+EVENTS = {
+    "SessionStart": "clear",
+    "UserPromptSubmit": None,
+    "PreToolUse": "AskUserQuestion",
+    "PostToolUse": None,
+    "PostToolUseFailure": None,
+    "Notification": "permission_prompt",
+    "Stop": None,
+    "StopFailure": None,
+}
+path = os.path.realpath(os.path.expanduser("~/.claude/settings.json"))
+changed = False
+try:
+    try:
+        with open(path, encoding="utf-8") as f:
+            settings = json.load(f)
+    except FileNotFoundError:
+        settings = {}
+    hooks = settings.setdefault("hooks", {})
+    for event, matcher in EVENTS.items():
+        groups = hooks.setdefault(event, [])
+        if any(h.get("command") == COMMAND for g in groups for h in g.get("hooks", [])):
+            continue
+        group = {"hooks": [{"type": "command", "command": COMMAND, "timeout": 10}]}
+        groups.append({"matcher": matcher, **group} if matcher else group)
+        changed = True
+except (ValueError, AttributeError, TypeError) as e:
+    sys.exit(f"{path} can't be read ({e}); it was left as it is, so cards won't move by themselves")
+if changed:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    backup = ""
+    if os.path.exists(path):
+        shutil.copy2(path, path + ".bak-kanban")
+        backup = f" (the settings before it: {os.path.basename(path)}.bak-kanban)"
+    with open(path + ".tmp-kanban", "w", encoding="utf-8") as f:
+        json.dump(settings, f, indent=2, ensure_ascii=False)
+        f.write("\n")
+    if os.path.exists(path):
+        shutil.copymode(path, path + ".tmp-kanban")
+    os.replace(path + ".tmp-kanban", path)
+    print(f"hook added to {path}{backup}")
+else:
+    print("hook already there")
+EOF_HOOK
