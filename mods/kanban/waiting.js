@@ -6,7 +6,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, layout, theme, props, window, openOverlay, closeOverlay, watchFolder, checking } from "herdr";
 import { waitingGroups, columnName, COLUMNS } from "./board.js";
 import { BOARDS, loadWaiting } from "./store.js";
-import { showBoard } from "./tabs.js";
+import { keepFirst, showBoard } from "./tabs.js";
 import { icon } from "./ui.js";
 
 const EVERY = 20_000;
@@ -66,6 +66,7 @@ export class Counter {
     if (checking()) return;
     tick(cx);
     cx.timer.every(1_000, (cx) => {
+      keepFirst(spaces());
       tick(cx);
       if (state.version !== this.seen) cx.notify();
     });

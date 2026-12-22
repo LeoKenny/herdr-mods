@@ -8,6 +8,10 @@ It is a tab of the space. Open it with the command palette ("Kanban board"), or 
 `keys.json`: `"alt-b": "mod.open:kanban"`. The key goes to the space's board, opening its tab the first
 time; on the board it goes back to the tab you came from.
 
+The board is always the first tab of its space, in the sidebar and in the tab bar, so `ctrl-1` opens it
+(`tab.select:1`). A tab you drag before it goes back behind it. A board you haven't looked at since Herdr
+started is kept first by the count in the sidebar (below), so without that block only once you open it.
+
 - **Drag** a card to another column or another place. Moving one to Stuck asks why; sending one back
   from Review asks what is missing. Both notes can be left empty.
 - **Click** a card to edit it: title, project folder, description (Markdown) and steps.
@@ -83,7 +87,7 @@ your Claude Code settings. An agent you link while it runs asks for permission a
 | `main.js` | the board: columns, cards, dragging, keyboard, and the changes on their way |
 | `detail.js` | the panel of the open card |
 | `board.js` | the logic: columns, search, where a card lands, the arguments for each change |
-| `tabs.js` | finds, opens and leaves the board's tab |
+| `tabs.js` | finds, opens and leaves the board's tab, and keeps it first |
 | `waiting.js` | the count in the sidebar and its list |
 | `store.js` | reads the board and runs the `kanban` command |
 | `session.js` | starts, resumes, links and talks to the session of a card |

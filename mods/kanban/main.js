@@ -19,7 +19,7 @@ import { icon, iconButton, button, bar, field, tint, dialog } from "./ui.js";
 import { detail } from "./detail.js";
 import { giveSession, isRepository, setupOf } from "./session.js";
 import { setupDialog, startDialog } from "./start.js";
-import { activeSpace, activeTab, boardPane, cameFrom, wanted, toggleBoard } from "./tabs.js";
+import { activeSpace, activeTab, boardPane, cameFrom, wanted, keepFirst, toggleBoard } from "./tabs.js";
 import { Counter, WaitingList, recount } from "./waiting.js";
 
 const POLL_REMOTE = 5_000; // another machine's folder can't be watched
@@ -123,6 +123,7 @@ export default class Kanban extends View {
     const shown = !!space?.active && boardPane(space)?.tab === tab;
     const appeared = shown && !this.shown;
     this.shown = shown;
+    if (space) keepFirst([space]);
     // A tab with only a mod gets no keyboard when it is selected.
     if (appeared && !this.typing() && boardPane(space)?.focused) this.handle.focus();
     if (space?.active && !shown) cameFrom.set(space.id, tab);
