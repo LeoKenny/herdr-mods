@@ -10,6 +10,7 @@ My [Herdr](https://herdr.dev) mods, shared by every machine I run Herdr on.
 | `services/<name>/` | a background service or a helper a mod needs, with its installer and tests (also `session-bar`'s Claude plugin, `move-tab`'s script, `kanban`'s command, herdr-nvim's app source) |
 | `services/herdr-nvim/upstream/`, `services/git/upstream/` | the whole upstream project each of those mods comes from, untouched, with the local changes as `local-changes.patch` beside them; herdr-nvim's installer builds from the first, the git mod's source is the second |
 | `upstream/` | an untouched copy of an upstream project, with `update.sh` to bring in a newer one |
+| `.claude-plugin/marketplace.json` | lets Claude Code install `session-bar`'s plugin from this repo |
 | `tests/<name>/` | the tests of a mod (Node `node:test` or Python `unittest`) |
 | `tests/smoke/` | checks every mod: `mod.json` is valid and every JavaScript file parses |
 | `tests/support/` | the loader the Node tests use to run a mod's pure functions without Herdr, and the sandbox the installer tests run in |

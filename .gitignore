@@ -1,4 +1,6 @@
 node_modules/
 *.d.ts
+# Written by hand: the plugin's contract, which an install from GitHub needs.
+!services/session-bar/claude-plugin/types/index.d.ts
 mods/herdr-nvim/bin/herdr-nvim
 __pycache__/

@@ -1,0 +1,11 @@
+{
+  "name": "herdr-mods",
+  "owner": { "name": "LeoKenny" },
+  "plugins": [
+    {
+      "name": "session-bar",
+      "source": "./services/session-bar/claude-plugin",
+      "description": "Claude Code's half of Herdr's session-bar mod: model, effort, usage and reset times for the bar"
+    }
+  ]
+}

@@ -1,7 +1,8 @@
 // session-bar: a bottom bar of chips for any Herdr layout. Left: the focused pane's folder,
 // its branch, and git chips (↑ to push, ↓ to pull, changed, staged, conflicts, stashes).
 // Right, while the focused pane runs Claude Code: model, effort, context window and the
-// ctx / 5h / 7d meters, which this mod's Claude Code plugin (session-bar/claude-plugin in herdr-mods) writes to
+// ctx / 5h / 7d meters (with the time left until 5h resets), which this mod's Claude Code
+// plugin (services/session-bar/claude-plugin in herdr-mods) writes to
 // ~/.local/state/herdr-session-bar/<terminal>.json. For a pane on another machine that file
 // (and the router's, and Claude Code's settings) is read on that machine, and polled.
 // Chips act: changed opens filetree's Changed view, ↑ ↓ open a push / pull menu, the
@@ -17,6 +18,8 @@ const METER = { ctx: "ansi6", "5h": "ansi5", "7d": "ansi2" };
 const REMOTE_POLL_MS = 3000;
 // How often the newest info file of a machine is looked up, for the account's limits.
 const NEWEST_MS = 20000;
+// How often the 5h countdown is checked; the bar is redrawn only when its text changes.
+const TICK_MS = 5000;
 const infoDir = (h = home()) => `${h}/.local/state/herdr-session-bar`;
 // cc-model-router (a Claude Code plugin) writes its switch here, one file per terminal.
 const routerDir = (h = home()) => `${h}/.local/state/herdr-model-router`;
@@ -51,6 +54,35 @@ function withFreshLimits(info, newest) {
   const limits = (newest.meters ?? []).filter((m) => m.label !== "ctx");
   if (!limits.length) return info;
   return { ...info, meters: [...(info.meters ?? []).filter((m) => m.label === "ctx"), ...limits], limitsAt: newest.at };
+}
+// Milliseconds until a meter's window ends (negative once it has), or null when it has no
+// reset time: ctx, a file from an older plugin, Pi.
+function resetsIn(m, now = Date.now()) {
+  const at = Date.parse(m?.resetsAt ?? "");
+  return Number.isFinite(at) ? at - now : null;
+}
+// A limit whose window has ended is back at 0, whatever the last reading said.
+const withResets = (meters, now = Date.now()) => (meters ?? []).map((m) => {
+  const left = resetsIn(m, now);
+  return left !== null && left <= 0 ? { ...m, percent: 0 } : m;
+});
+// "1h 42m", "42m" under an hour, "reset" once the window has ended; null without a reset time.
+// Minutes are rounded up, so the last one reads "1m".
+function timeLeft(m, now = Date.now()) {
+  const left = resetsIn(m, now);
+  if (left === null) return null;
+  if (left <= 0) return "reset";
+  const mins = Math.ceil(left / 60000), h = Math.floor(mins / 60);
+  return h ? `${h}h ${mins % 60}m` : `${mins}m`;
+}
+const WEEK = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+// "resets 14:10" today, "resets Thu 09:00" on another day; null without a reset time.
+function resetClock(m, now = Date.now()) {
+  const left = resetsIn(m, now);
+  if (left === null) return null;
+  const d = new Date(m.resetsAt), p = (n) => String(n).padStart(2, "0");
+  const day = d.toDateString() === new Date(now).toDateString() ? "" : `${WEEK[d.getDay()]} `;
+  return `${left <= 0 ? "reset" : "resets"} ${day}${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 const minsAgo = (at) => Math.max(0, Math.round((Date.now() - at) / 60000));
 // Prints the most recently written info file in $1, or nothing.
@@ -124,8 +156,13 @@ export default class SessionBar extends View {
     this.git = null; this.info = null; this.width = 1000;
     this.homes = {}; this.routerPlugins = {}; this.newest = {};
     cx.timer.every(8000, (cx) => this.refresh(cx));
+    cx.timer.every(TICK_MS, (cx) => this.tick(cx));
     this.watchInfo(cx);
   }
+
+  // Redraws the bar when the 5h countdown moved on since it was last drawn.
+  countdown() { return timeLeft((this.info?.meters ?? []).find((m) => m.label === "5h")); }
+  tick(cx) { if (this.countdown() !== this.drawnCountdown) cx.notify(); }
 
   // A machine's home folder: here home(), elsewhere asked once of that machine's shell. The
   // promise is kept, so reads that start together share one question; a failure is forgotten.
@@ -244,13 +281,14 @@ export default class SessionBar extends View {
   }
 
   // The popup has to be told its height: padding, the caption, the model line, the router
-  // note at about 40 characters a line, a row per meter and the "updated" line, plus a
-  // little room. The card also scrolls, should a theme's font run larger.
+  // note at about 40 characters a line, a row per meter (and a line under it for its reset
+  // time) and the "updated" line, plus a little room. The card also scrolls, should a theme's font run larger.
   claudeCardHeight(i, router) {
     const GAP = 9, LINE = 15;
     const routerLines = router ? Math.ceil(router.label.length / 40) : 0;
     return 24 + 14 + GAP + 18 + (routerLines ? GAP + routerLines * LINE : 0)
-      + (i?.meters?.length ?? 0) * (GAP + 18) + (i?.at ? GAP + LINE : 0) + 12;
+      + (i?.meters?.length ?? 0) * (GAP + 18) + (i?.meters ?? []).filter((m) => resetClock(m)).length * (2 + LINE)
+      + (i?.at ? GAP + LINE : 0) + 12;
   }
 
   // cc-model-router for the focused Claude Code pane: the plugin's switch in Claude Code's
@@ -319,10 +357,12 @@ export default class SessionBar extends View {
         .child(div().text_color(t.foreground).font_medium().child(modelName(i.model)))
         .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child([i.effort, windowLabel(i.window) && `${windowLabel(i.window)} context`].filter(Boolean).join(" · "))))
       .when(Boolean(p.router), (el) => el.child(div().text_size(11).text_color(t.dim).child(p.router.label)))
-      .children((i.meters ?? []).map((m) => h_flex().gap(8).items_center()
-        .child(div().w(26).flex_none().text_color(t.dim).child(m.label))
-        .child(div().flex_1().child(this.track(t, m.percent, this.meterColor(t, m.label, m.percent), 170, 5)))
-        .child(div().w(34).flex_none().text_right().child(`${m.percent}%`))))
+      .children(withResets(i.meters).map((m) => v_flex().gap(2)
+        .child(h_flex().gap(8).items_center()
+          .child(div().w(26).flex_none().text_color(t.dim).child(m.label))
+          .child(div().flex_1().child(this.track(t, m.percent, this.meterColor(t, m.label, m.percent), 170, 5)))
+          .child(div().w(34).flex_none().text_right().child(`${m.percent}%`)))
+        .when(Boolean(resetClock(m)), (el) => el.child(div().pl(34).text_size(11).text_color(t.dim).child(resetClock(m))))))
       .when(Boolean(i.at), (el) => el.child(div().text_size(11).text_color(t.dim).child(`updated ${minsAgo(i.at)} min ago${i.limitsAt ? ` · limits ${minsAgo(i.limitsAt)} min ago` : ""}`)));
   }
 
@@ -346,7 +386,8 @@ export default class SessionBar extends View {
       g?.conflicts ? chip("sb-conflicts", { icon: "triangle-alert", color: t.ansi1, tip: `${g.conflicts} with conflicts · open Changed`, onClick: () => this.openChanged() }, String(g.conflicts)) : null,
       g?.stash && mid ? chip("sb-stash", { icon: "archive", color: t.dim, tip: `${g.stash} stash${g.stash === 1 ? "" : "es"}` }, String(g.stash)) : null,
     ].filter(Boolean);
-    const meters = (i?.meters ?? []).filter((m) => wide || m.label === "ctx");
+    const meters = withResets(i?.meters).filter((m) => wide || m.label === "ctx");
+    const countdown = this.drawnCountdown = this.countdown();
     const router = isClaude(w.pane) ? this.routerState() : null;
     const claudeCard = () => this.openPopup("claude", this.claudeCardHeight(i, router));
     const routerChip = router ? chip("sb-router", { icon: "route", iconColor: router.on ? t.ansi2 : t.dim, color: router.on ? t.foreground : t.dim, tip: router.label, onClick: i ? claudeCard : null },
@@ -357,7 +398,8 @@ export default class SessionBar extends View {
         div().child(modelName(i.model)),
         mid ? div().text_color(t.dim).child([i.effort, wide ? windowLabel(i.window) : null].filter(Boolean).join(" · ")) : null),
       ...meters.map((m) => chip(`sb-m-${m.label}`, { onClick: claudeCard, tip: `${m.label}: ${m.percent}% used` },
-        div().text_color(t.dim).child(m.label), this.track(t, m.percent, this.meterColor(t, m.label, m.percent)), div().child(`${m.percent}%`))),
+        div().text_color(t.dim).child(m.label), this.track(t, m.percent, this.meterColor(t, m.label, m.percent)), div().child(`${m.percent}%`),
+        m.label === "5h" && countdown ? div().text_color(t.dim).child(`· ${countdown}`) : null)),
     ].filter(Boolean) : [routerChip].filter(Boolean);
     return h_flex().id(NAME).size_full().px(14).gap(8).items_center().overflow_hidden().bg(t.chrome).border_t(1).border_color(t.border).text_size(12).text_color(t.muted)
       .on_size_change((size, cx) => { if (Math.abs(size.width - this.width) > 8) { this.width = size.width; cx.notify(); } })

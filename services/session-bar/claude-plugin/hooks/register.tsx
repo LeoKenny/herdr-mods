@@ -15,6 +15,22 @@ const limitLabel = (kind: string): string => {
   return name.includes('five') ? '5h' : name.includes('seven') || name.includes('week') ? '7d' : name.replace(/_/g, ' ')
 }
 
+type Usage = { context: { percent?: number | null }; rateLimits: { kind: string; percentUsed: number; resetsAt?: string }[] }
+
+// ctx, then each limit with when its window ends, if Claude Code says.
+function metersOf(usage: Usage): Meter[] {
+  const whole = (percent: number) => Math.max(0, Math.min(100, Math.round(percent)))
+
+  return [
+    ...(usage.context.percent == null ? [] : [{ label: 'ctx', percent: whole(usage.context.percent) }]),
+    ...usage.rateLimits.map(limit => ({
+      label: limitLabel(limit.kind),
+      percent: whole(limit.percentUsed),
+      ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}),
+    })),
+  ]
+}
+
 // Centred thick bars (▬); the empty track is the same glyph drawn muted so the fill stands out.
 const bar = (percent: number, width = 8): { filled: string; empty: string } => {
   const filled = Math.round((percent / 100) * width)
@@ -187,10 +203,7 @@ async function refresh($: EngineInterface): Promise<void> {
   const branch = git !== null && git.exitCode === 0 ? git.stdout.trim() || null : null
   const status = branch === null ? null : await $.process.run(['git', 'status', '--porcelain']).catch(() => null)
   const dirty = status !== null && status.exitCode === 0 && status.stdout.trim() !== ''
-  const meters: Meter[] = [
-    ...(usage.context.percent == null ? [] : [{ label: 'ctx', percent: usage.context.percent }]),
-    ...usage.rateLimits.map(limit => ({ label: limitLabel(limit.kind), percent: limit.percentUsed })),
-  ].map(meter => ({ ...meter, percent: Math.max(0, Math.min(100, Math.round(meter.percent))) }))
+  const meters = metersOf(usage)
   const prev = await read($, infoAtom)
   // A reload resets the module's `effort`; the last one shown lives on in session state.
   const shownEffort = router?.effort ?? effort ?? (await configuredEffort($)) ?? prev?.effort ?? (await settingsEffort($))

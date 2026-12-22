@@ -2,7 +2,7 @@
 
 The Claude Code half of the [`session-bar`](..) Herdr mod. Herdr can't
 see inside Claude Code, so this plugin sends the session's model, effort, context window
-and usage (`ctx`, `5h`, `7d`) to the bar.
+and usage (`ctx`, `5h`, `7d`, and when each limit resets) to the bar.
 
 Inside a Herdr terminal (when `HC_TERMINAL_ID` is set) it writes them to
 `~/.local/state/herdr-session-bar/<terminal>.json`. It updates when a session starts, when
@@ -14,10 +14,10 @@ daemon. On Linux the plugin writes for the terminals of the session's `claude at
 clients instead, found through `/proc`, so another pane's file is never overwritten. A
 background session with no client attached writes nothing.
 
-`./install.sh` at the repo root installs it together with the mod. By hand:
+The mod is copied by `sync-mods.sh` at the repo root. The plugin is installed on its own:
 
 ```sh
-claude plugin marketplace add cybertron288/herdr-mods
+claude plugin marketplace add LeoKenny/herdr-mods
 claude plugin install session-bar@herdr-mods
 ```
 

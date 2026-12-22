@@ -26,6 +26,9 @@
 - 5h / 7d: `withFreshLimits` replaces a file's limit meters with those of the newest info file
   on the same machine when that one is newer (`newestOf`, looked up at most every 20 seconds).
   ctx stays the session's own.
+- Reset times: a limit's `resetsAt` (ISO 8601) is optional in the file. The countdown is worked out
+  while drawing (`timeLeft`, `resetClock`, `withResets`), never stored; `tick` looks every 5 seconds
+  and redraws only when the text changed.
 
 ## Dependencies
 
