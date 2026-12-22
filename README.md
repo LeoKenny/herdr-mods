@@ -85,10 +85,9 @@ What is still not verified or not done:
   end-to-end suite, on macOS with the Herdr app. Here it is tested up to the refusals (the Herdr app
   not open, no layout, an unknown option).
 - **Installers on a real machine.** Each installer is tested in a sandbox. Only `kanban`'s has been run
-  for real, on winkenny (WSL) and duat.
+  for real, on winkenny (WSL; linux-kenny on Tailscale) and duat.
 - **`kanban` with the real Claude.** Planning and working on a card were tried with it outside Herdr.
   Starting and messaging sessions from the board were tried with a stand-in for Claude.
-- **linux-kenny** has not been checked: its SSH host key is not trusted.
 - **`upstream/update.sh`** is tested against a local stand-in for upstream, not GitHub.
 - **Licences.** `filetree`, `file-icons` and the session-bar Claude plugin come from cybertron288's
   MIT repository (kept as MIT, with file-icons under Apache-2.0 because its marketplace notice says
