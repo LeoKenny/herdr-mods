@@ -5,11 +5,11 @@ const assert = require("node:assert"); // loose: the loader runs modules in thei
 const { load, mod } = require("../support/load.cjs");
 
 const { COLUMNS, STATES, readBoard, localId, matches, columnCards, dropBefore, place, noteFor, progress, folderName, ago, args,
-  canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart, waitingGroups,
+  canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart, waitingGroups, acceptsNow, workLine, noteOf,
   keyOf, hasSessions, ticksAtFirst } = load(
   mod("kanban", "board.js"),
   ["COLUMNS", "STATES", "readBoard", "localId", "matches", "columnCards", "dropBefore", "place", "noteFor", "progress", "folderName", "ago", "args",
-    "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart", "waitingGroups",
+    "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart", "waitingGroups", "acceptsNow", "workLine", "noteOf",
     "keyOf", "hasSessions", "ticksAtFirst"],
 );
 
@@ -249,4 +249,25 @@ test("leaving the board goes to the tab it was opened from, or a neighbor when t
   assert.equal(backTo(tabs, "k", undefined), "b");
   assert.equal(backTo(tabs.slice(2), "k", undefined), "c", "a settled tab only when there is no other");
   assert.equal(backTo([tabs[2]], "k", undefined), null);
+});
+
+test("Accept is the command's: only Review -> Done is taken from the board as an accept", () => {
+  assert.equal(acceptsNow(card(1, "review"), "done"), true);
+  assert.equal(acceptsNow(card(1, "executing"), "done"), false, "dragged from elsewhere is not an accept");
+  assert.equal(acceptsNow(card(1, "review"), "tasks"), false);
+});
+
+test("the git work of a card reads as branch → target", () => {
+  assert.equal(workLine({ branch: "feat", target: "main", worktree: "/w/feat" }), "feat → main");
+  assert.equal(workLine({ branch: "feat", target: null }), "feat → no target written");
+  assert.equal(workLine(null), "");
+  assert.equal(workLine({ branch: null, target: "main" }), "");
+});
+
+test("a card's note: why it waits, its result, or why it is merged after Accept; else what it was sent back for", () => {
+  assert.equal(noteOf(card(1, "stuck", { stuck: "needs a key" })), "needs a key");
+  assert.equal(noteOf(card(1, "review", { result: "done" })), "done");
+  assert.equal(noteOf(card(1, "executing", { merging: "feat isn't merged into main" })), "Merging: feat isn't merged into main");
+  assert.equal(noteOf(card(1, "tasks", { feedback: "more tests" })), "more tests");
+  assert.equal(noteOf(card(1, "executing", { merging: null, feedback: null })), null);
 });

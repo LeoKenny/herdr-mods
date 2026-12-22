@@ -23,7 +23,7 @@ started is kept first by the count in the sidebar (below), so without that block
   closed; for 5 seconds you can undo. If there is something to choose, a dialog asks first: go on in its
   session, start a new one, use one that is running, or do it yourself. It also warns when another card
   is being worked on in the same project folder, and offers a new git worktree (the branch is shown on
-  the card; merging and deleting it is up to you). Work sessions open behind the board.
+  the card, and Accept merges it, see below). Work sessions open behind the board.
 - **Sessions** (top right) sets the model, effort and permissions, separately for planning and for work.
   The same choices are in the start dialog. They are kept for the next time; Default is what your Claude
   Code settings say. A running session keeps the settings it was started with.
@@ -31,6 +31,8 @@ started is kept first by the count in the sidebar (below), so without that block
   tells it to plan or do the card. A session has one unfinished card at a time. A board works only with
   the sessions of its own space, not with those of other spaces or machines.
 - **Review** cards have Accept and Send back. A card sent back goes to the top of Tasks.
+- **Accept** is your permission to merge and push the card's work, and it's what cleans the work up
+  (see "Accept" below). Dragging a card from Review to Done does the same.
 - **Done** shows the last 7 days; a button shows the rest. A card in Done has a **Delete sessions** button, and on its tile two buttons: **Delete sessions** (the same list, to erase only) and **Delete card** (the list in delete mode when it has sessions, else deletes the card at once).
 - **Delete sessions** opens every Claude session the card has had: the planning one and the work, started
   by the board or linked by hand, and how each one is doing now. The board's own sessions are ticked; those
@@ -53,6 +55,29 @@ block to the sidebar in your layout (`layouts/<name>.json`):
 { "id": "kanban-count", "type": "block", "content": { "mod": "kanban", "props": { "role": "side" } }, "size": { "px": 32 } }
 ```
 
+## Accept
+
+Accept says the work is finished, and it is the permission to merge and push it. The command decides
+what happens, from the git work the session wrote on the card (its branch, the branch it merges into,
+and its worktree). It reads git only; nothing is pushed except to delete the card's branch on origin.
+
+| The card's work | What happens |
+|---|---|
+| Merged into its target and the target is on origin, nothing left in the worktree but caches | The worktree, the branch here and the branch on origin are deleted; the card goes to Done |
+| Not merged, or the target on origin lacks its commits, or uncommitted or new files, or ignored files that aren't caches | Back to Executing with a "Merging" note saying why; the session is told to finish it |
+| No branch written, project is a git repository | A dialog: "Let Claude check" (back to Executing, its session looks for the work) or "Just accept" |
+| Project isn't a git repository, or no project | Done, as before |
+
+A card in Executing with the merging note:
+- The session merges the branch into its target with a merge commit (never rebase, squash or force-push),
+  pushes only if origin already has the target, and asks before pushing when there were conflicts.
+- Caches (`__pycache__`, `.pytest_cache`, `node_modules` and so on) are deleted; anything else is asked
+  about. Uncommitted changes of someone else in the target's folder are not touched.
+- It cleans up, then stops. When the session stops, the card goes to Done if git confirms the work is
+  merged, pushed and cleaned up, otherwise to Stuck with its last message.
+- The note stays while the card is Stuck or the session goes on. Moving the card to another column takes
+  it away; a drag to Done accepts it as it is.
+
 ## The `kanban` command
 
 A small program that owns the boards: every change goes through it, from the board in Herdr and from
@@ -65,6 +90,7 @@ and how to write on it. Its session takes it as far as Review. Only you accept, 
 |---|---|
 | `kanban` | see its card |
 | `kanban edit`, `kanban step add\|done\|undo\|edit\|rm` | keep the title, description, project and steps up to date |
+| `kanban edit --branch B --target T --worktree DIR` | write its git work on the card: the branch, the branch it merges into, the folder of its worktree |
 | `kanban idea "TITLE"` | file other work it found in Ideas; it isn't told about this unless you ask |
 
 A session started from a card may run `kanban` without asking you each time; everything else follows
@@ -87,6 +113,9 @@ nothing about the board, only to write its card, to tick steps and to ask you ev
 | Executing | the session stops, and every step is ticked or there are none | Review, with its last message as the result |
 | Executing | the session stops with open steps, or by an error | Stuck, with its last message as the reason |
 | Stuck | you answer, or write to the session | Executing |
+
+A card accepted while its work isn't merged (see below) goes to Done by itself when git confirms the work
+is merged, pushed and cleaned up, and to Stuck when the session stops without that.
 
 Everything else is yours: starting the work, accepting it and sending it back. A card stays in Executing
 when you press Esc, and while the session has work running in the background: a server that it leaves
@@ -127,9 +156,10 @@ Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the m
 
 ## Tests
 
-`tests/kanban/board.test.cjs` (the logic), `tests/kanban/test_kanban.py` and `tests/kanban/test_sessions.py`
-(the command, the second one for the sessions and erasing them: a temporary Claude folder, never the real one)
-and `tests/kanban/install.test.cjs` (its installer).
+`tests/kanban/board.test.cjs` (the logic), `tests/kanban/test_kanban.py` (the command),
+`tests/kanban/test_accept.py` (Accept and the hook's answer, in temporary git repositories with a bare
+folder as origin), `tests/kanban/test_sessions.py` (the sessions of a card and erasing them, in a temporary
+Claude folder, never the real one) and `tests/kanban/install.test.cjs` (its installer).
 
 ## License
 

@@ -86,6 +86,22 @@ export function noteFor(card, column) {
   return null;
 }
 
+// Accept (Review -> Done) is the command's: it cleans up merged work, or sends the card back to
+// Executing with the merging mark. The board only asks what to do with a card that names no branch.
+export const acceptsNow = (card, column) => card.column === "review" && column === "done";
+
+// The git work of a card in one line, "feat → main"; "" without a branch.
+export const workLine = (work) => (work?.branch ? `${work.branch} → ${work.target || "no target written"}` : "");
+
+// The note a card shows on its tile: why it waits, what it was sent back for, its result, or why it
+// is being merged after Accept.
+export function noteOf(card) {
+  if (card.column === "stuck") return card.stuck;
+  if (card.column === "review") return card.result;
+  if (card.column === "executing" && card.merging) return `Merging: ${card.merging}`;
+  return card.feedback;
+}
+
 // Text the command must not take for an option: it strips the space again.
 const words = (text) => `${text} `;
 

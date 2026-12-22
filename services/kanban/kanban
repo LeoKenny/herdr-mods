@@ -12,6 +12,7 @@ For the agent working on a card:
   kanban step edit N TEXT       reword a step
   kanban step rm N              remove a step
   kanban edit [--title T] [--desc D] [--project DIR]
+              [--branch B] [--target T] [--worktree DIR]   the work: its branch, the branch it merges into, its folder
   kanban idea TITLE [DESC] [--project DIR]
                                 file other work you found, in Ideas
 Where the hook isn't installed, an agent moves its card itself:
@@ -75,6 +76,8 @@ Agreed, but not started. Don't work on it until the user starts it by moving the
     "executing": f"""\
 Work on it now.
   kanban step done N            as you finish each step
+  kanban edit --branch B --target T --worktree DIR   if the work is in git: its branch, the branch it
+                                merges into, and the folder of its worktree
 {ASK}
 When everything is finished and checked, say what you did and where to look.""",
     "stuck": f"""\
@@ -84,6 +87,38 @@ Waiting for what the reason says. Go on once you can.
     "review": "Waiting for the user to accept it.",
     "done": "The user accepted it. There is nothing left to do on this card.",
 }
+
+def merging_text(card):
+    """What the session of an accepted card is told: how to merge, push and clean up its work."""
+    work = card.get("work") or {}
+    branch = work.get("branch") or "BRANCH"
+    target = work.get("target") or "TARGET"
+    folder = work.get("worktree") or "WORKTREE"
+    return f"""\
+Work on it now. The user accepted this card, but its work is not merged, pushed and cleaned up yet.
+Why it is back here: {card["merging"]}
+The branch is {branch}, merged into {target}, in the worktree {folder}. If one of these is not
+written yet, write it first: kanban edit --branch BRANCH --target TARGET --worktree DIR
+Accept is the user's permission to merge and to push. Do it like this:
+  - Merge {branch} into {target} with a merge commit. Never rebase, squash or force-push.
+  - Work in the folder where {target} is checked out (`git worktree list`). Uncommitted changes there
+    that aren't yours: don't touch them; ask.
+  - Conflicts: solve them, run the project's tests, then ask before you push. Without conflicts, push
+    without asking. Push only if origin already has {target}; otherwise only merge.
+  - Files git doesn't track in the worktree: delete caches (__pycache__, .pytest_cache, .mypy_cache,
+    .ruff_cache, .cache, node_modules); ask about anything else.
+  - Clean up: run `kanban edit --branch {branch}` again (it records the branch's last commit), remove
+    the worktree (`git worktree remove {folder}`), delete the branch here (`git branch -D {branch}`) and
+    on origin (`git push origin --delete {branch}`). Never delete {target} or the main checkout.
+  - Then stop. The card goes to Done by itself once git confirms the work is merged, pushed and cleaned up.
+{ASK}"""
+
+
+def next_text(card):
+    """What the session of a card is told, for the column it is in."""
+    if card["column"] == "executing" and card.get("merging"):
+        return merging_text(card)
+    return NEXT[card["column"]]
 
 
 class Refused(Exception):
@@ -242,6 +277,8 @@ def add_card(board, by, title, description="", column="ideas", project=None, fro
         "stuck": None,
         "result": None,
         "feedback": None,
+        "work": None,     # { branch, target, worktree, tip }: what the session wrote about its git work
+        "merging": None,  # why an accepted card is back in Executing, until its work is cleaned up
         "session": None,
         "createdBy": by,
         "fromCard": from_card,
@@ -254,6 +291,16 @@ def add_card(board, by, title, description="", column="ideas", project=None, fro
     return card
 
 
+def branch_arg(value, what):
+    """A git branch name as written in a card; "" clears it."""
+    name = text_arg(value)
+    if not name:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._/+-]*", name) or ".." in name or name.endswith(("/", ".")):
+        raise Refused("bad-branch", f"{what} isn't a git branch name: {name!r}")
+    return name
+
+
 def edit_card(card, args):
     if args.title is not None:
         card["title"] = title_arg(args.title)
@@ -261,6 +308,20 @@ def edit_card(card, args):
         card["description"] = text_arg(args.desc)
     if args.project is not None:
         card["project"] = folder_arg(args.project)
+    if any(v is not None for v in (args.branch, args.target, args.worktree)):
+        work = dict(card.get("work") or {})
+        if args.branch is not None:
+            work["branch"] = branch_arg(args.branch, "The branch")
+            work.pop("tip", None)  # the commit of the branch that was written before
+        if args.target is not None:
+            work["target"] = branch_arg(args.target, "The target")
+        if args.worktree is not None:
+            work["worktree"] = folder_arg(args.worktree)
+        if work.get("branch") and card.get("project"):
+            tip = git_sha(card["project"], f"refs/heads/{work['branch']}")
+            if tip:
+                work["tip"] = tip
+        card["work"] = {k: work.get(k) for k in ("branch", "target", "worktree", "tip")} if any(work.values()) else None
 
 
 def move_card(board, card, column, by, note=None, before=None, top=False):
@@ -292,6 +353,10 @@ def move_card(board, card, column, by, note=None, before=None, top=False):
     card["moved"] = at
     card["history"].append({"at": at, "by": by, "from": origin, "to": column, "note": note})
     card["stuck"] = note if column == "stuck" else None
+    # The merging mark goes when the user or an agent moves the card, and when it is Done; the hook
+    # keeps it while the session is stuck or goes on.
+    if column == "done" or (column != "executing" and by != "hook"):
+        card["merging"] = None
     if column == "review":
         card["result"] = note or card["result"]
         card["feedback"] = None
@@ -320,6 +385,192 @@ def change_steps(card, args):
     elif args.step == "rm":
         step(args.n)  # refuses a step that isn't there
         del steps[args.n - 1]
+
+
+# --- The work of a card, as git sees it ---------------------------------------------------------
+# Reading uses local git only: the hook runs it after a session stops, with ten seconds to answer.
+# Accept is the only one that pushes, and only to delete the card's branch on origin.
+
+# Files that git doesn't track and that can be rebuilt: deleted without asking.
+CACHES = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", "node_modules"}
+GIT_TIMEOUT = 8
+
+
+def git(folder, *args):
+    """Runs git in a folder. A git that fails or doesn't answer comes back as a failed run."""
+    import subprocess
+
+    try:
+        return subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return subprocess.CompletedProcess(args, 1, "", str(e))
+
+
+def git_sha(folder, ref):
+    r = git(folder, "rev-parse", "--verify", "--quiet", ref + "^{commit}")
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def is_ancestor(folder, commit, ref):
+    return git(folder, "merge-base", "--is-ancestor", commit, ref).returncode == 0
+
+
+def is_repo(folder):
+    r = git(folder, "rev-parse", "--is-inside-work-tree")
+    return r.returncode == 0 and r.stdout.strip() == "true"
+
+
+def worktrees(folder):
+    """The folder of the main checkout, and the (folder, branch) of every other worktree."""
+    r = git(folder, "worktree", "list", "--porcelain")
+    entries, current = [], {}
+    for line in r.stdout.splitlines() + [""]:
+        if not line:
+            if current:
+                entries.append(current)
+            current = {}
+            continue
+        key, _, value = line.partition(" ")
+        current[key] = value
+    if r.returncode or not entries:
+        return None, []
+    return entries[0]["worktree"], [(e["worktree"], e.get("branch", "").removeprefix("refs/heads/")) for e in entries[1:]]
+
+
+def tree_state(path):
+    """What is left in a worktree: changed or new files, files git doesn't track, and caches."""
+    left = {"dirty": [], "leftover": [], "caches": []}
+    if not os.path.isdir(path):
+        return left
+    r = git(path, "status", "--porcelain=v1", "-z", "--ignored=traditional", "--untracked-files=normal")
+    if r.returncode:
+        left["dirty"].append("git can't read this folder")
+        return left
+    items = r.stdout.split("\0")
+    i = 0
+    while i < len(items):
+        item, i = items[i], i + 1
+        if len(item) < 4:
+            continue
+        code, name = item[:2], item[3:]
+        if "R" in code or "C" in code:  # a rename: the old name follows
+            i += 1
+        untracked = code in ("!!", "??")
+        if untracked and any(part in CACHES for part in name.rstrip("/").split("/")):
+            kind = "caches"
+        elif code == "!!":
+            kind = "leftover"
+        else:
+            kind = "dirty"
+        left[kind].append(name)
+    return left
+
+
+def work_problems(card, cleaned):
+    """What still stands between a card's work and Done: [] when git confirms it.
+
+    Before the clean-up (cleaned=False): the branch is merged into its target, the target is pushed
+    where it exists on origin, and the worktree holds nothing but caches. After it (cleaned=True):
+    the branch, its worktree and its branch on origin are all gone. A branch that is gone is judged by
+    the commit recorded on the card.
+    """
+    work = card.get("work") or {}
+    project, branch, target = card.get("project"), work.get("branch"), work.get("target")
+    if not project or not is_repo(project):
+        return ["the card has no git folder"]
+    if not branch:
+        return ["no branch is written on the card"]
+    problems = []
+    target_ref = f"refs/heads/{target}" if target else None
+    if not target:
+        problems.append("no target branch is written on the card")
+    elif branch == target:
+        problems.append(f"the branch is {target}, the target itself")
+    elif not git_sha(project, target_ref):
+        problems.append(f"the target branch {target} isn't there")
+
+    here = git_sha(project, f"refs/heads/{branch}")
+    tip = here or work.get("tip")
+    if not tip:
+        problems.append(f"branch {branch} isn't there, and no commit of it is recorded")
+    elif target_ref and git_sha(project, target_ref) and not is_ancestor(project, tip, target_ref):
+        problems.append(f"{branch} isn't merged into {target}")
+    else:
+        remote = git_sha(project, f"refs/remotes/origin/{target}") if target else None
+        if remote and tip and not is_ancestor(project, tip, remote):
+            problems.append(f"{target} on origin doesn't have its commits")
+
+    _, others = worktrees(project)
+    mine = [path for path, b in others if b == branch]
+    for path in mine:
+        left = tree_state(path)
+        if left["dirty"]:
+            problems.append(f"uncommitted or new files in {path}: {', '.join(left['dirty'][:5])}")
+        if left["leftover"]:
+            problems.append(f"files git doesn't track in {path}: {', '.join(left['leftover'][:5])}")
+    if cleaned:
+        if here:
+            problems.append(f"branch {branch} is still there")
+        if mine:
+            problems.append(f"its worktree {mine[0]} is still there")
+        if git_sha(project, f"refs/remotes/origin/{branch}"):
+            problems.append(f"branch {branch} is still on origin")
+    return problems
+
+
+def clean_up(project, work):
+    """Deletes the branch and its worktree, here and on origin. Only once work_problems() is empty."""
+    branch = work["branch"]
+    _, others = worktrees(project)
+    if git_sha(project, f"refs/remotes/origin/{branch}"):
+        r = git(project, "push", "origin", "--delete", branch)
+        if r.returncode:
+            raise Refused("push-failed", f"git couldn't delete {branch} on origin: {r.stderr.strip()}")
+    for path, b in others:
+        if b == branch:
+            r = git(project, "worktree", "remove", "--force", path)  # its files are only caches: checked
+            if r.returncode:
+                raise Refused("worktree-failed", f"git couldn't remove {path}: {r.stderr.strip()}")
+    git(project, "worktree", "prune")
+    if git_sha(project, f"refs/heads/{branch}"):
+        r = git(project, "branch", "-D", branch)  # merged: checked by work_problems()
+        if r.returncode:
+            raise Refused("branch-failed", f"git couldn't delete {branch}: {r.stderr.strip()}")
+
+
+def accept_card(board, card, mode=None):
+    """Review -> Done, by the user's Accept. Merges nothing itself.
+
+    A card whose work is merged and pushed, with nothing left but caches, has its branch and worktree
+    removed and goes to Done. Any other card goes back to Executing with the merging mark: its session
+    finishes the work. `mode` answers the question about a card with no branch: "check" (its session
+    looks for the work) or "just" (Done, as it is).
+    """
+    if card["column"] != "review":
+        raise Refused("wrong-column", f"card #{card['id']} is in {card['column'].capitalize()}; Accept works from Review")
+    project = card.get("project")
+    work = card.get("work") or {}
+    if mode == "just" or not project or not is_repo(project):
+        move_card(board, card, "done", "you")
+        return
+    branch = work.get("branch")
+    if not branch:
+        if mode != "check":
+            raise Refused("no-branch", f"card #{card['id']} has no branch written on it")
+        problems = ["no branch is written on the card: find the work and merge it"]
+    else:
+        here = git_sha(project, f"refs/heads/{branch}")
+        if here:
+            work["tip"] = here
+            card["work"] = work
+        problems = work_problems(card, cleaned=False)
+    if problems:
+        move_card(board, card, "executing", "you")
+        card["feedback"] = None
+        card["merging"] = "; ".join(problems)
+        return
+    clean_up(project, work)
+    move_card(board, card, "done", "you")
 
 
 # --- Which card belongs to this session ----------------------------------------------------------
@@ -629,6 +880,10 @@ def render(card):
     lines = [f"Card #{card['id']} · {card['column'].capitalize()}", card["title"]]
     if card["project"]:
         lines.append(f"Project: {card['project']}")
+    work = card.get("work")
+    if work:
+        lines.append(f"Git: branch {work.get('branch') or '-'} into {work.get('target') or '-'}, "
+                     f"worktree {work.get('worktree') or '-'}")
     if card["description"]:
         lines += ["", card["description"]]
     steps = card["checklist"]
@@ -637,6 +892,8 @@ def render(card):
         lines += [f"  {i} [{'x' if s['done'] else ' '}] {s['text']}" for i, s in enumerate(steps, 1)]
     if card["stuck"]:
         lines += ["", f"Stuck: {card['stuck']}"]
+    if card.get("merging"):
+        lines += ["", f"Merging: {card['merging']}"]
     if card["feedback"]:
         lines += ["", f"The user sent it back: {card['feedback']}"]
     if card["result"]:
@@ -668,7 +925,7 @@ def agent_command(store, args):
         )
     if command == "show":
         with my_card(store, change=False) as (_, card):
-            print(render(card) + "\n\n" + NEXT[card["column"]])
+            print(render(card) + "\n\n" + next_text(card))
         return
 
     if command == "idea":  # an agent whose card is done can still file what it found
@@ -696,7 +953,7 @@ def agent_move(board, card, command, args):
         raise Refused(
             "wrong-column",
             f"card #{card['id']} is in {card['column'].capitalize()}; `kanban {command}` works from "
-            f"{' or '.join(c.capitalize() for c in origins)}.\n{NEXT[card['column']]}",
+            f"{' or '.join(c.capitalize() for c in origins)}.\n{next_text(card)}",
         )
     note = None
     if command == "stuck":
@@ -710,7 +967,7 @@ def agent_move(board, card, command, args):
     unticked = [str(i) for i, s in enumerate(card["checklist"], 1) if not s["done"]]
     if command == "review" and unticked:
         message += f"\nWarning: these steps are still open: {', '.join(unticked)}."
-    return message + "\n" + NEXT[column]
+    return message + "\n" + next_text(card)
 
 
 # --- The hook: Claude Code runs it, and it moves the card -----------------------------------------
@@ -781,6 +1038,10 @@ def hook_move(card, event):
             return "stuck", said or event.get("error") or "Stopped by an error."
         # With work in the background, or a wake-up planned, the session goes on by itself.
         if name == "Stop" and not event.get("background_tasks") and not event.get("session_crons"):
+            if card.get("merging"):  # git decides, not the steps
+                if work_problems(card, cleaned=True):
+                    return "stuck", said or "Stopped before the work was merged, pushed and cleaned up."
+                return "done", "Merged, pushed and cleaned up."
             if all(s["done"] for s in card["checklist"]):
                 return "review", said or "Finished."
             return "stuck", said or "Stopped with open steps."
@@ -930,6 +1191,8 @@ def board_command(store, args):
             move_card(board, card, args.column, "you", note, args.before, args.top)
         elif action == "step":
             change_steps(card, args)
+        elif action == "accept":
+            accept_card(board, card, args.mode)
         elif action == "unlink":
             keep_session(card)
             card["session"] = None
@@ -965,6 +1228,9 @@ def add_edit_options(p):
     p.add_argument("--title")
     p.add_argument("--desc", help="the description")
     p.add_argument("--project", metavar="DIR", help='the folder the work is in ("" clears it)')
+    p.add_argument("--branch", help="the git branch of the work")
+    p.add_argument("--target", help="the branch the work is merged into")
+    p.add_argument("--worktree", metavar="DIR", help="the folder of the worktree the work is in")
 
 
 def add_step_commands(p):
@@ -1020,6 +1286,12 @@ def parser():
 
     on_card("show", "one card")
     add_edit_options(on_card("edit", "change a card"))
+    p = on_card("accept", "Review -> Done: merges nothing; cleans up merged work, else back to Executing")
+    where = p.add_mutually_exclusive_group()
+    where.add_argument("--check", dest="mode", action="store_const", const="check",
+                       help="a card with no branch: its session looks for the work")
+    where.add_argument("--just", dest="mode", action="store_const", const="just",
+                       help="Done, without checking the work")
     p = on_card("move", "move a card to a column, or inside it")
     p.add_argument("column", choices=COLUMNS)
     where = p.add_mutually_exclusive_group()

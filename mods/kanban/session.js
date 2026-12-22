@@ -22,12 +22,26 @@ export async function isRepository(space, folder) {
   } catch { return false; }
 }
 
+// The first of some folders that is there, on the card's machine; null when none is. A conversation is
+// found by its id from any folder (checked with Claude Code 2.1.355), so a session whose worktree was
+// removed resumes in the card's folder.
+export async function firstFolder(space, folders) {
+  for (const folder of folders) {
+    if (!folder) continue;
+    try {
+      if ((await exec("test", ["-d", folder], { on: space.machine })).code === 0) return folder;
+    } catch {}
+  }
+  return null;
+}
+
 // Gives a card its session. `how`:
 //   { kind: "new", worktree }      a new conversation; `worktree` in one of its own
 //   { kind: "own", worktree }      the one it has: told to go on, or resumed if it is closed
 //   { kind: "link", agent, take }  a running one; `take` it from the card it has
 // A card in Ideas or Tasks gets planned, one in Executing worked on, others only get the session.
 export async function giveSession(space, card, how, cx) {
+  if (how.kind === "own" && !card.session) how = { ...how, kind: "new" }; // nothing to go on in
   const name = how.worktree ? worktreeName(card, space) : null;
   const planning = canPlan(card), working = card.column === "executing";
   const task = planning ? planTask(card) : working ? workTask(card, how.kind === "new" ? null : name) : null;
@@ -39,7 +53,13 @@ export async function giveSession(space, card, how, cx) {
     if (task) await tell(agent.address, task, cx);
     return;
   }
-  if (sessionState(card, space, agents(), terminals()) === "closed") return open(space, card, { resume: true, task: working ? task : null, worktree: name }, cx);
+  if (sessionState(card, space, agents(), terminals()) === "closed") {
+    // Resumed, it knows its task already: only the work is said again. A new one needs the task.
+    // It resumes in the folder it ran in, or in the card's folder once that one is gone.
+    const folder = await firstFolder(space, [card.session.cwd, folderOf(space, card)]);
+    const resume = !!folder;
+    return open(space, card, { resume, folder, task: resume && !working ? null : task, worktree: name }, cx);
+  }
   if (name) await kanban(space, args.link(card.id, { ...known(card), worktree: name }));
   if (working) await tell(address(space, card.session.terminal), task, cx);
 }
@@ -52,10 +72,10 @@ const known = (card) => {
 
 // Opens Claude in a tab. The conversation's id is chosen here and linked first: the agent may ask for
 // its card before the terminal is known.
-async function open(space, card, { resume = false, task, worktree }, cx) {
+async function open(space, card, { resume = false, folder: where, task, worktree }, cx) {
   const setup = setupFor(card);
   const link = resume
-    ? { ...known(card), setup: setupText(setup), ...(worktree ? { worktree } : {}) }
+    ? { ...known(card), ...(where ? { cwd: where } : {}), setup: setupText(setup), ...(worktree ? { worktree } : {}) }
     : { session: randomUUID(), cwd: folderOf(space, card), setup: setupText(setup), worktree, started: true };
   const folder = link.cwd || folderOf(space, card);
   const old = card.session;

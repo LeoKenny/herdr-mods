@@ -3,7 +3,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea, TextView } from "gpui-base";
 import { panes } from "herdr";
-import { COLUMNS, STATES, columnName, progress, folderName, ago, canPlan, address, branchOf, args, hasSessions } from "./board.js";
+import { COLUMNS, STATES, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, hasSessions } from "./board.js";
 import { setupChip, runningList } from "./start.js";
 import { icon, iconButton, button, bar, field, tint } from "./ui.js";
 
@@ -41,8 +41,10 @@ export function detail(view, t, card, width) {
           run: (cx) => view.openSessions(card, false, cx) })))
         .when(!!card.stuck, (el) => el.child(box(t, t.blocked, "Why it is stuck", `kb-stuck-${card.id}`, card.stuck)))
         .when(!!card.feedback, (el) => el.child(box(t, t.working, "You sent it back", `kb-feedback-${card.id}`, card.feedback)))
+        .when(!!card.merging, (el) => el.child(box(t, t.working, "Accepted, not merged yet", `kb-merging-${card.id}`, card.merging)))
         .when(!!card.result, (el) => el.child(box(t, t.ansi6, "Result", `kb-result-${card.id}`, card.result)))
         .child(project(view, t, card))
+        .when(!!card.work, (el) => el.child(git(t, card)))
         .child(description(view, t, card))
         .child(steps(view, t, card, color))
         .child(history(t, card)),
@@ -122,6 +124,15 @@ function project(view, t, card) {
     .child(v_flex().gap(1)
       .children(view.folders().filter((f) => f !== card.project).map((f) => choice(f, folderName(f))))
       .when(!!card.project, (el) => el.child(choice("", "No project"))));
+}
+
+// The git work the session wrote on the card: its branch, the branch it merges into, its worktree.
+function git(t, card) {
+  const work = card.work;
+  return v_flex().flex_none().gap(6)
+    .child(label(t, "GIT"))
+    .child(div().whitespace_normal().text_color(t.foreground).child(workLine(work)))
+    .when(!!work.worktree, (el) => el.child(div().whitespace_normal().text_size(11).text_color(t.dim).child(`worktree ${work.worktree}`)));
 }
 
 function description(view, t, card) {

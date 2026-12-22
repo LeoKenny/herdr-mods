@@ -19,7 +19,7 @@ async function runOn(machine, args, timeout = 30_000) {
   }
   let answer = null;
   try { answer = JSON.parse(r.stdout); } catch {}
-  if (answer?.error) throw new Error(answer.error.message);
+  if (answer?.error) throw Object.assign(new Error(answer.error.message), { code: answer.error.code });
   if (r.code !== 0 || !answer) throw new Error(r.stderr.trim().split("\n").pop() || `kanban ended with code ${r.code}`);
   return answer;
 }
@@ -38,6 +38,11 @@ export async function loadBoard(space) {
   if (space.machine) return kanban(space, ["ls"]);
   return readBoard(await readTextFile(`${BOARDS()}/${localId(space)}.json`));
 }
+
+// Accept of a card in Review: the command's answer is the card as it is then. `mode` answers a card
+// with no branch: "check" or "just". It rejects with code "no-branch" when it needs that answer.
+export const acceptCard = (space, id, mode) =>
+  kanban(space, [`--name=${space.name ?? ""}`, `--folder=${space.folder ?? ""}`, "accept", String(id), ...(mode ? [`--${mode}`] : [])]);
 
 // Every change also keeps the space's name and folder in its board.
 export const change = (space, args) =>
