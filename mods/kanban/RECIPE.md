@@ -22,8 +22,9 @@
 - **`session.js`** picks the conversation's id itself (`claude --session-id`), links it to the card, and
   only then opens the tab: the agent may run `kanban` before the terminal is known. The terminal is
   found by that id in `terminals()`, because `run("tab.new")` returns nothing, and linked after it. The
-  folder is kept with the link, since `claude --resume` finds a conversation only from its folder (or,
-  for one in a worktree, from its repository).
+  folder is kept with the link. `claude --resume <id>` finds a conversation from any folder (checked
+  with Claude Code 2.1.355, after its worktree was removed), so `giveSession()` resumes in the card's
+  project folder when the session's own folder is gone.
 - **`start.js`** draws what is asked about a session. The setups are in Herdr's shared values
   (`kanban.setup`: `plan` and `work`), so every board uses the same.
 - **Starting**: `go()` in `main.js` handles every move. Entering Executing either asks (`asksToStart()`
@@ -31,6 +32,11 @@
   fails; closing the board puts waiting cards back too.
 - **`board.js`** has no imports, so the tests run it without Herdr. `place()` mirrors `move_card()` in
   the command; change both together.
+- **Accept** is in the command: `accept_card()` decides, `work_problems()` says what still stands between
+  a card's work and Done, and `clean_up()` deletes the branch and worktree. The hook (`hook_move()`) and
+  Accept both use `work_problems()`, so the rule is in one place. `main.js` `accept()` calls
+  `board accept` through `store.js` `acceptCard()`, starts or resumes the session, and asks about a card
+  with no branch (`acceptDialog()`).
 
 ## A board's file
 
@@ -43,6 +49,8 @@ order of `cards` is the order inside each column. A card has:
 | `checklist` | `[{ text, done }]` |
 | `stuck`, `result`, `feedback` | why it is stuck, what the agent handed over, what you said when you sent it back |
 | `session` | null, or `{ terminal, id, cwd, setup, worktree, linked }`: `id` is Claude's conversation, `cwd` the folder it was started in; `setup` and `worktree` are only shown |
+| `work` | null, or `{ branch, target, worktree, tip }`: what the session wrote about its git work; `tip` is the branch's last commit as last seen, so a branch that is gone can still be judged |
+| `merging` | null, or why an accepted card is back in Executing (its work isn't merged, pushed and cleaned up yet) |
 | `createdBy`, `fromCard`, `created`, `moved`, `history` | `createdBy` is `you` or `agent`; `fromCard` is the card whose agent filed it |
 
 Raise `VERSION` in the command and in `board.js` together when a change can't be read by the older one.
@@ -72,11 +80,18 @@ Raise `VERSION` in the command and in `board.js` together when a change can't be
   send only `Interrupt`, which moves nothing.
 - The question and answer of the agreement are in the command and in `planTask()`; a test compares them.
 - The hook runs after every tool call, so what it imports counts (about 70 ms in all).
+- Git runs only where it has to: the hook asks git only when a card with `merging` stops. Reading uses
+  local git alone (no fetch, no push); `GIT_TIMEOUT` is 8 s, inside the hook's 10 s.
+- Accept is the only path that deletes anything in git. It deletes caches and nothing else, by checking
+  `tree_state()` first; `worktree remove --force` is safe only after that check.
+- `work_problems()` judges "merged" by the branch's commit when the branch exists, else by `work.tip`.
+  Accept writes `tip` before it judges, and `kanban edit --branch` writes it too; the session is told to
+  write it again before it deletes the branch.
 
 ## Checks
 
 ```sh
 node --test tests/kanban/*.test.cjs
-python3 -I -m unittest discover -s tests/kanban
+python3 -I -m unittest discover -s tests/kanban     # includes test_accept.py: real git repositories
 herdr-app check mods/kanban
 ```
