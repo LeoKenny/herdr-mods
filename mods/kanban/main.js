@@ -12,9 +12,9 @@ import { v_flex, h_flex, Input, InputState, Textarea, TextareaState } from "gpui
 import { spaces, panes, agents, terminals, home, theme, settings, props, run, closeOverlay, notify, watchFolder, nextCommand, checking } from "herdr";
 import {
   COLUMNS, DONE_DAYS, STATES, columnCards, columnName, progress, folderName, dropBefore, place, noteFor,
-  sessionState, setupText, sameFolder, asksToStart, address, args,
+  sessionState, setupText, sameFolder, asksToStart, address, args, acceptsNow, workLine, noteOf,
 } from "./board.js";
-import { BOARDS, loadBoard, change } from "./store.js";
+import { BOARDS, loadBoard, change, acceptCard } from "./store.js";
 import { icon, iconButton, button, bar, field, tint, dialog } from "./ui.js";
 import { detail } from "./detail.js";
 import { giveSession, isRepository, setupOf } from "./session.js";
@@ -67,6 +67,7 @@ export default class Kanban extends View {
     this.adding = null;   // { column, state }: the new card being typed
     this.note = null;     // { id, column, before, kind, state }: a move waiting for its note
     this.ask = null;      // { id, before, note, busy, repo, worktree, list, moved }: a card waiting for who does it
+    this.accepting = null; // { id }: an accepted card with no branch written; the user says what to do
     this.taking = null;   // the running session that was clicked although it has a card
     this.linking = false; // the open card shows the running sessions
     this.setup = false;   // the settings of sessions are shown
@@ -208,6 +209,7 @@ export default class Kanban extends View {
   move(id, column, before, cx) {
     const card = this.card(id);
     if (!card) return;
+    if (acceptsNow(card, column)) return this.accept(id, cx);
     const kind = noteFor(card, column);
     if (!kind) return this.go(id, column, before, "", cx);
     this.finishEdit(cx);
@@ -215,6 +217,30 @@ export default class Kanban extends View {
     const state = textArea({ placeholder }, [3, 10], (cx, text) => this.finishNote(cx, true, text));
     this.note = { id, column, before, kind, state };
     state.focus();
+    cx.notify();
+  }
+
+  // Accept of a card in Review. The command merges nothing: it removes the work's branch and worktree
+  // when the work is merged and pushed, and otherwise sends the card back to Executing with the merging
+  // mark, where its session finishes the work. `mode` is the answer to a card with no branch.
+  accept(id, cx, mode) {
+    const space = this.space;
+    if (!space || !this.card(id)) return;
+    this.finishEdit(cx);
+    this.accepting = null;
+    cx.spawn(async (cx) => {
+      await this.queue; // the changes made before this one are saved first
+      try {
+        const card = await acceptCard(space, id, mode);
+        if (this.space?.id === space.id) this.board = { ...this.board, cards: this.board.cards.map((c) => (c.id === id ? card : c)) };
+        if (card.column === "executing") this.give(id, card.session ? { kind: "own" } : { kind: "new" }, cx);
+      } catch (e) {
+        if (e.code === "no-branch") this.accepting = { id };
+        else notify({ title: `Kanban #${id}`, body: e?.message ?? String(e), level: "error" });
+      }
+      this.load(cx);
+      cx.notify();
+    });
     cx.notify();
   }
 
@@ -287,6 +313,7 @@ export default class Kanban extends View {
 
   closeDialog(cx) {
     if (this.setup) this.setup = false; // it can be over the other one
+    else if (this.accepting) this.accepting = null;
     else this.ask = null;
     this.handle.focus();
     cx.notify();
@@ -394,7 +421,7 @@ export default class Kanban extends View {
   // ------------------------------------------------------------------------ editing in the panel
 
   typing() {
-    return !!(this.edit || this.adding || this.note || this.ask || this.setup);
+    return !!(this.edit || this.adding || this.note || this.ask || this.setup || this.accepting);
   }
 
   editing(key) {
@@ -484,7 +511,7 @@ export default class Kanban extends View {
   key(e, cx) {
     if (e.key === "escape") {
       if (this.drag) this.drag = null;
-      else if (this.setup || this.ask) this.closeDialog(cx);
+      else if (this.setup || this.ask || this.accepting) this.closeDialog(cx);
       else if (this.note) this.finishNote(cx, false);
       else if (this.edit) this.cancelEdit(cx);
       else if (this.adding) { this.stopAdding(); this.handle.focus(); }
@@ -525,6 +552,7 @@ export default class Kanban extends View {
       .when(this.soon.length > 0, (el) => el.child(this.undoBar(t)))
       .when(!!this.note, (el) => el.child(this.noteDialog(t)))
       .when(!!this.ask, (el) => el.child(startDialog(this, t)))
+      .when(!!this.accepting, (el) => el.child(this.acceptDialog(t)))
       .when(this.setup, (el) => el.child(setupDialog(this, t)));
   }
 
@@ -605,7 +633,7 @@ export default class Kanban extends View {
     const p = progress(card);
     const open = this.openId === card.id;
     const session = card.column === "done" ? null : this.sessionState(card);
-    const note = card.column === "stuck" ? card.stuck : card.column === "review" ? card.result : card.feedback;
+    const note = noteOf(card);
     const noteColor = card.column === "stuck" ? t.blocked : card.column === "review" ? t.muted : t.working;
     return v_flex().id(`kb-card-${card.id}`).p(10).gap(7).rounded(8).border_1().cursor_pointer()
       .border_color(open ? t.accent : t.border).bg(open ? t.selected : t.background).hover((s) => s.bg(open ? t.selected : t.hover))
@@ -625,6 +653,7 @@ export default class Kanban extends View {
             iconButton(t, { id: `kb-plan-${card.id}`, name: "chat", size: 13, tip: `Plan with Claude (${setupText(setupOf("plan"))})`, run: (cx) => this.give(card.id, { kind: "new" }, cx) }))),
       )
       .child(div().whitespace_normal().child(card.title))
+      .when(!!card.work?.branch, (el) => el.child(div().text_size(11).text_color(t.dim).truncate().child(workLine(card.work))))
       .when(p.total > 0, (el) => el.child(
         h_flex().gap(8).items_center().child(bar(t, p, color)).child(div().text_size(11).text_color(t.dim).child(`${p.done}/${p.total}`))))
       .when(!!note && card.column !== "done", (el) => el.child(div().text_size(12).truncate().text_color(noteColor).child(note.split("\n")[0])))
@@ -657,6 +686,24 @@ export default class Kanban extends View {
       .bg(t.popover).shadow_lg()
       .child(div().text_size(11).text_color(t.dim).child(`#${card.id}`))
       .child(div().truncate().child(card.title));
+  }
+
+  // The card has no branch written on it, so the command can't tell whether its work is merged.
+  acceptDialog(t) {
+    const card = this.card(this.accepting.id);
+    if (!card) return div();
+    return dialog(t, "kb-accept", 500, [
+      v_flex().gap(2).child(div().text_size(15).font_semibold().child("Is the work merged?"))
+        .child(div().text_color(t.muted).truncate().child(`#${card.id} ${card.title}`)),
+      div().whitespace_normal().text_color(t.muted).child(
+        `No branch is written on this card, so the board can't check whether its work is merged and pushed. `
+        + `Claude can look for the work and merge it, or the card can be accepted as it is.`),
+      h_flex().gap(8).items_center()
+        .child(button(t, { id: "kb-accept-check", label: "Let Claude check", name: "chat", solid: true, run: (cx) => this.accept(card.id, cx, "check") }))
+        .child(button(t, { id: "kb-accept-just", label: "Just accept", name: "check", run: (cx) => this.accept(card.id, cx, "just") }))
+        .child(div().flex_1())
+        .child(button(t, { id: "kb-accept-cancel", label: "Cancel", run: (cx) => this.closeDialog(cx) })),
+    ]);
   }
 
   noteDialog(t) {
