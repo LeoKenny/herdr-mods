@@ -6,13 +6,21 @@
 - `main.js` decides, from what the tab's nvim reports (the `watch` file that herdr-nvim's app
   writes, read and watched for changes), whether the header shows Preview, Source, or Herdr's
   header unchanged.
+- A tab on another machine (its ids carry a `machine/` prefix) is asked on that machine:
+  `runBin` runs herdr-nvim there, the context goes bare, and the `watch` file is read there and
+  polled every `REMOTE_POLL_MS` (its folder can't be watched from here).
 - The header of a pane that is not herdr-nvim's is the shipped one, untouched.
+
+`main.js` is upstream's file plus one section of `services/herdr-nvim/local-changes.patch`. Make
+the change in `mods/herdr-nvim-header/main.js`, then regenerate that section from the upstream copy
+so the patch and the file agree.
 
 ## Checks
 
 ```sh
 herdr-app check mods/herdr-nvim-header
+node --test tests/herdr-nvim-header
 ```
 
-There are no pure functions to test here; the smoke test checks that the files parse (see
-`tests/smoke`).
+The tests load `main.js` with the app's functions stubbed: the context for local and remote tabs,
+the binary's machine, and what the follow loop reads and watches for each.

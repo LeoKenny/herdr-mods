@@ -9,6 +9,8 @@
 //
 // nvim's file comes from what the tab's nvim tells the tree (`app-current`'s
 // `watch` file, lua/herdr-nvim/app.lua `write_state`), watched for changes.
+// For a tab on another machine, `app-current` runs there and the file is read
+// there (polled, since its folder can't be watched from here).
 //
 // The button only asks herdr-nvim's controller for the swap
 // (`herdr-nvim.swap:<tab>:<file>`, mods/herdr-nvim sync.js `startSwap`).
@@ -27,8 +29,26 @@ const basename = (p) => p.replace(/^.*\//, "");
 const dirname = (p) => p.replace(/\/[^/]*$/, "") || "/";
 const bin = () => `${appHome()}/mods/herdr-nvim/bin/herdr-nvim`;
 
+// The machine an id lives on ("duat/tb12" -> "duat"), or null for this one.
+const machineOf = (id) => {
+  const i = typeof id === "string" ? id.indexOf("/") : -1;
+  return i > 0 ? id.slice(0, i) : null;
+};
+const bare = (id) => {
+  const m = machineOf(id);
+  return m ? id.slice(m.length + 1) : id;
+};
+
+// herdr-nvim's binary, here or on `machine` (as mods/herdr-nvim lib.js `runBin` does).
+const runBin = (args, machine) =>
+  machine
+    ? exec("sh", ["-c", 'exec "$HOME/.config/herdr-app/mods/herdr-nvim/bin/herdr-nvim" "$@"', "herdr-nvim", ...args], { on: machine })
+    : exec(bin(), args);
+
 // How long a failed first look waits before asking again.
 const RETRY_MS = 2000;
+// How often a file on another machine is read again (its folder can't be watched from here).
+const REMOTE_POLL_MS = 1500;
 
 export default class Header extends Pane {
   init() {
@@ -49,7 +69,9 @@ export default class Header extends Pane {
     const { pane, terminal } = props() ?? {};
     if (terminal) {
       const tab = terminals().find((t) => t.address === terminal)?.labels?.["herdr-nvim.sidebar"];
-      return tab ? { role: "nvim", tab, terminal } : null;
+      // A label names its tab on the terminal's own machine, bare: qualify it, as the app's ids are.
+      const m = machineOf(terminal);
+      return tab ? { role: "nvim", tab: m && !machineOf(tab) ? `${m}/${tab}` : tab, terminal } : null;
     }
     const p = panes().find((x) => x.pane === pane);
     if (p?.terminal !== null || p?.mod !== "herdr-nvim") return null;
@@ -65,9 +87,13 @@ export default class Header extends Pane {
     return r?.role === "preview" && r.file ? { ...p, title: `Preview · ${basename(r.file)}` } : p;
   }
 
+  // The context herdr-nvim takes. On another machine its ids go bare, as the
+  // tree sends them (the machine is named by `runBin`).
   ctxOf(r) {
+    const machine = machineOf(r.terminal) ?? machineOf(r.tab);
+    const id = (x) => (machine && x ? bare(x) : x);
     const space = spaces().find((s) => s.tabs.some((t) => t.id === r.tab))?.id;
-    return JSON.stringify({ space, tab: r.tab, terminal: r.terminal ?? null, cwd: null });
+    return JSON.stringify({ space: id(space), tab: id(r.tab), terminal: id(r.terminal ?? null), cwd: null });
   }
 
   // nvim's file, followed: the first look asks `app-current` where the tab's
@@ -77,7 +103,8 @@ export default class Header extends Pane {
     if (this.watching) return;
     this.watching = "starting";
     cx.spawn(async (cx) => {
-      const out = await exec(bin(), ["app-current", "--ctx", this.ctxOf(r)]).catch(() => null);
+      const machine = machineOf(r.terminal) ?? machineOf(r.tab);
+      const out = await runBin(["app-current", "--ctx", this.ctxOf(r)], machine).catch(() => null);
       let at = null;
       try { at = out?.code === 0 ? JSON.parse(out.stdout) : null; } catch {}
       this.file = at?.file ?? null;
@@ -89,12 +116,18 @@ export default class Header extends Pane {
       }
       this.watching = at.watch;
       while (!this.closed) {
-        // The folder holds every tab's file: only this tab's matters (a
-        // batch naming the folder itself may be anything).
-        const changed = await watchFolder(dirname(at.watch));
+        if (machine) {
+          // A folder on another machine can't be watched from here: read the file again now and then.
+          await cx.sleep(REMOTE_POLL_MS);
+        } else {
+          // The folder holds every tab's file: only this tab's matters (a
+          // batch naming the folder itself may be anything).
+          const changed = await watchFolder(dirname(at.watch));
+          if (this.closed) return;
+          if (changed.length && !changed.some((p) => p.startsWith(at.watch) || p === dirname(at.watch))) continue;
+        }
         if (this.closed) return;
-        if (changed.length && !changed.some((p) => p.startsWith(at.watch) || p === dirname(at.watch))) continue;
-        const text = await readTextFile(at.watch).catch(() => null);
+        const text = await readTextFile(at.watch, { on: machine }).catch(() => null);
         let file = null;
         try { file = (text && JSON.parse(text).file) || null; } catch {}
         if (file !== this.file) { this.file = file; cx.notify(); }
