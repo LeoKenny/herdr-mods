@@ -5,10 +5,10 @@ const assert = require("node:assert"); // loose: the loader runs modules in thei
 const { load, mod } = require("../support/load.cjs");
 
 const { COLUMNS, STATES, readBoard, localId, matches, columnCards, dropBefore, place, noteFor, progress, folderName, ago, args,
-  canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart } = load(
+  canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart, waitingGroups } = load(
   mod("kanban", "board.js"),
   ["COLUMNS", "STATES", "readBoard", "localId", "matches", "columnCards", "dropBefore", "place", "noteFor", "progress", "folderName", "ago", "args",
-    "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart"],
+    "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart", "waitingGroups"],
 );
 
 const NOW = Date.parse("2026-12-22T12:00:00Z");
@@ -185,6 +185,18 @@ test("the work message says how to report, and goes on after a first try", () =>
 
 test("a link is asked for with what is known of the session", () => {
   assert.deepEqual(plain(args.link(3, { terminal: "t1", session: null, setup: "Opus · High", take: true })), ["link", "3", "--take", "--terminal=t1", "--setup=Opus · High"]);
+});
+
+test("what waits is grouped by open space; closed spaces and silent machines come apart", () => {
+  const board = (id, name, ...columns) => ({ space: { id, name }, cards: columns.map((column, i) => ({ id: i + 1, column })) });
+  const spaces = [{ id: "sp1", machine: null }, { id: "sp2", machine: null }, { id: "far/sp1", machine: "far" }, { id: "off/sp1", machine: "off" }];
+  const read = new Map([[null, [board("gone", "Old", "stuck"), board("sp1", "One", "review", "stuck")]], ["far", [board("sp1", "Far", "review")]], ["off", null]]);
+  const w = waitingGroups(read, spaces);
+  assert.deepEqual(plain(w.groups.map((g) => [g.space.id, g.cards.length])), [["sp1", 2], ["far/sp1", 1]]);
+  assert.deepEqual([w.review, w.stuck], [2, 1], "the closed space isn't counted");
+  assert.deepEqual(plain(w.closed), [{ machine: null, name: "Old", count: 1 }]);
+  assert.deepEqual(plain(w.offline), ["off"]);
+  assert.deepEqual([waitingGroups(new Map(), spaces).review, plain(waitingGroups(new Map(), spaces).offline)], [0, []], "nothing read yet");
 });
 
 test("leaving the board goes to the tab it was opened from, or a neighbor when that is gone", () => {

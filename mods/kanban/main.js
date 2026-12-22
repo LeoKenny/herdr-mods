@@ -1,5 +1,6 @@
 // Kanban: the tasks of a space in six columns, in a tab of that space. `mod.open kanban` (a key) goes
-// to that tab, opening it the first time, and back from it.
+// to that tab, opening it the first time, and back from it (tabs.js). waiting.js is the count in the
+// sidebar.
 //
 // Cards are changed by the user here and by agents with the `kanban` command; both go through that
 // command (store.js), and the board reads its file again when it changes. detail.js draws the panel
@@ -10,7 +11,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, Textarea, TextareaState } from "gpui-base";
 import { spaces, panes, agents, terminals, home, theme, settings, props, run, closeOverlay, notify, watchFolder, nextCommand, checking } from "herdr";
 import {
-  COLUMNS, DONE_DAYS, STATES, columnCards, columnName, progress, folderName, dropBefore, place, noteFor, backTo,
+  COLUMNS, DONE_DAYS, STATES, columnCards, columnName, progress, folderName, dropBefore, place, noteFor,
   sessionState, setupText, sameFolder, asksToStart, address, args,
 } from "./board.js";
 import { BOARDS, loadBoard, change } from "./store.js";
@@ -18,6 +19,8 @@ import { icon, iconButton, button, bar, field, tint, dialog } from "./ui.js";
 import { detail } from "./detail.js";
 import { giveSession, isRepository, setupOf } from "./session.js";
 import { setupDialog, startDialog } from "./start.js";
+import { activeSpace, activeTab, boardPane, cameFrom, wanted, toggleBoard } from "./tabs.js";
+import { Counter, WaitingList, recount } from "./waiting.js";
 
 const POLL_REMOTE = 5_000; // another machine's folder can't be watched
 const DRAG_FROM = 6;       // px the pointer moves before a press becomes a drag
@@ -26,27 +29,7 @@ const COLUMN_MIN = 222;
 const STRIP = 44;          // an empty column when the window is narrow
 const GAP = 10;
 
-const activeSpace = () => spaces().find((s) => s.active) ?? null;
-const activeTab = (space) => space.tabs.find((tab) => tab.active)?.id ?? null;
-const boardPane = (space) => panes().find((p) => p.mod === "kanban" && space.tabs.some((tab) => tab.id === p.tab)) ?? null;
 const zoom = () => settings()?.zoom || 1;
-
-const cameFrom = new Map(); // space id -> the tab shown before its board
-
-function toggleBoard() {
-  const space = activeSpace();
-  if (!space) return notify({ title: "Kanban", body: "Open a space to see its board." });
-  const pane = boardPane(space), tab = activeTab(space);
-  if (pane && pane.tab === tab) {
-    const back = backTo(space.tabs, tab, cameFrom.get(space.id));
-    if (back) run("tab.select", { id: back });
-    return;
-  }
-  cameFrom.set(space.id, tab);
-  if (!pane) return run("tab.new", { space: space.id, name: "Kanban", mod: "kanban", props: { space: space.id } });
-  run("tab.select", { id: pane.tab });
-  run("pane.focus", { pane: pane.pane });
-}
 
 // A text area where Ctrl-Enter confirms. The key types a line break before it is reported; `confirm`
 // gets the text without it.
@@ -65,7 +48,9 @@ function textArea(options, rows, confirm) {
 
 export default class Kanban extends View {
   init(_props, cx) {
-    const overlay = props()?.overlay;
+    const { overlay, role } = props() ?? {};
+    this.part = role === "side" ? new Counter(cx) : role === "waiting" ? new WaitingList(cx) : null;
+    if (this.part) return;
     this.launcher = !!overlay; // `mod.open` shows an overlay: it only finds the tab, and goes
     if (overlay) {
       cx.spawn(async () => {
@@ -123,7 +108,7 @@ export default class Kanban extends View {
   }
 
   async close(cx) {
-    if (this.launcher) return;
+    if (this.launcher || this.part) return;
     this.finishEdit(cx); // typed text isn't lost when the board closes over it
     for (const s of this.soon.splice(0)) this.putBack(s, cx); // nobody would start it any more
     await this.queue;
@@ -154,11 +139,21 @@ export default class Kanban extends View {
     }
     this.space = space; // its name and tabs may have changed
     this.startDue(cx);
+    if (this.board && wanted.has(space?.id)) this.openWanted(space, cx);
     // "Starting" ends with time, not with something Herdr would redraw for.
     const states = shown && this.board ? this.board.cards.map((c) => this.sessionState(c)).join() : this.states;
     if (states !== this.states) cx.notify();
     this.states = states;
     if (space?.machine && shown && (appeared || Date.now() - this.readAt > POLL_REMOTE)) this.load(cx);
+  }
+
+  // The card that was clicked in the sidebar's list. A board elsewhere may not have read it yet.
+  openWanted(space, cx) {
+    const { card, until } = wanted.get(space.id);
+    if (this.card(card) || this.typing() || Date.now() > until) {
+      wanted.delete(space.id);
+      if (this.card(card) && !this.typing()) this.openCard(card, cx);
+    } else if (Date.now() - this.readAt > 1_500) this.load(cx);
   }
 
   load(cx) {
@@ -199,6 +194,7 @@ export default class Kanban extends View {
         failed?.();
       }
       this.pending--;
+      recount(space.machine);
     })();
     const done = this.queue;
     cx.spawn(async (cx) => { await done; if (!this.pending) this.load(cx); });
@@ -506,6 +502,7 @@ export default class Kanban extends View {
   // -------------------------------------------------------------------------------------- drawing
 
   render() {
+    if (this.part) return this.part.render();
     if (this.launcher) return div();
     const t = theme();
     const open = this.openId != null ? this.card(this.openId) : null;

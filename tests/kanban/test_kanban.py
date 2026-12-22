@@ -172,6 +172,20 @@ class Links(Case):
         self.assertIn("Card #2", self.agent())
         self.assertIsNotNone(self.card(1)["session"], "the done card keeps who did it")
 
+    def test_waiting_lists_review_and_stuck_of_every_board(self):
+        self.assertEqual(self.board("waiting"), [])
+        for title in ("a", "b", "c"):
+            self.board("--name", "One", "add", title)
+        self.board("add", "d", space="sp2")
+        self.board("move", 1, "stuck", "--note", "needs a key")
+        self.board("move", 2, "review")
+        self.board("add", "quiet", space="sp3")
+        self.board("move", 1, "review", space="sp2")
+        found = self.board("waiting")
+        self.assertEqual([(b["space"]["id"], [(c["id"], c["column"], c["note"]) for c in b["cards"]]) for b in found],
+                         [("sp1", [(2, "review", ""), (1, "stuck", "needs a key")]), ("sp2", [(1, "review", "")])])
+        self.assertIn("Stuck  #1 a", self.run_kanban(["board", "waiting"]).stdout)
+
     def test_the_folder_of_a_session_is_kept_to_resume_it(self):
         self.board("add", "a")
         self.board("link", 1, "--session", A, "--cwd", "/w/api", "--setup", "Opus · High", "--worktree", "card-1")

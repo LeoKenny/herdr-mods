@@ -104,6 +104,25 @@ export const args = {
   unlink: (id) => ["unlink", String(id)],
 };
 
+// What waits for the user, by open space in Herdr's order. `read` has a machine's boards, or null when
+// it doesn't answer. Boards of closed spaces come apart: there is no space to go to.
+export function waitingGroups(read, spaces) {
+  const groups = [], closed = [];
+  const open = new Set();
+  for (const space of spaces) {
+    const board = read.get(space.machine ?? null)?.find((b) => b.space.id === localId(space));
+    if (!board) continue;
+    open.add(board);
+    groups.push({ space, cards: board.cards });
+  }
+  for (const [machine, boards] of read) {
+    for (const b of boards ?? []) if (!open.has(b)) closed.push({ machine, name: b.space.name || "A space", count: b.cards.length });
+  }
+  const offline = [...read].filter(([, boards]) => !boards).map(([machine]) => machine);
+  const count = (column) => groups.reduce((n, g) => n + g.cards.filter((c) => c.column === column).length, 0);
+  return { groups, closed, offline, review: count("review"), stuck: count("stuck") };
+}
+
 // The tab to go back to from the board: the one it was opened from, else the nearest one before it.
 export function backTo(tabs, board, from) {
   if (from !== board && tabs.some((x) => x.id === from)) return from;

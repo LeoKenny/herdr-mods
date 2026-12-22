@@ -29,6 +29,15 @@ time; on the board it goes back to the tab you came from.
 - **Done** shows the last 7 days; a button shows the rest.
 - **Keys:** `n` new idea, `/` search, Esc closes one thing at a time, Ctrl-Enter confirms a long text.
 
+**The count in the sidebar** shows how many cards are in Review and Stuck, over all spaces and machines.
+A click lists them by space, and a click on one goes to it on its board. Each machine is asked every 20
+seconds; one that is offline is named, and one without the command is left out. To have it, add this
+block to the sidebar in your layout (`layouts/<name>.json`):
+
+```json
+{ "id": "kanban-count", "type": "block", "content": { "mod": "kanban", "props": { "role": "side" } }, "size": { "px": 32 } }
+```
+
 Agents don't see the board. An agent whose session is linked to a card sees that card with the
 `kanban` command, updates it, and can take it as far as Review. Only you accept, send back or delete.
 
@@ -44,7 +53,7 @@ your Claude Code settings.
 
 ## Not there yet
 
-- A count of waiting cards in the sidebar, and getting back the board of a closed space.
+- Getting back the board of a closed space.
 
 ## Files
 
@@ -53,6 +62,8 @@ your Claude Code settings.
 | `main.js` | the board: columns, cards, dragging, keyboard, and the changes on their way |
 | `detail.js` | the panel of the open card |
 | `board.js` | the logic: columns, search, where a card lands, the arguments for each change |
+| `tabs.js` | finds, opens and leaves the board's tab |
+| `waiting.js` | the count in the sidebar and its list |
 | `store.js` | reads the board and runs the `kanban` command |
 | `session.js` | starts, resumes, links and talks to the session of a card |
 | `start.js` | the session settings, the start dialog and the list of running sessions |

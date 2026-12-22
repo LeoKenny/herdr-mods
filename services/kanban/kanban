@@ -527,11 +527,42 @@ def current_space():
     raise Refused("bad-space", "run this in a Herdr terminal, or give --space ID")
 
 
+def waiting(store):
+    """The cards of every board here that wait for the user, for the count in Herdr's sidebar."""
+    boards = []
+    for board in store.load_all():
+        cards = [
+            {
+                "id": c["id"],
+                "title": c["title"],
+                "column": c["column"],
+                "note": ((c["stuck"] if c["column"] == "stuck" else c["result"]) or "")[:200],
+            }
+            for column in ("review", "stuck")
+            for c in board["cards"]
+            if c["column"] == column
+        ]
+        if cards:
+            boards.append({"space": board["space"], "cards": cards})
+    return boards
+
+
+def render_waiting(boards):
+    lines = []
+    for board in boards:
+        lines.append(board["space"]["name"] or board["space"]["id"])
+        lines += [f"  {c['column'].capitalize()}  #{c['id']} {c['title']}" for c in board["cards"]]
+    return "\n".join(lines) or "Nothing is waiting for you."
+
+
 def board_command(store, args):
     if os.environ.get("CLAUDECODE"):
         raise Refused("not-yours", "`kanban board` is the user's; run `kanban` to see your card")
-    space = args.space or current_space()
     action = args.action or "ls"
+    if action == "waiting":
+        boards = waiting(store)
+        return boards, render_waiting(boards)
+    space = args.space or current_space()
 
     if action == "ls":
         board = store.load(space)
@@ -614,6 +645,7 @@ def parser():
     board.add_argument("--json", action="store_true", help="print JSON, refusals too")
     actions = board.add_subparsers(dest="action", metavar="ACTION")
     actions.add_parser("ls", help="every card (the default)")
+    actions.add_parser("waiting", help="the cards in Review and Stuck, of every board on this machine")
     p = actions.add_parser("add", help="add a card")
     p.add_argument("title")
     p.add_argument("--desc", default="")

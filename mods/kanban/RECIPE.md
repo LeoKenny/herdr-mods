@@ -12,6 +12,9 @@
   the board's tab, or makes it, and the overlay closes. In a tab it is the board of the space in its
   props. `follow()` notices when its tab is shown, `load()` reads the board, `change()`
   shows a change at once and queues its command. While commands are pending, what is read is ignored.
+- **`waiting.js`** is the same mod with the props `{role: "side"}` (the row) and `{role: "waiting"}` (its
+  list). It runs `kanban board waiting` once per machine every 20 s. What it read is shared by all copies
+  in the module, and a change made on a board asks for a new count.
 - **`session.js`** picks the conversation's id itself (`claude --session-id`), links it to the card, and
   only then opens the tab: the agent may run `kanban` before the terminal is known. The terminal is
   found by that id in `terminals()`, because `run("tab.new")` returns nothing, and linked after it. The

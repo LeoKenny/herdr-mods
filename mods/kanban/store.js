@@ -10,17 +10,28 @@ const MISSING = 127;
 // started from an agent's terminal.
 const RUN = `unset CLAUDECODE; k="$HOME/.local/bin/kanban"; [ -x "$k" ] || exit ${MISSING}; exec "$k" board "$@"`;
 
-// Runs `kanban board` for a space, on its machine. Rejects with what the user should read.
-export async function kanban(space, args) {
-  const r = await exec("sh", ["-c", RUN, "kanban", `--space=${localId(space)}`, "--json", ...args], { on: space.machine });
+// Runs `kanban board` on a machine. Rejects with what the user should read.
+async function runOn(machine, args, timeout = 30_000) {
+  const r = await exec("sh", ["-c", RUN, "kanban", "--json", ...args], { on: machine, timeout });
   if (r.code === MISSING) {
-    throw new Error(`The kanban command isn't installed on ${space.machine ?? "this computer"}. Run services/kanban/install.sh there.`);
+    const e = new Error(`The kanban command isn't installed on ${machine ?? "this computer"}. Run services/kanban/install.sh there.`);
+    throw Object.assign(e, { missing: true });
   }
   let answer = null;
   try { answer = JSON.parse(r.stdout); } catch {}
   if (answer?.error) throw new Error(answer.error.message);
   if (r.code !== 0 || !answer) throw new Error(r.stderr.trim().split("\n").pop() || `kanban ended with code ${r.code}`);
   return answer;
+}
+
+export const kanban = (space, args) => runOn(space.machine, [`--space=${localId(space)}`, ...args]);
+
+// The cards in Review and Stuck of every board on a machine; none where the command isn't installed.
+export async function loadWaiting(machine) {
+  try { return await runOn(machine, ["waiting"], 10_000); } catch (e) {
+    if (e.missing) return [];
+    throw e;
+  }
 }
 
 export async function loadBoard(space) {
