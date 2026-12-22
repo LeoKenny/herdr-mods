@@ -3,7 +3,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea, TextView } from "gpui-base";
 import { panes } from "herdr";
-import { COLUMNS, STATES, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, hasSessions } from "./board.js";
+import { COLUMNS, STATES, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, hasSessions, canDeleteSessions } from "./board.js";
 import { setupChip, runningList } from "./start.js";
 import { icon, iconButton, button, bar, field, tint } from "./ui.js";
 
@@ -37,7 +37,7 @@ export function detail(view, t, card, width) {
         .child(title(view, t, card))
         .child(moves(view, t, card))
         .children(session(view, t, card))
-        .when(card.column === "done", (el) => el.child(button(t, { id: `kb-sessions-${card.id}`, label: "Delete sessions", name: "trash",
+        .when(canDeleteSessions(card, view.board.cards), (el) => el.child(button(t, { id: `kb-sessions-${card.id}`, label: "Delete sessions", name: "trash",
           run: (cx) => view.openSessions(card, false, cx) })))
         .when(!!card.stuck, (el) => el.child(box(t, t.blocked, "Why it is stuck", `kb-stuck-${card.id}`, card.stuck)))
         .when(!!card.feedback, (el) => el.child(box(t, t.working, "You sent it back", `kb-feedback-${card.id}`, card.feedback)))

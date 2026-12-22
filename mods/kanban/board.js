@@ -274,6 +274,14 @@ export const keyOf = (row) => row.id || `terminal:${row.terminal}`;
 // Whether a card has any session at all: the trash button asks about them first.
 export const hasSessions = (card) => !!(card.session?.id || card.session?.terminal || card.sessions?.length);
 
+// Whether a card in Done has a session that can be deleted, so whether it gets the button: one that no
+// unfinished card of this board is linked to. The command also looks at the machine's other boards.
+export function canDeleteSessions(card, cards) {
+  if (card.column !== "done") return false;
+  const held = new Set(cards.filter((c) => c.id !== card.id && c.column !== "done" && c.session?.id).map((c) => c.session.id));
+  return [card.session, ...(card.sessions ?? [])].some((s) => s && (s.id ? !held.has(s.id) : !!s.terminal));
+}
+
 // Ticked at first: in Done only, and only the sessions the board started that are not working or waiting
 // for an answer and that no other unfinished card holds. In any other column nothing is ticked.
 export function ticksAtFirst(card, rows, stateOf) {

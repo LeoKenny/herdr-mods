@@ -12,7 +12,7 @@ import { v_flex, h_flex, Input, InputState, Textarea, TextareaState } from "gpui
 import { spaces, panes, agents, terminals, home, theme, settings, props, run, closeOverlay, notify, watchFolder, nextCommand, checking } from "herdr";
 import {
   COLUMNS, DONE_DAYS, STATES, columnCards, columnName, progress, folderName, dropBefore, place, noteFor,
-  sessionState, setupText, sameFolder, asksToStart, address, args, acceptsNow, workLine, noteOf, ticksAtFirst, hasSessions,
+  sessionState, setupText, sameFolder, asksToStart, address, args, acceptsNow, workLine, noteOf, ticksAtFirst, hasSessions, canDeleteSessions,
 } from "./board.js";
 import { BOARDS, loadBoard, change, acceptCard } from "./store.js";
 import { icon, iconButton, button, bar, field, tint, dialog } from "./ui.js";
@@ -710,10 +710,10 @@ export default class Kanban extends View {
       .when(!!session && session !== "closed", (el) => el.child(this.sessionChip(t, card, session)))
       .when(card.column === "review", (el) => el.child(h_flex().gap(6).children(this.verdict(t, card, "card"))))
       .when(card.column === "done", (el) => el.child(h_flex().gap(6).flex_wrap()
-        .child(button(t, {
+        .when(canDeleteSessions(card, this.board.cards), (el) => el.child(button(t, {
           id: `kb-delete-sessions-${card.id}`, label: "Delete sessions", name: "trash", color: t.blocked,
           run: (cx) => this.openSessions(card, false, cx),
-        }))
+        })))
         .child(button(t, {
           id: `kb-delete-card-${card.id}`, label: "Delete card", name: "trash", color: t.blocked,
           run: (cx) => (hasSessions(card) ? this.openSessions(card, true, cx) : this.remove(card, cx)),

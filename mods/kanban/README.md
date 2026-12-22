@@ -33,7 +33,10 @@ started is kept first by the count in the sidebar (below), so without that block
 - **Review** cards have Accept and Send back. A card sent back goes to the top of Tasks.
 - **Accept** is your permission to merge and push the card's work, and it's what cleans the work up
   (see "Accept" below). Dragging a card from Review to Done does the same.
-- **Done** shows the last 7 days; a button shows the rest. A card in Done has a **Delete sessions** button, and on its tile two buttons: **Delete sessions** (the same list, to erase only) and **Delete card** (the list in delete mode when it has sessions, else deletes the card at once).
+- **Done** shows the last 7 days; a button shows the rest. A card in Done has **Delete card** on its
+  tile (it shows the list below first when the card has sessions, else deletes the card at once), and
+  **Delete sessions** on its tile and in its panel while it has a session that can be deleted: not when it
+  has none, or when unfinished cards hold all of them.
 - **Delete sessions** opens every Claude session the card has had: the planning one and the work, started
   by the board or linked by hand, and how each one is doing now. The board's own sessions are ticked; those
   linked by hand, and those working or waiting for an answer, are not. A session that another unfinished card
