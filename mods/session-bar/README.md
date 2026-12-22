@@ -11,7 +11,8 @@ A bottom bar of chips for any Herdr layout.
   chip opens a card with every number.
   5h also shows the time left until it resets ("5h 67% · 1h 42m"), and the card says when 5h and
   7d reset. Once that time has passed, a limit shows 0% (and 5h "reset") until the next reading.
-  Without a reset time (a plugin older than 0.3.0, Pi) only the percentage shows.
+  A session whose file has no reset time (a plugin older than 0.3.0, Pi) uses the one another
+  session on that machine wrote; with none there, only the percentage shows.
   For a pane on another machine, the file is read on that machine, so the plugin has to be
   installed there too. The 5h and 7d limits belong to the account, so when another session on
   the same machine wrote its file later, the bar shows that file's 5h and 7d (an idle session's

@@ -61,6 +61,17 @@ function resetsIn(m, now = Date.now()) {
   const at = Date.parse(m?.resetsAt ?? "");
   return Number.isFinite(at) ? at - now : null;
 }
+// Gives a limit without a reset time the one another session's file (`from`) has for it, while
+// that window is still open: a window's end is the account's and doesn't move. So a session
+// still running a plugin older than 0.3.0 doesn't hide the countdown.
+function withKnownResets(info, from, now = Date.now()) {
+  if (!info?.meters || !from?.meters) return info;
+  return { ...info, meters: info.meters.map((m) => {
+    if (m.label === "ctx" || m.resetsAt) return m;
+    const known = from.meters.find((k) => k.label === m.label);
+    return resetsIn(known, now) > 0 ? { ...m, resetsAt: known.resetsAt } : m;
+  }) };
+}
 // A limit whose window has ended is back at 0, whatever the last reading said.
 const withResets = (meters, now = Date.now()) => (meters ?? []).map((m) => {
   const left = resetsIn(m, now);
@@ -85,8 +96,10 @@ function resetClock(m, now = Date.now()) {
   return `${left <= 0 ? "reset" : "resets"} ${day}${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 const minsAgo = (at) => Math.max(0, Math.round((Date.now() - at) / 60000));
-// Prints the most recently written info file in $1, or nothing.
-const NEWEST_SH = 'cd "$1" 2>/dev/null || exit 0; f=$(ls -t -- *.json 2>/dev/null | head -n 1); [ -n "$f" ] && cat -- "$f"; exit 0';
+// Prints the most recently written info file in $1, a \x1e, and the most recently written one
+// that has a reset time; either may be missing. File names are terminal ids, without spaces.
+const NEWEST_SH = 'cd "$1" 2>/dev/null || exit 0; f=$(ls -t -- *.json 2>/dev/null | head -n 1); [ -n "$f" ] && cat -- "$f"; '
+  + 'printf "\\036"; g=$(grep -l resetsAt -- *.json 2>/dev/null); [ -n "$g" ] && cat -- "$(ls -t -- $g | head -n 1)"; exit 0';
 const windowLabel = (n) => (!n ? null : n >= 1_000_000 ? `${n / 1_000_000}M` : `${Math.round(n / 1000)}k`);
 const isClaude = (pane) => Boolean(pane && (pane.app === "claude-code" || pane.program?.key === "claude"));
 // pi writes the same file through ~/.pi/agent/extensions/herdr-session-bar.ts.
@@ -231,13 +244,14 @@ export default class SessionBar extends View {
     this.readPlugin(cx);
   }
 
-  // The newest info file on a machine, looked up at most every NEWEST_MS; null if none.
+  // A machine's newest info file and its newest one with a reset time ({ newest, resets },
+  // null for none), looked up at most every NEWEST_MS.
   async newestOf(machine, h) {
     const k = machine ?? "", c = this.newest[k];
     if (c && Date.now() - c.t < NEWEST_MS) return c.value;
     const r = await exec("sh", ["-c", NEWEST_SH, "sh", infoDir(h)], { on: machine }).catch(() => null);
-    let value = null;
-    try { value = r?.code === 0 && r.stdout.trim() ? JSON.parse(r.stdout) : null; } catch {}
+    const [newest, resets] = (r?.code === 0 ? r.stdout : "").split("\x1e").map((text) => { try { return JSON.parse(text); } catch { return null; } });
+    const value = { newest: newest ?? null, resets: resets ?? null };
     this.newest[k] = { t: Date.now(), value };
     return value;
   }
@@ -270,7 +284,10 @@ export default class SessionBar extends View {
         const h = await this.homeOf(machine);
         try { info = JSON.parse((await readTextFile(`${infoDir(h)}/${id}.json`, { on: machine })) ?? "null"); } catch {}
         try { router = JSON.parse((await readTextFile(`${routerDir(h)}/${id}.json`, { on: machine })) ?? "null"); } catch {}
-        if (info) info = withFreshLimits(info, await this.newestOf(machine, h));
+        if (info) {
+          const { newest, resets } = await this.newestOf(machine, h);
+          info = withKnownResets(withFreshLimits(info, newest), resets);
+        }
       } catch {}
       if (where().terminal !== terminal) return;
       const routerNow = router?.ended ? null : router;

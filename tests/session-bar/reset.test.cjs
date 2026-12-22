@@ -6,6 +6,8 @@ const { test } = require("node:test");
 const assert = require("node:assert"); // loose: the loader runs modules in their own realm
 const fs = require("node:fs");
 const path = require("node:path");
+const os = require("node:os");
+const { execFileSync } = require("node:child_process");
 const { load, mod } = require("../support/load.cjs");
 
 const plain = (x) => JSON.parse(JSON.stringify(x));
@@ -29,7 +31,7 @@ function element() {
 }
 
 function harness(popup = null) {
-  const B = load(mod("session-bar", "main.js"), ["SessionBar", "resetsIn", "withResets", "timeLeft", "resetClock", "withFreshLimits"], {
+  const B = load(mod("session-bar", "main.js"), ["SessionBar", "resetsIn", "withResets", "timeLeft", "resetClock", "withFreshLimits", "withKnownResets", "NEWEST_SH"], {
     View: class {}, div: element, svg: element, v_flex: element, h_flex: element,
     spaces: () => [], panes: () => [{ pane: "p1", terminal: "t1", app: "claude-code", cwd: "/w" }],
     focused: () => ({ pane: "p1" }), exec: async () => ({}), readTextFile: async () => "",
@@ -84,6 +86,31 @@ test("the newest file's reset time comes with its limits", () => {
   const five = { label: "5h", percent: 13, resetsAt: iso(5000) };
   const out = plain(B.withFreshLimits({ meters: [{ label: "ctx", percent: 40 }, { label: "5h", percent: 2, resetsAt: iso(1000) }], at: 1 }, { meters: [five], at: 2 }));
   assert.deepEqual(out.meters[1], five);
+});
+
+test("a limit without a reset time takes the one another session knows, while its window is open", () => {
+  const now = Date.now(), at = iso(now + HOUR);
+  const mine = { meters: [{ label: "ctx", percent: 9 }, { label: "5h", percent: 41 }, { label: "7d", percent: 31, resetsAt: iso(now + 9 * HOUR) }] };
+  const from = (resetsAt) => ({ meters: [{ label: "ctx", percent: 1, resetsAt }, { label: "5h", percent: 2, resetsAt }, { label: "7d", percent: 3, resetsAt }] });
+  const want = structuredClone(mine); want.meters[1].resetsAt = at;
+  assert.deepEqual(plain(B.withKnownResets(mine, from(at), now)), want, "its own reading and reset times stay");
+  assert.deepEqual(plain(B.withKnownResets(mine, from(iso(now - 1)), now)), mine, "a window that ended says nothing of the next");
+  assert.deepEqual(plain(B.withKnownResets(mine, null, now)), mine);
+  assert.equal(B.withKnownResets(null, from(at), now), null);
+});
+
+test("the lookup prints the newest file and the newest one with a reset time", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sb-newest-"));
+  const run = (d) => execFileSync("sh", ["-c", B.NEWEST_SH, "sh", d], { encoding: "utf8" });
+  const put = (name, text, t) => { fs.writeFileSync(path.join(dir, name), text); fs.utimesSync(path.join(dir, name), t, t); };
+  try {
+    assert.equal(run(dir), "\x1e");
+    put("t1.json", '{"n":1,"resetsAt":"a"}', 100);
+    put("t2.json", '{"n":2,"resetsAt":"b"}', 200);
+    put("t3.json", '{"n":3}', 300);
+    assert.equal(run(dir), '{"n":3}\x1e{"n":2,"resetsAt":"b"}');
+    assert.equal(run(path.join(dir, "none")), "");
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 const info = (five, week) => ({ model: "claude-opus-5-6", effort: "high", window: 1000000, at: Date.now(), meters: [{ label: "ctx", percent: 10 }, { label: "5h", percent: 67, ...five }, { label: "7d", percent: 26, ...week }] });

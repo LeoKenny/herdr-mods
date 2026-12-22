@@ -28,7 +28,8 @@
   ctx stays the session's own.
 - Reset times: a limit's `resetsAt` (ISO 8601) is optional in the file. The countdown is worked out
   while drawing (`timeLeft`, `resetClock`, `withResets`), never stored; `tick` looks every 5 seconds
-  and redraws only when the text changed.
+  and redraws only when the text changed. `withKnownResets` fills a missing one from the newest file
+  that has it, while that window is open.
 
 ## Dependencies
 

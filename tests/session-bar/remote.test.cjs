@@ -142,6 +142,14 @@ test("an idle remote session shows the limits of the machine's newest file", asy
   assert.equal(look.args[3], "/home/r/.local/state/herdr-session-bar");
 });
 
+test("a session on an older plugin gets the reset time another session's file knows", async () => {
+  const resetsAt = new Date(Date.now() + 3600000).toISOString();
+  const h = harness({ terminal: "duat/t10k", files: { "duat:/home/r/.local/state/herdr-session-bar/t10k.json": JSON.stringify({ ...INFO, at: 900 }) } });
+  h.bar.newest.duat = { t: Date.now(), value: { newest: { ...INFO, at: 900 }, resets: { meters: [{ label: "5h", percent: 1, resetsAt }], at: 1 } } };
+  h.bar.readInfo(h.cx); await h.settle();
+  assert.deepEqual(plain(h.bar.info.meters), [INFO.meters[0], { ...INFO.meters[1], resetsAt }, INFO.meters[2]]);
+});
+
 test("the newest file is looked up at most every 20 seconds per machine", async () => {
   const h = harness({ terminal: "duat/t10k", files: { "duat:/home/r/.local/state/herdr-session-bar/t10k.json": JSON.stringify({ ...INFO, at: 900 }) }, newest: { ...INFO, at: 900 } });
   h.bar.readInfo(h.cx); await h.settle();
