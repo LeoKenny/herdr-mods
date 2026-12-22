@@ -5,10 +5,12 @@ const assert = require("node:assert"); // loose: the loader runs modules in thei
 const { load, mod } = require("../support/load.cjs");
 
 const { COLUMNS, STATES, readBoard, localId, matches, columnCards, dropBefore, place, noteFor, progress, folderName, ago, args,
-  canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart, waitingGroups, acceptsNow, workLine, noteOf } = load(
+  canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart, waitingGroups, acceptsNow, workLine, noteOf,
+  keyOf, hasSessions, ticksAtFirst } = load(
   mod("kanban", "board.js"),
   ["COLUMNS", "STATES", "readBoard", "localId", "matches", "columnCards", "dropBefore", "place", "noteFor", "progress", "folderName", "ago", "args",
-    "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart", "waitingGroups", "acceptsNow", "workLine", "noteOf"],
+    "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart", "waitingGroups", "acceptsNow", "workLine", "noteOf",
+    "keyOf", "hasSessions", "ticksAtFirst"],
 );
 
 const NOW = Date.parse("2026-12-22T12:00:00Z");
@@ -191,6 +193,41 @@ test("the work message says how to report, and goes on after a first try", () =>
 
 test("a link is asked for with what is known of the session", () => {
   assert.deepEqual(plain(args.link(3, { terminal: "t1", session: null, setup: "Opus · High", take: true })), ["link", "3", "--take", "--terminal=t1", "--setup=Opus · High"]);
+});
+
+test("a session the board started says so when it is linked", () => {
+  assert.deepEqual(plain(args.link(3, { session: "s1", terminal: "t1", started: true })), ["link", "3", "--started", "--terminal=t1", "--session=s1"]);
+  assert.deepEqual(plain(args.link(3, { terminal: "t1" })), ["link", "3", "--terminal=t1"]);
+});
+
+test("the sessions of a card are listed, and the chosen ones erased, by id or by terminal", () => {
+  assert.deepEqual(plain(args.sessions(3)), ["sessions", "3"]);
+  assert.deepEqual(plain(args.erase(3, ["s1", "t7"])), ["erase", "3", "--session", "s1", "--session", "t7"]);
+});
+
+test("a session is known by its id, or by its terminal until it has one", () => {
+  assert.equal(keyOf({ id: "s1", terminal: "t1" }), "s1");
+  assert.equal(keyOf({ id: null, terminal: "t1" }), "terminal:t1");
+});
+
+test("a card has sessions when it has a current one or a list of them", () => {
+  assert.equal(hasSessions(card(1, "done")), false);
+  assert.equal(hasSessions(card(1, "done", { session: { id: "s1" } })), true);
+  assert.equal(hasSessions(card(1, "done", { sessions: [{ id: "s1" }] })), true);
+});
+
+test("in Done the board's own sessions are ticked, except working, waiting or held ones; nothing else is", () => {
+  const rows = [
+    { id: "plan", started: true, holder: null },
+    { id: "hand", started: false, holder: null },
+    { id: "held", started: true, holder: 4 },
+    { id: "busy", started: true, holder: null },
+    { id: "ask", started: true, holder: null },
+  ];
+  const states = { plan: "idle", hand: "idle", held: "idle", busy: "working", ask: "blocked" };
+  const stateOf = (r) => states[r.id];
+  assert.deepEqual([...ticksAtFirst(card(1, "done"), rows, stateOf)], ["plan"]);
+  assert.deepEqual([...ticksAtFirst(card(1, "executing"), rows, stateOf)], [], "in any other column nothing is ticked");
 });
 
 test("what waits is grouped by open space; closed spaces and silent machines come apart", () => {

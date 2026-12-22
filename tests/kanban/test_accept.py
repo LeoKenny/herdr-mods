@@ -198,6 +198,39 @@ class Accepting(Repo):
         self.assertIn("files git doesn't track", self.card()["merging"])
         self.assertTrue(os.path.exists(os.path.join(self.worktree, "results.json")))
 
+    def test_the_lock_of_a_claude_session_does_not_keep_merged_work(self):
+        self.write_work()
+        self.merge()
+        git(self.project, "worktree", "lock", "--reason", "claude session feat (pid 1 start 2)", self.worktree)
+        self.accept()
+        self.assertEqual(self.column(), "done")
+        self.assertFalse(os.path.exists(self.worktree))
+        self.assertFalse(has_ref(self.project, "refs/heads/feat"))
+
+    def test_the_lock_of_a_claude_session_does_not_let_unmerged_work_or_files_go(self):
+        self.write_work()
+        self.merge()
+        with open(os.path.join(self.worktree, "notes.txt"), "w") as f:
+            f.write("mine")
+        git(self.project, "worktree", "lock", "--reason", "claude session feat (pid 1 start 2)", self.worktree)
+        self.accept()
+        self.assertEqual(self.column(), "executing")
+        self.assertTrue(os.path.exists(os.path.join(self.worktree, "notes.txt")))
+
+    def test_any_other_lock_is_respected_and_nothing_is_deleted(self):
+        self.write_work()
+        self.merge()
+        for reason in (["--reason", "keep this"], []):
+            git(self.project, "worktree", "lock", *reason, self.worktree)
+            r = self.accept(ok=False)
+            self.assertEqual(r["error"]["code"], "locked")
+            self.assertIn(reason[1] if reason else "no reason given", r["error"]["message"])
+            self.assertEqual(self.column(), "review")
+            self.assertTrue(os.path.exists(self.worktree))
+            self.assertTrue(has_ref(self.project, "refs/heads/feat"))
+            self.assertNotEqual(git(self.origin, "branch", "--list", "feat").stdout.strip(), "")
+            git(self.project, "worktree", "unlock", self.worktree)
+
     def test_a_failed_delete_on_origin_changes_nothing(self):
         self.write_work()
         self.merge()

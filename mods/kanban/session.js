@@ -76,7 +76,7 @@ async function open(space, card, { resume = false, folder: where, task, worktree
   const setup = setupFor(card);
   const link = resume
     ? { ...known(card), ...(where ? { cwd: where } : {}), setup: setupText(setup), ...(worktree ? { worktree } : {}) }
-    : { session: randomUUID(), cwd: folderOf(space, card), setup: setupText(setup), worktree };
+    : { session: randomUUID(), cwd: folderOf(space, card), setup: setupText(setup), worktree, started: true };
   const folder = link.cwd || folderOf(space, card);
   const old = card.session;
   if (!resume) await kanban(space, args.link(card.id, link));

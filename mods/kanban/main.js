@@ -12,13 +12,14 @@ import { v_flex, h_flex, Input, InputState, Textarea, TextareaState } from "gpui
 import { spaces, panes, agents, terminals, home, theme, settings, props, run, closeOverlay, notify, watchFolder, nextCommand, checking } from "herdr";
 import {
   COLUMNS, DONE_DAYS, STATES, columnCards, columnName, progress, folderName, dropBefore, place, noteFor,
-  sessionState, setupText, sameFolder, asksToStart, address, args, acceptsNow, workLine, noteOf,
+  sessionState, setupText, sameFolder, asksToStart, address, args, acceptsNow, workLine, noteOf, ticksAtFirst, hasSessions,
 } from "./board.js";
 import { BOARDS, loadBoard, change, acceptCard } from "./store.js";
 import { icon, iconButton, button, bar, field, tint, dialog } from "./ui.js";
 import { detail } from "./detail.js";
 import { giveSession, isRepository, setupOf } from "./session.js";
 import { setupDialog, startDialog } from "./start.js";
+import { sessionsDialog, loadSessions, rowState, eraseTicked } from "./sessions.js";
 import { activeSpace, activeTab, boardPane, cameFrom, wanted, keepFirst, toggleBoard } from "./tabs.js";
 import { Counter, WaitingList, recount } from "./waiting.js";
 
@@ -67,6 +68,7 @@ export default class Kanban extends View {
     this.adding = null;   // { column, state }: the new card being typed
     this.note = null;     // { id, column, before, kind, state }: a move waiting for its note
     this.ask = null;      // { id, before, note, busy, repo, worktree, list, moved }: a card waiting for who does it
+    this.sessionsDlg = null; // { id, rows, ticked, busy, failed, deleting }: the sessions of a card, to erase
     this.accepting = null; // { id }: an accepted card with no branch written; the user says what to do
     this.taking = null;   // the running session that was clicked although it has a card
     this.linking = false; // the open card shows the running sessions
@@ -131,7 +133,7 @@ export default class Kanban extends View {
     if (space?.id !== this.space?.id) {
       if (this.space) this.openCard(null, cx);
       this.stopAdding();
-      this.note = this.drag = this.ask = null;
+      this.note = this.drag = this.ask = this.sessionsDlg = null;
       this.soon = [];
       this.space = space;
       this.board = this.error = null;
@@ -337,8 +339,54 @@ export default class Kanban extends View {
   }
 
   remove(card, cx) {
+    this.sessionsDlg = null;
     this.openCard(null, cx);
     this.change(args.remove(card.id), cx, (cards) => cards.filter((c) => c.id !== card.id));
+  }
+
+  // ----------------------------------------------------------------------- the sessions of a card
+
+  // Opens the list of a card's sessions. `deleting`: the card is to be deleted, too.
+  openSessions(card, deleting, cx) {
+    const space = this.space;
+    const d = this.sessionsDlg = { id: card.id, rows: [], ticked: new Set(), busy: true, failed: [], deleting };
+    this.handle.focus();
+    cx.notify();
+    cx.spawn(async (cx) => {
+      try {
+        d.rows = await loadSessions(space, card);
+        d.ticked = ticksAtFirst(card, d.rows, (r) => rowState(this, r));
+      } catch (e) {
+        d.failed = [{ session: "", reason: e?.message ?? String(e) }];
+      }
+      d.busy = false;
+      cx.notify();
+    });
+  }
+
+  // Ends and erases the ticked sessions. `then` "card": the card goes too, but only if nothing failed.
+  eraseSessions(card, cx, then) {
+    const space = this.space, d = this.sessionsDlg;
+    if (!d) return;
+    d.busy = true;
+    d.failed = [];
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let result = { erased: [], failed: [] };
+      try {
+        result = await eraseTicked(space, card, d.rows, d.ticked, cx);
+      } catch (e) {
+        result.failed = [{ session: "", reason: e?.message ?? String(e) }];
+      }
+      this.load(cx);
+      if (then === "card" && !result.failed.length) return this.remove(card, cx);
+      if (!result.failed.length) { this.sessionsDlg = null; d.busy = false; return cx.notify(); }
+      try { d.rows = await loadSessions(space, card); } catch {}
+      d.ticked = new Set();
+      d.failed = result.failed;
+      d.busy = false;
+      cx.notify();
+    });
   }
 
   // ----------------------------------------------------------------------------- the card's session
@@ -421,7 +469,7 @@ export default class Kanban extends View {
   // ------------------------------------------------------------------------ editing in the panel
 
   typing() {
-    return !!(this.edit || this.adding || this.note || this.ask || this.setup || this.accepting);
+    return !!(this.edit || this.adding || this.note || this.ask || this.setup || this.accepting || this.sessionsDlg);
   }
 
   editing(key) {
@@ -511,6 +559,7 @@ export default class Kanban extends View {
   key(e, cx) {
     if (e.key === "escape") {
       if (this.drag) this.drag = null;
+      else if (this.sessionsDlg) { this.sessionsDlg = null; this.handle.focus(); }
       else if (this.setup || this.ask || this.accepting) this.closeDialog(cx);
       else if (this.note) this.finishNote(cx, false);
       else if (this.edit) this.cancelEdit(cx);
@@ -553,7 +602,8 @@ export default class Kanban extends View {
       .when(!!this.note, (el) => el.child(this.noteDialog(t)))
       .when(!!this.ask, (el) => el.child(startDialog(this, t)))
       .when(!!this.accepting, (el) => el.child(this.acceptDialog(t)))
-      .when(this.setup, (el) => el.child(setupDialog(this, t)));
+      .when(this.setup, (el) => el.child(setupDialog(this, t)))
+      .when(!!this.sessionsDlg, (el) => el.child(sessionsDialog(this, t)));
   }
 
   header(t) {
@@ -658,7 +708,16 @@ export default class Kanban extends View {
         h_flex().gap(8).items_center().child(bar(t, p, color)).child(div().text_size(11).text_color(t.dim).child(`${p.done}/${p.total}`))))
       .when(!!note && card.column !== "done", (el) => el.child(div().text_size(12).truncate().text_color(noteColor).child(note.split("\n")[0])))
       .when(!!session && session !== "closed", (el) => el.child(this.sessionChip(t, card, session)))
-      .when(card.column === "review", (el) => el.child(h_flex().gap(6).children(this.verdict(t, card, "card"))));
+      .when(card.column === "review", (el) => el.child(h_flex().gap(6).children(this.verdict(t, card, "card"))))
+      .when(card.column === "done", (el) => el.child(h_flex().gap(6).flex_wrap()
+        .child(button(t, {
+          id: `kb-delete-sessions-${card.id}`, label: "Delete sessions", name: "trash", color: t.blocked,
+          run: (cx) => this.openSessions(card, false, cx),
+        }))
+        .child(button(t, {
+          id: `kb-delete-card-${card.id}`, label: "Delete card", name: "trash", color: t.blocked,
+          run: (cx) => (hasSessions(card) ? this.openSessions(card, true, cx) : this.remove(card, cx)),
+        }))));
   }
 
   // How the card's session is doing; a click goes to it.

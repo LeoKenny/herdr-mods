@@ -3,7 +3,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea, TextView } from "gpui-base";
 import { panes } from "herdr";
-import { COLUMNS, STATES, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine } from "./board.js";
+import { COLUMNS, STATES, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, hasSessions } from "./board.js";
 import { setupChip, runningList } from "./start.js";
 import { icon, iconButton, button, bar, field, tint } from "./ui.js";
 
@@ -25,7 +25,11 @@ export function detail(view, t, card, width) {
         .child(div().flex_1().text_color(color).child(columnName(card.column)))
         .child(view.deleting
           ? button(t, { id: "kb-delete-yes", label: "Delete this card", name: "trash", color: t.blocked, on: true, run: (cx) => view.remove(card, cx) })
-          : iconButton(t, { id: "kb-delete", name: "trash", tip: "Delete", run: (cx) => { view.deleting = true; cx.notify(); } }))
+          : iconButton(t, { id: "kb-delete", name: "trash", tip: "Delete", run: (cx) => {
+            if (hasSessions(card)) return view.openSessions(card, true, cx);
+            view.deleting = true;
+            cx.notify();
+          } }))
         .child(iconButton(t, { id: "kb-detail-close", name: "close", tip: "Close (Esc)", run: (cx) => view.openCard(null, cx) })),
     )
     .child(
@@ -33,6 +37,8 @@ export function detail(view, t, card, width) {
         .child(title(view, t, card))
         .child(moves(view, t, card))
         .children(session(view, t, card))
+        .when(card.column === "done", (el) => el.child(button(t, { id: `kb-sessions-${card.id}`, label: "Delete sessions", name: "trash",
+          run: (cx) => view.openSessions(card, false, cx) })))
         .when(!!card.stuck, (el) => el.child(box(t, t.blocked, "Why it is stuck", `kb-stuck-${card.id}`, card.stuck)))
         .when(!!card.feedback, (el) => el.child(box(t, t.working, "You sent it back", `kb-feedback-${card.id}`, card.feedback)))
         .when(!!card.merging, (el) => el.child(box(t, t.working, "Accepted, not merged yet", `kb-merging-${card.id}`, card.merging)))
