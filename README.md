@@ -88,8 +88,7 @@ What is still not verified or not done:
   for real, on winkenny (WSL) and duat.
 - **`kanban` with the real Claude.** Planning and working on a card were tried with it outside Herdr.
   Starting and messaging sessions from the board were tried with a stand-in for Claude.
-- **linux-kenny** has not been checked: its SSH host key is not trusted. **duat** is still at
-  `ca20b42`; it needs `git pull` and `sync-mods.sh`.
+- **linux-kenny** has not been checked: its SSH host key is not trusted.
 - **`upstream/update.sh`** is tested against a local stand-in for upstream, not GitHub.
 - **Licences.** `filetree`, `file-icons` and the session-bar Claude plugin come from cybertron288's
   MIT repository (kept as MIT, with file-icons under Apache-2.0 because its marketplace notice says
