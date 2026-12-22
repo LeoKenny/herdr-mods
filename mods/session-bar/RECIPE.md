@@ -19,6 +19,13 @@
 - Git is run with the pane's folder and machine (`exec(..., { cwd, on })`), so a remote pane's
   git runs there.
 - Only one git refresh runs at a time; a request during one is queued, not run in parallel.
+- A pane on another machine (terminal `duat/t10k`) has its Claude info, router file and Claude
+  Code settings read on that machine (`readTextFile(path, { on })`), under that machine's home
+  (asked once of its shell, `homeOf`), by the bare id (`terminalOn`). Remote folders can't be
+  watched, so they are polled every 3 seconds while the pane is focused.
+- 5h / 7d: `withFreshLimits` replaces a file's limit meters with those of the newest info file
+  on the same machine when that one is newer (`newestOf`, looked up at most every 20 seconds).
+  ctx stays the session's own.
 
 ## Dependencies
 

@@ -2,7 +2,8 @@
 // its branch, and git chips (↑ to push, ↓ to pull, changed, staged, conflicts, stashes).
 // Right, while the focused pane runs Claude Code: model, effort, context window and the
 // ctx / 5h / 7d meters, which this mod's Claude Code plugin (session-bar/claude-plugin in herdr-mods) writes to
-// ~/.local/state/herdr-session-bar/<terminal>.json.
+// ~/.local/state/herdr-session-bar/<terminal>.json. For a pane on another machine that file
+// (and the router's, and Claude Code's settings) is read on that machine, and polled.
 // Chips act: changed opens filetree's Changed view, ↑ ↓ open a push / pull menu, the
 // Claude chips open a card with every number. Colors come from theme().
 import { View, div, svg } from "gpui-kit";
@@ -13,9 +14,18 @@ const NAME = "session-bar";
 const ICON = (name) => `mods/${NAME}/${name}.svg`;
 const READ = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
 const METER = { ctx: "ansi6", "5h": "ansi5", "7d": "ansi2" };
-const infoDir = () => `${home()}/.local/state/herdr-session-bar`;
+const REMOTE_POLL_MS = 3000;
+// How often the newest info file of a machine is looked up, for the account's limits.
+const NEWEST_MS = 20000;
+const infoDir = (h = home()) => `${h}/.local/state/herdr-session-bar`;
 // cc-model-router (a Claude Code plugin) writes its switch here, one file per terminal.
-const routerDir = () => `${home()}/.local/state/herdr-model-router`;
+const routerDir = (h = home()) => `${h}/.local/state/herdr-model-router`;
+// "duat/t10k" → { machine: "duat", id: "t10k" }; a local terminal has no machine. The plugin
+// on that machine names its file by the bare id.
+function terminalOn(terminal) {
+  const i = terminal?.indexOf("/") ?? -1;
+  return i > 0 ? { machine: terminal.slice(0, i), id: terminal.slice(i + 1) } : { machine: null, id: terminal ?? null };
+}
 
 function where() {
   const f = focused(), space = spaces().find((s) => s.active);
@@ -32,6 +42,19 @@ function modelName(id) {
   if (!m) return id ?? "";
   return `${m[1][0].toUpperCase()}${m[1].slice(1).toLowerCase()}${m[2] ? ` ${m[2]}${m[3] ? `.${m[3]}` : ""}` : ""}`;
 }
+// The 5h and 7d limits are the account's, not the session's, but a session's file only
+// changes when that session takes a turn: an idle one keeps the numbers of its last turn.
+// When another file on the same machine was written later, its limits stand in for this
+// file's (any meter but ctx, which stays the session's own). `limitsAt` says from when.
+function withFreshLimits(info, newest) {
+  if (!info || !newest?.at || (info.at && newest.at <= info.at)) return info;
+  const limits = (newest.meters ?? []).filter((m) => m.label !== "ctx");
+  if (!limits.length) return info;
+  return { ...info, meters: [...(info.meters ?? []).filter((m) => m.label === "ctx"), ...limits], limitsAt: newest.at };
+}
+const minsAgo = (at) => Math.max(0, Math.round((Date.now() - at) / 60000));
+// Prints the most recently written info file in $1, or nothing.
+const NEWEST_SH = 'cd "$1" 2>/dev/null || exit 0; f=$(ls -t -- *.json 2>/dev/null | head -n 1); [ -n "$f" ] && cat -- "$f"; exit 0';
 const windowLabel = (n) => (!n ? null : n >= 1_000_000 ? `${n / 1_000_000}M` : `${Math.round(n / 1000)}k`);
 const isClaude = (pane) => Boolean(pane && (pane.app === "claude-code" || pane.program?.key === "claude"));
 // pi writes the same file through ~/.pi/agent/extensions/herdr-session-bar.ts.
@@ -99,8 +122,21 @@ export default class SessionBar extends View {
     this.popup = props()?.popup ?? null;
     if (this.popup) return;
     this.git = null; this.info = null; this.width = 1000;
+    this.homes = {}; this.routerPlugins = {}; this.newest = {};
     cx.timer.every(8000, (cx) => this.refresh(cx));
     this.watchInfo(cx);
+  }
+
+  // A machine's home folder: here home(), elsewhere asked once of that machine's shell. The
+  // promise is kept, so reads that start together share one question; a failure is forgotten.
+  homeOf(machine) {
+    if (!machine) return Promise.resolve(home());
+    this.homes[machine] ??= exec("sh", ["-c", 'printf %s "$HOME"'], { on: machine }).then((r) => {
+      const h = r?.code === 0 ? r.stdout.trim() : "";
+      if (!h) throw new Error(`no home on ${machine}`);
+      return h;
+    }).catch((e) => { delete this.homes[machine]; throw e; });
+    return this.homes[machine];
   }
 
   // ── git ──────────────────────────────────────────────────────────────────────────────
@@ -151,32 +187,58 @@ export default class SessionBar extends View {
       try { await exec("mkdir", ["-p", routerDir()]); } catch {}
       try { for (;;) { await watchFolder(routerDir()); this.readInfo(cx); } } catch {}
     });
-    // Whether the plugin is enabled at all lives in Claude Code's settings.
+    // A remote machine's files can't be watched from here: poll them while its pane is focused.
+    cx.timer.every(REMOTE_POLL_MS, (cx) => { if (terminalOn(where().terminal).machine) this.readInfo(cx); });
+    // Whether the plugin is enabled at all lives in Claude Code's settings, on the pane's machine.
     cx.timer.every(30000, (cx) => this.readPlugin(cx));
     this.readPlugin(cx);
   }
 
+  // The newest info file on a machine, looked up at most every NEWEST_MS; null if none.
+  async newestOf(machine, h) {
+    const k = machine ?? "", c = this.newest[k];
+    if (c && Date.now() - c.t < NEWEST_MS) return c.value;
+    const r = await exec("sh", ["-c", NEWEST_SH, "sh", infoDir(h)], { on: machine }).catch(() => null);
+    let value = null;
+    try { value = r?.code === 0 && r.stdout.trim() ? JSON.parse(r.stdout) : null; } catch {}
+    this.newest[k] = { t: Date.now(), value };
+    return value;
+  }
+
+  get routerPlugin() { return this.routerPlugins?.[terminalOn(where().terminal).machine ?? ""]; }
+
   readPlugin(cx) {
+    const { machine } = terminalOn(where().terminal);
     cx.spawn(async (cx) => {
       let enabled = null;
       try {
-        const plugins = JSON.parse((await readTextFile(`${home()}/.claude/settings.json`)) ?? "{}").enabledPlugins ?? {};
+        const text = await readTextFile(`${await this.homeOf(machine)}/.claude/settings.json`, { on: machine });
+        const plugins = JSON.parse(text ?? "{}").enabledPlugins ?? {};
         const key = Object.keys(plugins).find((k) => k.startsWith("cc-model-router@"));
         enabled = key ? plugins[key] === true : null;
       } catch {}
-      if (enabled !== this.routerPlugin) { this.routerPlugin = enabled; cx.notify(); }
+      const k = machine ?? "";
+      if (enabled !== this.routerPlugins[k]) { this.routerPlugins[k] = enabled; cx.notify(); }
     });
   }
 
   readInfo(cx) {
     const { terminal, pane } = where();
-    if (!terminal || terminal.includes("/") || !hasInfo(pane)) { if (this.info || this.router) { this.info = null; this.router = null; cx.notify(); } return; }
+    if (!terminal || !hasInfo(pane)) { if (this.info || this.router) { this.info = null; this.router = null; cx.notify(); } return; }
+    const { machine, id } = terminalOn(terminal);
+    if (machine && !(machine in this.routerPlugins)) this.readPlugin(cx);
     cx.spawn(async (cx) => {
       let info = null, router = null;
-      try { info = JSON.parse((await readTextFile(`${infoDir()}/${terminal}.json`)) ?? "null"); } catch {}
-      try { router = JSON.parse((await readTextFile(`${routerDir()}/${terminal}.json`)) ?? "null"); } catch {}
+      try {
+        const h = await this.homeOf(machine);
+        try { info = JSON.parse((await readTextFile(`${infoDir(h)}/${id}.json`, { on: machine })) ?? "null"); } catch {}
+        try { router = JSON.parse((await readTextFile(`${routerDir(h)}/${id}.json`, { on: machine })) ?? "null"); } catch {}
+        if (info) info = withFreshLimits(info, await this.newestOf(machine, h));
+      } catch {}
       if (where().terminal !== terminal) return;
-      this.info = info; this.router = router?.ended ? null : router;
+      const routerNow = router?.ended ? null : router;
+      if (JSON.stringify([info, routerNow]) === JSON.stringify([this.info, this.router])) return;
+      this.info = info; this.router = routerNow;
       cx.notify();
     });
   }
@@ -261,7 +323,7 @@ export default class SessionBar extends View {
         .child(div().w(26).flex_none().text_color(t.dim).child(m.label))
         .child(div().flex_1().child(this.track(t, m.percent, this.meterColor(t, m.label, m.percent), 170, 5)))
         .child(div().w(34).flex_none().text_right().child(`${m.percent}%`))))
-      .when(Boolean(i.at), (el) => el.child(div().text_size(11).text_color(t.dim).child(`updated ${Math.max(0, Math.round((Date.now() - i.at) / 60000))} min ago`)));
+      .when(Boolean(i.at), (el) => el.child(div().text_size(11).text_color(t.dim).child(`updated ${minsAgo(i.at)} min ago${i.limitsAt ? ` · limits ${minsAgo(i.limitsAt)} min ago` : ""}`)));
   }
 
   render(cx) {

@@ -8,6 +8,12 @@ Inside a Herdr terminal (when `HC_TERMINAL_ID` is set) it writes them to
 `~/.local/state/herdr-session-bar/<terminal>.json`. It updates when a session starts, when
 a turn starts and ends, and when usage is measured.
 
+A background session (`claude attach <id>` in the pane) runs in a process Claude's daemon
+started ahead of time, which carries the `HC_TERMINAL_ID` of whichever pane started the
+daemon. On Linux the plugin writes for the terminals of the session's `claude attach`
+clients instead, found through `/proc`, so another pane's file is never overwritten. A
+background session with no client attached writes nothing.
+
 `./install.sh` at the repo root installs it together with the mod. By hand:
 
 ```sh

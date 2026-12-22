@@ -76,30 +76,104 @@ async function routerSwitch($: EngineInterface): Promise<{ status: 'on' | 'off' 
   }
 }
 
-// Inside a Herdr terminal (HC_TERMINAL_ID is set) the info goes to
-// ~/.local/state/herdr-session-bar/<terminal>.json for Herdr's session-bar mod.
-// null: not in Herdr. Looked up once per load.
-let herdrFile: Promise<string | null> | null = null
+// Inside a Herdr terminal the info goes to ~/.local/state/herdr-session-bar/<terminal>.json for
+// Herdr's session-bar mod.
+//
+// Which terminal: a session run straight in a terminal is that terminal's, HC_TERMINAL_ID. A
+// background session (`claude attach <id>` in the terminal, the session itself in a process
+// Claude's daemon started ahead of time, `bg-spare`) inherits the HC_TERMINAL_ID of whatever
+// terminal started the daemon, which is another pane. Its terminals are those of its attach
+// clients instead: the session's id is the name of the rv/<id>.sock it listens on, and each
+// `claude attach <id>` process carries its own terminal's HC_TERMINAL_ID. Linux only (/proc);
+// elsewhere every session counts as run straight in its terminal.
+//
+// Prints `home <dir>`, `mode direct|background`, then `session <id>` and `terminal <id>` lines.
+// $1 is the proc root and $2 the pid to start from, for tests; by default /proc and the parent.
+// No dollar-brace in here: this is a template literal.
+const TERMINALS_SH = String.raw`
+proc=$1; [ -n "$proc" ] || proc=/proc
+pid=$2; [ -n "$pid" ] || pid=$PPID
+printf 'home %s\n' "$HOME"
+bg=; n=0
+while [ -r "$proc/$pid/status" ] && [ "$pid" != 1 ] && [ $n -lt 16 ]; do
+  if tr '\0' ' ' < "$proc/$pid/cmdline" 2>/dev/null | grep -q -e '--bg-spare'; then bg=$pid; break; fi
+  pid=$(sed -n 's/^PPid:[[:space:]]*//p' "$proc/$pid/status")
+  n=$((n + 1))
+done
+if [ -z "$bg" ]; then
+  printf 'mode direct\n'
+  [ -n "$HC_TERMINAL_ID" ] && printf 'terminal %s\n' "$HC_TERMINAL_ID"
+  exit 0
+fi
+printf 'mode background\n'
+inodes=$(for fd in "$proc/$bg"/fd/*; do readlink "$fd"; done 2>/dev/null | sed -n 's/^socket:\[\([0-9][0-9]*\)\]$/\1/p' | tr '\n' ' ')
+id=$(awk -v want=" $inodes" 'index(want, " " $7 " ") && $8 ~ /\/rv\/[A-Za-z0-9_-]+\.sock$/ { p = $8; sub(/.*\/rv\//, "", p); sub(/\.sock$/, "", p); print p; exit }' "$proc/net/unix" 2>/dev/null)
+[ -n "$id" ] || exit 0
+printf 'session %s\n' "$id"
+for f in $(grep -l -a -F attach "$proc"/[0-9]*/cmdline 2>/dev/null); do
+  [ -O "$f" ] || continue
+  args=$(tr '\0' '\n' < "$f" | sed -n '2p;3p' | tr '\n' ' ')
+  case "$args" in "attach $id"*) ;; *) continue ;; esac
+  t=$(tr '\0' '\n' < "$(dirname "$f")/environ" 2>/dev/null | sed -n 's/^HC_TERMINAL_ID=//p')
+  [ -n "$t" ] && printf 'terminal %s\n' "$t"
+done
+exit 0
+`
 
-function herdrPath($: EngineInterface): Promise<string | null> {
-  herdrFile ??= $.process
-    .run(['sh', '-c', 'printf "%s\\n%s" "$HC_TERMINAL_ID" "$HOME"'])
-    .then(r => {
-      const [terminal, home] = r.stdout.split('\n')
+type Targets = { home: string; background: boolean; terminals: string[] }
 
-      return r.exitCode === 0 && terminal && home && /^[\w.-]+$/.test(terminal) ? `${home}/.local/state/herdr-session-bar/${terminal}.json` : null
-    })
-    .catch(() => null)
+// Reads TERMINALS_SH's output. Null without a home; terminal ids that could not be a file
+// name are dropped, and each terminal is kept once.
+function parseTargets(stdout: string): Targets | null {
+  let home = ''
+  let background = false
+  const terminals: string[] = []
 
-  return herdrFile
+  for (const line of stdout.split('\n')) {
+    const [key, ...rest] = line.split(' ')
+    const value = rest.join(' ').trim()
+
+    if (key === 'home') home = value
+    else if (key === 'mode') background = value === 'background'
+    else if (key === 'terminal' && /^[\w.-]+$/.test(value) && !terminals.includes(value)) terminals.push(value)
+  }
+
+  return home === '' ? null : { home, background, terminals }
 }
 
-async function shareWithHerdr($: EngineInterface, info: Info): Promise<void> {
-  const path = await herdrPath($)
+// A session run straight in a terminal keeps that terminal: looked up once per load. A
+// background session's attach clients come and go, so it looks again each time.
+let directTargets: Targets | null = null
 
-  if (path !== null) {
-    await $.fs.write(path, JSON.stringify({ ...info, at: Date.now() })).catch(() => undefined)
+async function herdrTargets($: EngineInterface): Promise<Targets | null> {
+  if (directTargets !== null) return directTargets
+  const r = await $.process.run(['sh', '-c', TERMINALS_SH]).catch(() => null)
+  const targets = r !== null && r.exitCode === 0 ? parseTargets(r.stdout) : null
+
+  if (targets !== null && !targets.background) directTargets = targets
+
+  return targets
+}
+
+// In Herdr: run straight in a Herdr terminal, or a background session (whose clients may be).
+async function inHerdr($: EngineInterface): Promise<boolean> {
+  const targets = await herdrTargets($)
+
+  return targets !== null && (targets.background || targets.terminals.length > 0)
+}
+
+// Writes the info for each terminal; returns which, so a change of terminals writes again.
+async function shareWithHerdr($: EngineInterface, info: Info): Promise<string> {
+  const targets = await herdrTargets($)
+
+  if (targets === null) return ''
+  const text = JSON.stringify({ ...info, at: Date.now() })
+
+  for (const terminal of targets.terminals) {
+    await $.fs.write(`${targets.home}/.local/state/herdr-session-bar/${terminal}.json`, text).catch(() => undefined)
   }
+
+  return targets.terminals.join(' ')
 }
 
 async function refresh($: EngineInterface): Promise<void> {
@@ -128,14 +202,17 @@ async function refresh($: EngineInterface): Promise<void> {
     await update($, infoAtom, () => next)
   }
 
-  // The atom outlives a reload of this module; the file is written at least once per load.
-  if (changed || !sharedThisLoad) {
-    sharedThisLoad = true
-    await shareWithHerdr($, next)
+  // The atom outlives a reload of this module; the file is written at least once per load, and
+  // again when a background session's attach clients (its terminals) change.
+  const terminals = await herdrTargets($).then(t => t?.terminals.join(' ') ?? '')
+
+  if (changed || sharedTo !== terminals) {
+    sharedTo = await shareWithHerdr($, next)
   }
 }
 
-let sharedThisLoad = false
+// The terminals the info was last written for; null before the first write of this load.
+let sharedTo: string | null = null
 
 export const register: Register = (on, options) => {
   // Off unless turned on in /config: Herdr's bar is where these numbers live.
@@ -187,7 +264,7 @@ export const register: Register = (on, options) => {
     const theirs = await next(e)
 
     // Inside Herdr its own bottom bar shows all of this; the line under the prompt would repeat it.
-    if (!promptLine || info === null || (await herdrPath($)) !== null) {
+    if (!promptLine || info === null || (await inHerdr($))) {
       return theirs
     }
 
