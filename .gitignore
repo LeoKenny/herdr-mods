@@ -2,5 +2,7 @@ node_modules/
 *.d.ts
 # Written by hand: the plugin's contract, which an install from GitHub needs.
 !services/session-bar/claude-plugin/types/index.d.ts
+# Written by hand: part of the git mod's upstream source.
+!services/git/upstream/src/herdr-builtins.d.ts
 mods/herdr-nvim/bin/herdr-nvim
 __pycache__/
