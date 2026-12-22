@@ -108,7 +108,8 @@ Accept is the user's permission to merge and to push. Do it like this:
   - Files git doesn't track in the worktree: delete caches (__pycache__, .pytest_cache, .mypy_cache,
     .ruff_cache, .cache, node_modules); ask about anything else.
   - Clean up: run `kanban edit --branch {branch}` again (it records the branch's last commit), remove
-    the worktree (`git worktree remove {folder}`), delete the branch here (`git branch -D {branch}`) and
+    the worktree (`git worktree remove {folder}`; if only a "claude session" lock is in the way,
+    `git worktree unlock {folder}` first), delete the branch here (`git branch -D {branch}`) and
     on origin (`git push origin --delete {branch}`). Never delete {target} or the main checkout.
   - Then stop. The card goes to Done by itself once git confirms the work is merged, pushed and cleaned up.
 {ASK}"""
@@ -394,6 +395,7 @@ def change_steps(card, args):
 # Files that git doesn't track and that can be rebuilt: deleted without asking.
 CACHES = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", "node_modules"}
 GIT_TIMEOUT = 8
+CLAUDE_LOCK = "claude session "  # how the reason of Claude Code's own lock starts (2.1.355)
 
 
 def git(folder, *args):
@@ -435,6 +437,16 @@ def worktrees(folder):
     if r.returncode or not entries:
         return None, []
     return entries[0]["worktree"], [(e["worktree"], e.get("branch", "").removeprefix("refs/heads/")) for e in entries[1:]]
+
+
+def lock_reason(path):
+    """Why a worktree is locked, "" for a lock without a reason; None when it isn't locked."""
+    r = git(path, "rev-parse", "--absolute-git-dir")
+    try:
+        with open(os.path.join(r.stdout.strip(), "locked"), encoding="utf-8", errors="replace") as f:
+            return f.read().strip()
+    except OSError:
+        return None
 
 
 def tree_state(path):
@@ -522,15 +534,24 @@ def clean_up(project, work):
     """Deletes the branch and its worktree, here and on origin. Only once work_problems() is empty."""
     branch = work["branch"]
     _, others = worktrees(project)
+    mine = [path for path, b in others if b == branch]
+    # Claude locks the worktree it was started in for as long as it runs, also when it is only waiting.
+    # Any other lock is somebody's wish to keep the folder. Asked before anything is deleted.
+    locks = {path: lock_reason(path) for path in mine}
+    for path, reason in locks.items():
+        if reason is not None and not reason.startswith(CLAUDE_LOCK):
+            raise Refused("locked", f"the worktree {path} is locked ({reason or 'no reason given'}); "
+                                    f"to let Accept remove it: git worktree unlock {path}")
     if git_sha(project, f"refs/remotes/origin/{branch}"):
         r = git(project, "push", "origin", "--delete", branch)
         if r.returncode:
             raise Refused("push-failed", f"git couldn't delete {branch} on origin: {r.stderr.strip()}")
-    for path, b in others:
-        if b == branch:
-            r = git(project, "worktree", "remove", "--force", path)  # its files are only caches: checked
-            if r.returncode:
-                raise Refused("worktree-failed", f"git couldn't remove {path}: {r.stderr.strip()}")
+    for path in mine:
+        if locks[path] is not None:
+            git(project, "worktree", "unlock", path)
+        r = git(project, "worktree", "remove", "--force", path)  # its files are only caches: checked
+        if r.returncode:
+            raise Refused("worktree-failed", f"git couldn't remove {path}: {r.stderr.strip()}")
     git(project, "worktree", "prune")
     if git_sha(project, f"refs/heads/{branch}"):
         r = git(project, "branch", "-D", branch)  # merged: checked by work_problems()

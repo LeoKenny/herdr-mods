@@ -68,6 +68,10 @@ and its worktree). It reads git only; nothing is pushed except to delete the car
 | No branch written, project is a git repository | A dialog: "Let Claude check" (back to Executing, its session looks for the work) or "Just accept" |
 | Project isn't a git repository, or no project | Done, as before |
 
+Claude locks the worktree it was started in while it runs. Accept removes merged work all the same: the
+session stays open, but its folder is gone. A worktree you locked yourself is kept: Accept says so, and
+the card stays in Review.
+
 A card in Executing with the merging note:
 - The session merges the branch into its target with a merge commit (never rebase, squash or force-push),
   pushes only if origin already has the target, and asks before pushing when there were conflicts.
