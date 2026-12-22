@@ -1,0 +1,72 @@
+# Kanban
+
+A task board for each Herdr space, shared by you and the agents working there. Six columns: Ideas
+(still to discuss), Tasks (agreed), Executing, Stuck, Review and Done. The order in a column is the
+priority.
+
+It is a tab of the space. Open it with the command palette ("Kanban board"), or bind a key in
+`keys.json`: `"alt-b": "mod.open:kanban"`. The key goes to the space's board, opening its tab the first
+time; on the board it goes back to the tab you came from.
+
+- **Drag** a card to another column or another place. Moving one to Stuck asks why; sending one back
+  from Review asks what is missing. Both notes can be left empty.
+- **Click** a card to edit it: title, project folder, description (Markdown) and steps.
+- **Plan with Claude** (in a card in Ideas or Tasks, or the speech bubble on an idea) opens a Claude
+  session in a new tab, in the card's project folder. It asks you questions and writes what you decide
+  on the card: title, description, project and steps. It doesn't start the work. The card then shows
+  whether the session is working or waiting for you, takes you to it, and can resume it once closed.
+- **Executing starts the work.** Moving a card there tells its session to start, or resumes it if it is
+  closed; for 5 seconds you can undo. If there is something to choose, a dialog asks first: go on in its
+  session, start a new one, use one that is running, or do it yourself. It also warns when another card
+  is being worked on in the same project folder, and offers a new git worktree (the branch is shown on
+  the card; merging and deleting it is up to you). Work sessions open behind the board.
+- **Sessions** (top right) sets the model, effort and permissions, separately for planning and for work.
+  The same choices are in the start dialog. They are kept for the next time; Default is what your Claude
+  Code settings say. A running session keeps the settings it was started with.
+- **Link a running session** in a card gives it to an agent that is already working in the space, and
+  tells it to plan or do the card. A session has one unfinished card at a time.
+- **Review** cards have Accept and Send back. A card sent back goes to the top of Tasks.
+- **Done** shows the last 7 days; a button shows the rest.
+- **Keys:** `n` new idea, `/` search, Esc closes one thing at a time, Ctrl-Enter confirms a long text.
+
+Agents don't see the board. An agent whose session is linked to a card sees that card with the
+`kanban` command, updates it, and can take it as far as Review. Only you accept, send back or delete.
+
+A session started from a card may run `kanban` without asking you each time; everything else follows
+your Claude Code settings.
+
+## Requirements
+
+- Herdr desktop app.
+- Claude Code (`claude`), to plan and do cards with it.
+- The `kanban` command (Python 3), in `services/kanban/`. Run `services/kanban/install.sh` on this
+  machine, and on each other machine whose spaces should have a board. `kanban --help` explains it.
+
+## Not there yet
+
+- A count of waiting cards in the sidebar, and getting back the board of a closed space.
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `main.js` | the board: columns, cards, dragging, keyboard, and the changes on their way |
+| `detail.js` | the panel of the open card |
+| `board.js` | the logic: columns, search, where a card lands, the arguments for each change |
+| `store.js` | reads the board and runs the `kanban` command |
+| `session.js` | starts, resumes, links and talks to the session of a card |
+| `start.js` | the session settings, the start dialog and the list of running sessions |
+| `ui.js`, `icons/` | buttons, fields and icons |
+
+Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the machine of the space.
+
+## Tests
+
+`tests/kanban/board.test.cjs` (the logic), `tests/kanban/test_kanban.py` (the command) and
+`tests/kanban/install.test.cjs` (its installer).
+
+## License
+
+MIT (see `LICENSE`). The look was inspired by [domasHka-mods/kanban](https://github.com/domasHka-mods/kanban)
+and the shared list by [paulbellamy's todos](https://github.com/paulbellamy/herdr-mods/tree/main/todos);
+no code comes from either.

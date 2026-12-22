@@ -1,0 +1,368 @@
+"""The kanban command: storage, the agent's side and the user's side.
+
+    python3 -I -m unittest discover -s tests/kanban
+"""
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from unittest import mock
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCRIPT = os.path.join(HERE, "..", "..", "services", "kanban", "kanban")
+
+A = "11111111-1111-4111-8111-111111111111"
+B = "22222222-2222-4222-8222-222222222222"
+
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader("kanban", SCRIPT)
+kanban = importlib.util.module_from_spec(importlib.util.spec_from_loader("kanban", loader))
+loader.exec_module(kanban)
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = self.tmp.name
+        self.boards = os.path.join(self.home, "app", "data", "kanban", "boards")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def env(self, **extra):
+        # Only what the test sets: the session running the tests must not leak in.
+        return {"HOME": self.home, "HERDR_APP_HOME": os.path.join(self.home, "app"),
+                "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", **extra}
+
+    def run_kanban(self, args, stdin="", **env):
+        """Runs the command in this process: starting Python for each one is slow."""
+        out, err, code = io.StringIO(), io.StringIO(), 0
+        with mock.patch.dict(os.environ, self.env(**env), clear=True), \
+             mock.patch.object(sys, "argv", ["kanban", *map(str, args)]), \
+             mock.patch.object(sys, "stdin", io.StringIO(stdin)), \
+             contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                kanban.main()
+            except SystemExit as e:
+                code = e.code or 0
+        return types.SimpleNamespace(returncode=code, stdout=out.getvalue(), stderr=err.getvalue())
+
+    def board(self, *args, space="sp1", ok=True, stdin=""):
+        """A command of the user; returns its JSON."""
+        r = self.run_kanban(["board", "--space", space, "--json", *args], stdin)
+        self.assertEqual(r.returncode, 0 if ok else 1, r.stdout + r.stderr)
+        return json.loads(r.stdout)
+
+    def agent(self, *args, terminal="t1", session=A, ok=True, stdin=""):
+        """A command of an agent; returns what it printed."""
+        r = self.run_kanban(args, stdin, CLAUDECODE="1", HC_TERMINAL_ID=terminal, CLAUDE_CODE_SESSION_ID=session)
+        self.assertEqual(r.returncode, 0 if ok else 1, r.stdout + r.stderr)
+        return r.stdout if ok else r.stderr
+
+    def card(self, card_id=1, space="sp1"):
+        return self.board("show", card_id, space=space)
+
+    def order(self, column, space="sp1"):
+        return [c["id"] for c in self.board("ls", space=space)["cards"] if c["column"] == column]
+
+    def linked(self, column="executing", **link):
+        """Card 1 in a column, linked to the agent's session."""
+        self.board("add", "Kanban mod", "--column", column)
+        self.board("link", 1, "--terminal", link.get("terminal", "t1"))
+
+
+class UserSide(Case):
+    def test_a_new_card_goes_to_ideas_and_is_stored_per_space(self):
+        card = self.board("--name", "APT", "--folder", "/w", "add", "  Fix   login ", "--desc", "why")
+        self.assertEqual((card["id"], card["title"], card["description"], card["column"], card["createdBy"]),
+                         (1, "Fix login", "why", "ideas", "you"))
+        with open(os.path.join(self.boards, "sp1.json"), encoding="utf-8") as f:
+            saved = json.load(f)
+        self.assertEqual(saved["space"], {"id": "sp1", "name": "APT", "folder": "/w"})
+        self.assertEqual(self.board("ls", space="sp2")["cards"], [])
+
+    def test_ids_are_not_reused(self):
+        self.board("add", "a")
+        self.board("add", "b")
+        self.board("rm", 2)
+        self.assertEqual(self.board("add", "c")["id"], 3)
+
+    def test_every_column_can_be_reached_and_the_move_is_recorded(self):
+        self.board("add", "a")
+        for column in ["tasks", "done", "executing", "review", "stuck", "ideas"]:
+            self.assertEqual(self.board("move", 1, column)["column"], column)
+        moves = [(h["from"], h["to"]) for h in self.card()["history"]]
+        self.assertEqual(moves[:3], [(None, "ideas"), ("ideas", "tasks"), ("tasks", "done")])
+
+    def test_order_inside_a_column(self):
+        for t in "abc":
+            self.board("add", t, "--column", "tasks")
+        self.board("move", 3, "tasks", "--before", 1)
+        self.assertEqual(self.order("tasks"), [3, 1, 2])
+        self.board("move", 2, "tasks", "--top")
+        self.assertEqual(self.order("tasks"), [2, 3, 1])
+        self.board("move", 2, "tasks")
+        self.assertEqual(self.order("tasks"), [3, 1, 2])
+        self.assertEqual(len(self.card(2)["history"]), 1, "reordering isn't a move")
+
+    def test_before_a_card_of_another_column_is_refused(self):
+        self.board("add", "a")
+        self.board("add", "b", "--column", "tasks")
+        self.board("move", 1, "review", "--before", 2, ok=False)
+        self.assertEqual(self.card()["column"], "ideas")
+
+    def test_sent_back_goes_on_top_of_tasks_with_the_note(self):
+        self.board("add", "other", "--column", "tasks")
+        self.board("add", "mine", "--column", "review")
+        card = self.board("move", 2, "tasks", "--note", "the tests are missing")
+        self.assertEqual(card["feedback"], "the tests are missing")
+        self.assertEqual(self.order("tasks"), [2, 1])
+
+    def test_the_stuck_reason_goes_away_when_the_card_leaves(self):
+        self.board("add", "a")
+        self.assertEqual(self.board("move", 1, "stuck", "--note", "no access")["stuck"], "no access")
+        self.assertIsNone(self.board("move", 1, "executing")["stuck"])
+
+    def test_project_must_be_a_folder(self):
+        self.assertEqual(self.board("add", "a", "--project", "/nope", ok=False)["error"]["code"], "no-folder")
+        self.assertEqual(self.board("add", "a", "--project", self.home)["project"], self.home)
+        self.assertIsNone(self.board("edit", 1, "--project", "")["project"])
+
+    def test_empty_titles_and_unknown_cards_are_refused(self):
+        self.assertEqual(self.board("add", "  ", ok=False)["error"]["code"], "empty")
+        self.assertEqual(self.board("show", 9, ok=False)["error"]["code"], "no-card")
+        self.assertFalse(os.path.exists(os.path.join(self.boards, "sp1.json")), "nothing was saved")
+
+    def test_description_from_standard_input(self):
+        self.assertEqual(self.board("add", "a", "--desc", "-", stdin="- one\n- two\n")["description"], "- one\n- two")
+
+    def test_a_space_id_cannot_leave_the_folder(self):
+        for space in ["../x", "duat/sp1", ""]:
+            r = self.run_kanban(["board", "--space", space, "--json", "add", "a"])
+            self.assertEqual(r.returncode, 1, space)
+
+    def test_agents_are_refused(self):
+        self.board("add", "a")
+        self.assertIn("the user's", self.agent("board", "--space", "sp1", "move", 1, "done", ok=False))
+        self.assertEqual(self.card()["column"], "ideas")
+
+
+class Links(Case):
+    def test_a_session_has_one_unfinished_card(self):
+        self.board("add", "a")
+        self.board("add", "b", space="sp2")
+        self.board("link", 1, "--terminal", "t1")
+        error = self.board("link", 1, "--terminal", "t1", space="sp2", ok=False)["error"]
+        self.assertEqual((error["code"], error["card"]), ("linked", {"space": "sp1", "id": 1, "title": "a"}))
+        self.board("link", 1, "--terminal", "t1", "--take", space="sp2")
+        self.assertIsNone(self.card()["session"])
+        self.assertIn("\nb\n", self.agent("show"))
+
+    def test_a_session_can_go_on_to_another_card_after_done(self):
+        self.linked("done")
+        self.board("add", "next")
+        self.board("link", 2, "--terminal", "t1")
+        self.assertIn("Card #2", self.agent())
+        self.assertIsNotNone(self.card(1)["session"], "the done card keeps who did it")
+
+    def test_the_folder_of_a_session_is_kept_to_resume_it(self):
+        self.board("add", "a")
+        self.board("link", 1, "--session", A, "--cwd", "/w/api", "--setup", "Opus · High", "--worktree", "card-1")
+        self.agent("edit", "--desc", "planned", terminal="t5")
+        session = self.card()["session"]
+        self.assertEqual((session["terminal"], session["id"], session["cwd"]), ("t5", A, "/w/api"))
+        self.assertEqual((session["setup"], session["worktree"]), ("Opus · High", "card-1"))
+
+    def test_a_card_being_planned_tells_how_to_fill_it_in(self):
+        self.linked("ideas")
+        for column in ("ideas", "tasks"):
+            shown = self.agent()
+            self.assertIn("kanban edit [--title", shown, column)
+            self.assertIn("kanban step add", shown, column)
+            self.board("move", 1, "tasks")
+
+    def test_linked_by_session_before_the_terminal_is_known(self):
+        self.board("add", "a")
+        self.board("link", 1, "--session", A)
+        self.agent("show", terminal="t7")
+        self.assertEqual(self.card()["session"]["terminal"], "t7")
+
+    def test_the_first_command_records_the_session(self):
+        self.linked()
+        self.agent("show")
+        self.assertEqual(self.card()["session"]["id"], A)
+
+    def test_a_session_resumed_in_another_terminal_keeps_its_card(self):
+        self.linked()
+        self.agent("show")
+        self.agent("show", terminal="t5")
+        self.assertEqual(self.card()["session"]["terminal"], "t5")
+
+    def test_a_new_conversation_in_the_same_terminal_keeps_the_card(self):
+        self.linked()
+        self.agent("show")
+        self.agent("show", session=B)
+        self.assertEqual(self.card()["session"]["id"], B)
+
+    def test_a_session_resumed_in_the_terminal_of_another_card_finds_its_own(self):
+        self.board("add", "a")
+        self.board("add", "b")
+        self.board("link", 1, "--session", A, "--terminal", "t1")
+        self.board("link", 2, "--session", B, "--terminal", "t2")
+        self.assertIn("Card #1", self.agent(session=A, terminal="t2"))
+        self.assertEqual(self.card(2)["session"]["terminal"], None)
+        self.assertIn("Card #2", self.agent(session=B, terminal="t3"))
+
+    def test_other_sessions_have_no_card(self):
+        self.linked()
+        self.assertIn("has no card", self.agent(terminal="t9", session=B, ok=False))
+        self.board("unlink", 1)
+        self.assertIn("has no card", self.agent(ok=False))
+
+
+class AgentSide(Case):
+    def test_it_sees_only_its_card(self):
+        self.linked()
+        self.board("add", "secret other card")
+        out = self.agent()
+        self.assertIn("Card #1 · Executing\nKanban mod", out)
+        self.assertNotIn("secret", out)
+
+    def test_the_whole_way_to_review(self):
+        self.linked("ideas")
+        self.assertIn("Don't start the work", self.agent())
+        self.assertIn("in Tasks", self.agent("agree", "the user said go"))
+        self.assertIn("in Executing", self.agent("start"))
+        self.assertIn("in Stuck", self.agent("stuck", "no", "access"))
+        self.assertEqual(self.card()["stuck"], "no access")
+        self.agent("start")
+        self.assertIn("in Review", self.agent("review", "done, see main.js"))
+        card = self.card()
+        self.assertEqual((card["result"], card["stuck"]), ("done, see main.js", None))
+        self.assertEqual({h["by"] for h in card["history"][1:]}, {"agent"})
+        self.assertEqual(card["history"][1]["note"], "the user said go")
+
+    def test_moves_that_are_not_an_agents(self):
+        for i, (column, command) in enumerate([("ideas", ["start"]), ("ideas", ["review", "x"]), ("tasks", ["review", "x"]),
+                                ("tasks", ["agree"]), ("stuck", ["review", "x"]), ("review", ["agree"]),
+                                ("executing", ["done"]), ("review", ["done"])]):
+            with self.subTest(column=column, command=command[0]):
+                space, terminal = f"sp{i}", f"t{i}"
+                self.board("add", "a", "--column", column, space=space)
+                self.board("link", 1, "--terminal", terminal, space=space)
+                self.agent(*command, terminal=terminal, session=f"session-{i}", ok=False)
+                self.assertEqual(self.card(space=space)["column"], column)
+
+    def test_a_done_card_is_closed(self):
+        self.linked("done")
+        self.assertIn("accepted", self.agent("show"))
+        for command in (["start"], ["edit", "--title", "x"], ["step", "add", "x"]):
+            self.assertIn("is Done", self.agent(*command, ok=False))
+
+    def test_review_needs_a_result_and_warns_about_open_steps(self):
+        self.linked()
+        self.agent("step", "add", "one", "two")
+        self.agent("step", "done", 1)
+        self.assertIn("the result is empty", self.agent("review", " ", ok=False))
+        self.assertIn("still open: 2", self.agent("review", "-", stdin="long\nresult\n"))
+        self.assertEqual(self.card()["result"], "long\nresult")
+
+    def test_the_users_note_is_shown_until_the_next_review(self):
+        self.linked()
+        self.agent("review", "first try")
+        self.board("move", 1, "tasks", "--note", "add tests")
+        self.board("move", 1, "executing")
+        self.assertIn("sent it back: add tests", self.agent())
+        self.assertNotIn("add tests", self.agent("review", "second try"))
+        self.assertIsNone(self.card()["feedback"])
+
+    def test_steps(self):
+        self.linked()
+        self.agent("step", "add", "same", "same", "last")
+        self.agent("step", "done", 2, 3)
+        self.agent("step", "undo", 3)
+        self.agent("step", "edit", 3, "really last")
+        self.agent("step", "rm", 2)
+        self.assertEqual(self.card()["checklist"],
+                         [{"text": "same", "done": False}, {"text": "really last", "done": False}])
+        self.assertIn("no step 9", self.agent("step", "done", 1, 9, ok=False))
+        self.assertFalse(self.card()["checklist"][0]["done"], "a refused command changes nothing")
+
+    def test_an_idea_goes_to_the_same_board(self):
+        self.linked()
+        self.board("edit", 1, "--project", self.home)
+        self.assertIn("Filed #2 in Ideas", self.agent("idea", "Bug elsewhere", "details"))
+        idea = self.card(2)
+        self.assertEqual((idea["column"], idea["createdBy"], idea["fromCard"], idea["project"], idea["session"]),
+                         ("ideas", "agent", 1, self.home, None))
+
+
+class Storage(Case):
+    def test_simultaneous_writes_all_land(self):
+        self.linked()
+        jobs = [subprocess.Popen([sys.executable, "-I", SCRIPT, "board", "--space", "sp1", "add", f"card {i}"],
+                                 env=self.env(), stdout=subprocess.DEVNULL) for i in range(15)]
+        jobs += [subprocess.Popen([sys.executable, "-I", SCRIPT, "step", "add", f"step {i}"],
+                                  env=self.env(HC_TERMINAL_ID="t1"), stdout=subprocess.DEVNULL) for i in range(15)]
+        self.assertEqual([j.wait(60) for j in jobs], [0] * 30)
+        cards = self.board("ls")["cards"]
+        self.assertEqual(sorted(c["id"] for c in cards), list(range(1, 17)))
+        self.assertEqual(len(self.card()["checklist"]), 15)
+        self.assertEqual([n for n in os.listdir(self.boards) if n.startswith(".tmp")], [])
+
+    def test_a_broken_board_is_left_alone(self):
+        self.linked()
+        path = os.path.join(self.boards, "sp2.json")
+        for text in ["{ not json", "[]", '{"version": 99, "cards": []}']:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            self.board("add", "a", space="sp2", ok=False)
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), text)
+            self.assertIn("Card #1", self.agent(), "other boards still work")
+
+    def test_looking_does_not_write(self):
+        self.linked()
+        self.agent("show")
+        path = os.path.join(self.boards, "sp1.json")
+        before = os.stat(path).st_mtime_ns
+        self.agent("show")
+        self.board("ls")
+        self.assertEqual(os.stat(path).st_mtime_ns, before)
+
+
+class CommandLine(Case):
+    def test_help(self):
+        r = subprocess.run([sys.executable, "-I", SCRIPT, "--help"], env=self.env(), capture_output=True, text=True,
+                           timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("kanban review RESULT", r.stdout)
+        self.assertEqual(self.run_kanban(["board", "--help"]).returncode, 0)
+
+    def test_the_users_text_output(self):
+        self.board("add", "Kanban mod")
+        self.board("step", 1, "add", "storage")
+        r = self.run_kanban(["board", "--space", "sp1"])
+        self.assertIn("Ideas (1)\n  #1 Kanban mod  0/1\nTasks (0)", r.stdout)
+
+    def test_the_space_of_the_terminal(self):
+        fake = os.path.join(self.home, "hc")
+        with open(fake, "w", encoding="utf-8") as f:
+            f.write('#!/bin/sh\n[ "$2" = t4 ] && echo \'{"labels": {"herdr.space": "sp9"}}\'\n')
+        os.chmod(fake, 0o755)
+        path = f"{self.home}:/usr/bin:/bin"
+        self.assertEqual(self.run_kanban(["board", "add", "a"], HC_TERMINAL_ID="t4", PATH=path).returncode, 0)
+        self.assertEqual(self.order("ideas", space="sp9"), [1])
+        r = self.run_kanban(["board"], PATH=path)
+        self.assertEqual((r.returncode, "--space" in r.stderr), (1, True))
+
+
+if __name__ == "__main__":
+    unittest.main()

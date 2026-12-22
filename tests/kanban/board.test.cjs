@@ -1,0 +1,197 @@
+// mods/kanban/board.js: what each column shows, where a dragged card lands, and the commands asked for.
+
+const { test } = require("node:test");
+const assert = require("node:assert"); // loose: the loader runs modules in their own realm
+const { load, mod } = require("../support/load.cjs");
+
+const { COLUMNS, STATES, readBoard, localId, matches, columnCards, dropBefore, place, noteFor, progress, folderName, ago, args,
+  canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart } = load(
+  mod("kanban", "board.js"),
+  ["COLUMNS", "STATES", "readBoard", "localId", "matches", "columnCards", "dropBefore", "place", "noteFor", "progress", "folderName", "ago", "args",
+    "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart"],
+);
+
+const NOW = Date.parse("2026-12-22T12:00:00Z");
+const daysAgo = (n) => new Date(NOW - n * 86_400_000).toISOString();
+const card = (id, column, more = {}) => ({ id, column, title: `card ${id}`, description: "", project: null, checklist: [], moved: daysAgo(0), ...more });
+const ids = (cards) => cards.map((c) => c.id);
+const plain = (x) => JSON.parse(JSON.stringify(x));
+
+test("the columns are the ones of the kanban command", () => {
+  assert.deepEqual(COLUMNS.map((c) => c.id), ["ideas", "tasks", "executing", "stuck", "review", "done"]);
+});
+
+test("a space without a board is empty; a board of another version is refused", () => {
+  assert.deepEqual(plain(readBoard(null)), { cards: [] });
+  assert.equal(readBoard('{"version":1,"cards":[]}').cards.length, 0);
+  assert.throws(() => readBoard('{"version":2,"cards":[]}'), /version 2/);
+  assert.throws(() => readBoard("[]"), /isn't a board/);
+});
+
+test("a space of another machine is known there without the machine's name", () => {
+  assert.equal(localId({ id: "duat/sp1", machine: "duat" }), "sp1");
+  assert.equal(localId({ id: "sp1", machine: null }), "sp1");
+});
+
+test("search looks at the number, title, description, project and steps", () => {
+  const c = card(12, "tasks", { title: "Fix Login", description: "the form", project: "/w/api", checklist: [{ text: "write tests", done: false }] });
+  for (const q of ["", "  ", "#12", "login", "FORM", "api", "tests"]) assert.ok(matches(c, q), q);
+  for (const q of ["#1", "logout"]) assert.ok(!matches(c, q), q);
+});
+
+test("Done is newest first and keeps the last 7 days, unless all are asked for or searched", () => {
+  const cards = [card(1, "done", { moved: daysAgo(6) }), card(2, "done", { moved: daysAgo(8) }), card(3, "done", { moved: daysAgo(1) }), card(4, "tasks", { moved: daysAgo(30) })];
+  const show = (o) => { const r = columnCards(cards, "done", { now: NOW, ...o }); return [ids(r.cards), r.hidden]; };
+  assert.deepEqual(plain(show()), [[3, 1], 1]);
+  assert.deepEqual(plain(show({ all: true })), [[3, 1, 2], 0]);
+  assert.deepEqual(plain(show({ query: "card 2" })), [[2], 0]);
+  assert.deepEqual(plain(ids(columnCards(cards, "tasks", { now: NOW }).cards)), [4]);
+});
+
+test("a dragged card lands above the card under the pointer, or below it on the lower half", () => {
+  const shown = [card(1), card(2), card(3)];
+  assert.equal(dropBefore(shown, 2, false, 9), 2);
+  assert.equal(dropBefore(shown, 2, true, 9), 3);
+  assert.equal(dropBefore(shown, 3, true, 9), null);
+  assert.equal(dropBefore(shown, 1, true, 2), 3, "the dragged card itself is not a place");
+  assert.equal(dropBefore(shown, 2, false, 2), 3, "over itself it stays where it is");
+});
+
+test("place moves a card like the command does", () => {
+  const cards = [card(1, "tasks"), card(2, "review"), card(3, "tasks"), card(4, "ideas")];
+  assert.deepEqual(ids(place(cards, 4, "tasks", 3)), [1, 2, 4, 3]);
+  assert.deepEqual(ids(place(cards, 1, "tasks", null)), [2, 3, 4, 1]);
+  assert.deepEqual(ids(place(cards, 2, "tasks", null)), [2, 1, 3, 4], "sent back: on top");
+  assert.equal(place(cards, 4, "done", null, NOW).at(-1).moved, new Date(NOW).toISOString());
+  assert.equal(cards[3].column, "ideas", "the cards given are not changed");
+});
+
+test("place gives the same array back when nothing changes", () => {
+  const cards = [card(1, "tasks"), card(2, "review"), card(3, "tasks")];
+  assert.equal(place(cards, 3, "tasks", null), cards);
+  assert.equal(place(cards, 1, "tasks", 3), cards);
+  assert.equal(place(cards, 1, "tasks", 1), cards);
+  assert.equal(place(cards, 9, "tasks", null), cards);
+});
+
+test("only moving to Stuck and leaving Review ask for a note", () => {
+  assert.equal(noteFor(card(1, "executing"), "stuck"), "stuck");
+  assert.equal(noteFor(card(1, "review"), "tasks"), "back");
+  assert.equal(noteFor(card(1, "review"), "executing"), "back");
+  assert.equal(noteFor(card(1, "review"), "done"), null);
+  assert.equal(noteFor(card(1, "stuck"), "stuck"), null);
+  assert.equal(noteFor(card(1, "ideas"), "tasks"), null);
+});
+
+test("texts can't be taken for options of the command", () => {
+  assert.deepEqual(plain(args.add("-x", "ideas")), ["add", "-x ", "--column=ideas"]);
+  assert.deepEqual(plain(args.move(3, "tasks", 4, " ")), ["move", "3", "tasks", "--before=4"]);
+  assert.deepEqual(plain(args.move(3, "stuck", null, "-")), ["move", "3", "stuck", "--note=- "], "a lone dash would read standard input");
+  assert.deepEqual(plain(args.edit(3, "project", "")), ["edit", "3", "--project="]);
+});
+
+test("small texts", () => {
+  assert.deepEqual(plain(progress(card(1, "tasks", { checklist: [{ done: true }, { done: false }] }))), { done: 1, total: 2 });
+  assert.equal(folderName("/home/u/api/"), "api");
+  assert.equal(folderName(null), "");
+  assert.deepEqual([0, 5 / 1440, 3 / 24, 2, 40].map((d) => ago(daysAgo(d), NOW)), ["just now", "5m ago", "3h ago", "2d ago", daysAgo(40).slice(0, 10)]);
+});
+
+test("only cards whose work hasn't started can be planned", () => {
+  assert.deepEqual(COLUMNS.map((c) => c.id).filter((c) => canPlan(card(1, c))), ["ideas", "tasks"]);
+});
+
+test("a card's session is starting, closed, or what its agent reports", () => {
+  const here = { id: "sp1", machine: null }, there = { id: "duat/sp1", machine: "duat" };
+  const linked = (terminal, days = 1) => card(1, "ideas", { session: { terminal, id: "s", linked: daysAgo(days) } });
+  const state = (c, space, agents = [], terminals = []) => sessionState(c, space, agents, terminals, NOW);
+  assert.equal(state(card(1, "ideas", { session: null }), here), null);
+  assert.equal(state(linked("t7"), here, [{ address: "t7", status: "working" }]), "working");
+  assert.equal(state(linked("t7"), there, [{ address: "t7", status: "working" }]), "closed", "another machine's t7");
+  assert.equal(state(linked("t7"), there, [{ address: "duat/t7", status: "blocked" }]), "blocked");
+  assert.equal(state(linked("t7"), here, [], [{ address: "t7" }]), "closed", "its shell is left, the agent ended");
+  assert.equal(state(linked("t7", 0), here, [], [{ address: "t7" }]), "starting");
+  assert.equal(state(linked("t7", 0), here), "closed", "its terminal is gone already");
+  assert.equal(state(linked(null, 0), here), "starting");
+  assert.equal(state(linked(null), here), "closed");
+  for (const s of ["starting", "working", "blocked", "done", "idle", "closed"]) assert.ok(STATES[s].text, s);
+});
+
+test("a session's tab is named after its card, cut between words", () => {
+  assert.equal(tabName({ id: 3, title: "Fix login" }), "#3 Fix login");
+  assert.equal(tabName({ id: 3, title: "Test LLM models using basalt and other frameworks" }), "#3 Test LLM models using basalt…");
+  assert.ok(tabName({ id: 3, title: "x".repeat(90) }).length <= 36);
+});
+
+test("the planning message only asks for `kanban agree` while the card is an idea", () => {
+  const idea = planTask({ id: 3, title: "Fix login", column: "ideas" });
+  assert.match(idea, /#3 .*"Fix login"/);
+  assert.match(idea, /kanban agree/);
+  assert.match(idea, /don't start the work/);
+  assert.doesNotMatch(planTask({ id: 3, title: "Fix login", column: "tasks" }), /kanban agree/);
+});
+
+const DEFAULT = readSetup(null);
+
+test("claude starts with a known id or resumes it, and may only run the card's command unasked", () => {
+  const allowed = "--allowedTools=Bash(kanban),Bash(kanban *)";
+  assert.deepEqual(plain(claudeArgv({ session: "s", setup: DEFAULT })), ["claude", "--session-id", "s", allowed]);
+  assert.deepEqual(plain(claudeArgv({ session: "s", resume: true, setup: DEFAULT, worktree: "card-1" })), ["claude", "--resume", "s", allowed]);
+  assert.deepEqual(plain(claudeArgv({ session: "s", setup: readSetup({ model: "sonnet", effort: "high", mode: "auto" }), worktree: "card-1" })),
+    ["claude", "--session-id", "s", allowed, "--model=sonnet", "--effort=high", "--permission-mode=auto", "--worktree=card-1"]);
+});
+
+test("a setup keeps only what is offered, and never offers to skip permissions", () => {
+  assert.deepEqual(plain(readSetup({ model: "gone", effort: "max", other: 1 })), { model: "", effort: "max", mode: "" });
+  assert.equal(setupText(DEFAULT), "Default");
+  assert.equal(setupText(readSetup({ model: "opus", effort: "xhigh" })), "Opus · Extra high");
+  assert.ok(!SETUP.some((s) => s.options.some(([v]) => /bypass|dontAsk/.test(v))));
+});
+
+test("the same folder counts only for a card with a session there and no worktree", () => {
+  const work = (id, more) => card(id, "executing", { project: "/w/api", session: { id: "s" }, ...more });
+  const mine = card(1, "tasks", { project: "/w/api" });
+  assert.equal(sameFolder([mine, work(2)], mine).id, 2);
+  assert.equal(sameFolder([mine, work(2, { project: "/w/web" })], mine), null);
+  assert.equal(sameFolder([mine, work(2, { session: null })], mine), null, "the user does that one");
+  assert.equal(sameFolder([mine, work(2, { session: { id: "s", worktree: "card-2" } })], mine), null);
+  assert.equal(sameFolder([mine, work(2, { column: "review" })], mine), null);
+  assert.equal(sameFolder([work(2)], card(1, "tasks")), null, "no project");
+  assert.notEqual(worktreeName(mine, { id: "spaaaa1111" }), worktreeName(mine, { id: "spaaaa2222" }));
+  assert.equal(worktreeName(mine, { id: "duat/spaaaa1111", machine: "duat" }), "card-1-1111");
+});
+
+test("starting asks only when there is something to choose", () => {
+  const c = (session, history = []) => card(1, "tasks", { session, history });
+  const planned = { id: "s", terminal: "t1", setup: "Opus" };
+  assert.equal(asksToStart(c(null), null, null, "Opus"), true, "no session");
+  assert.equal(asksToStart(c(planned), "idle", null, "Opus"), false);
+  assert.equal(asksToStart(c(planned), "idle", card(2), "Opus"), true, "the folder is in use");
+  assert.equal(asksToStart(c(planned), "blocked", null, "Opus"), true, "it waits for an answer");
+  assert.equal(asksToStart(c(planned), "idle", null, "Sonnet"), true, "planned with another model");
+  assert.equal(asksToStart(c(planned, [{ to: "executing" }]), "idle", null, "Sonnet"), false, "asked before");
+  assert.equal(asksToStart(c({ terminal: "t1", id: "s" }), "idle", null, "Sonnet"), false, "the user linked it as it is");
+  assert.equal(asksToStart(c(planned), "closed", null, "Sonnet"), false, "it is resumed with the work setup");
+  assert.equal(asksToStart(c({ terminal: "t1", id: null }), "closed", null, "Opus"), true, "nothing to resume");
+});
+
+test("the work message says how to report, and goes on after a first try", () => {
+  const first = workTask(card(1, "executing", { history: [{ to: "executing" }] }));
+  assert.match(first, /^Do card #1/);
+  assert.match(first, /kanban review/);
+  assert.doesNotMatch(first, /worktree/);
+  assert.match(workTask(card(1, "executing", { history: [{ to: "executing" }, { to: "stuck" }, { to: "executing" }] }), "card-1-1111"), /^Go on with .*worktree named card-1-1111/);
+});
+
+test("a link is asked for with what is known of the session", () => {
+  assert.deepEqual(plain(args.link(3, { terminal: "t1", session: null, setup: "Opus · High", take: true })), ["link", "3", "--take", "--terminal=t1", "--setup=Opus · High"]);
+});
+
+test("leaving the board goes to the tab it was opened from, or a neighbor when that is gone", () => {
+  const tabs = ["a", "b", "k", "c"].map((id) => ({ id, settled: id === "c" }));
+  assert.equal(backTo(tabs, "k", "a"), "a");
+  assert.equal(backTo(tabs, "k", "gone"), "b");
+  assert.equal(backTo(tabs, "k", undefined), "b");
+  assert.equal(backTo(tabs.slice(2), "k", undefined), "c", "a settled tab only when there is no other");
+  assert.equal(backTo([tabs[2]], "k", undefined), null);
+});

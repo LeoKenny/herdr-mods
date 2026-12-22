@@ -1,0 +1,227 @@
+// What the board shows and how a change is asked for: everything that needs no window. The board's
+// file is written only by the `kanban` command (services/kanban), which also knows the rules; the
+// same moves are made here first so a dropped card doesn't wait for it.
+
+export const VERSION = 1;
+export const DONE_DAYS = 7;
+
+export const COLUMNS = [
+  { id: "ideas", name: "Ideas", empty: "Things that still need discussion", color: (t) => t.ansi5 },
+  { id: "tasks", name: "Tasks", empty: "Agreed, waiting to start", color: (t) => t.ansi4 },
+  { id: "executing", name: "Executing", empty: "Nothing is being worked on", color: (t) => t.working },
+  { id: "stuck", name: "Stuck", empty: "Nothing is stuck", color: (t) => t.blocked },
+  { id: "review", name: "Review", empty: "Nothing to review", color: (t) => t.ansi6 },
+  { id: "done", name: "Done", empty: "Nothing accepted yet", color: (t) => t.ansi2 },
+];
+export const columnName = (id) => COLUMNS.find((c) => c.id === id)?.name ?? id;
+
+// A saved board, or an empty one for a space that has none (`text` is null).
+export function readBoard(text) {
+  if (text == null) return { cards: [] };
+  const board = JSON.parse(text);
+  if (!Array.isArray(board?.cards)) throw new Error("This space's board file isn't a board.");
+  if (board.version !== VERSION) {
+    throw new Error(`This space's board is version ${board.version}; this mod reads version ${VERSION}. Update the mod.`);
+  }
+  return board;
+}
+
+// A space of another machine is "machine/sp…" in the app and "sp…" on that machine.
+export const localId = (space) =>
+  space.machine && space.id.startsWith(`${space.machine}/`) ? space.id.slice(space.machine.length + 1) : space.id;
+
+export function matches(card, query) {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  if (q === `#${card.id}`) return true;
+  return [card.title, card.description, card.project, ...card.checklist.map((s) => s.text)]
+    .some((text) => text?.toLowerCase().includes(q));
+}
+
+// A column's cards in order, and how many old ones are left out. Done is newest first and keeps
+// DONE_DAYS, unless everything is asked for or searched.
+export function columnCards(cards, column, { query = "", now = Date.now(), all = false } = {}) {
+  const found = cards.filter((c) => c.column === column && matches(c, query));
+  if (column !== "done") return { cards: found, hidden: 0 };
+  found.sort((a, b) => Date.parse(b.moved) - Date.parse(a.moved));
+  if (all || query.trim()) return { cards: found, hidden: 0 };
+  const recent = found.filter((c) => now - Date.parse(c.moved) < DONE_DAYS * 86_400_000);
+  return { cards: recent, hidden: found.length - recent.length };
+}
+
+export const progress = (card) => ({ done: card.checklist.filter((s) => s.done).length, total: card.checklist.length });
+
+export const folderName = (path) => path?.replace(/\/+$/, "").split("/").pop() || path || "";
+
+// Which card a dragged one lands above: the one under the pointer, or the next one when the
+// pointer is on its lower half. null is the end of the column.
+export function dropBefore(shown, over, lower, dragged) {
+  const rest = shown.filter((c) => c.id !== dragged);
+  let i = shown.findIndex((c) => c.id === over);
+  if (i < 0) return null;
+  if (lower || over === dragged) i++;
+  while (i < shown.length && shown[i].id === dragged) i++;
+  return rest.find((c) => c.id === shown[i]?.id)?.id ?? null;
+}
+
+// The cards after a move, as `kanban board move` makes it; the same array when nothing changes.
+export function place(cards, id, column, before, now = Date.now()) {
+  const card = cards.find((c) => c.id === id);
+  if (!card || before === id) return cards;
+  const rest = cards.filter((c) => c !== card);
+  const at = before == null ? -1 : rest.findIndex((c) => c.id === before);
+  const top = before == null && card.column === "review" && column === "tasks";
+  const moved = card.column === column ? card : { ...card, column, moved: new Date(now).toISOString() };
+  const out = [...rest];
+  out.splice(top ? 0 : at < 0 ? rest.length : at, 0, moved);
+  const order = (list) => list.filter((c) => c.column === column).map((c) => c.id).join();
+  return moved === card && order(out) === order(cards) ? cards : out;
+}
+
+// The note a move asks the user for: why it is stuck, or what is missing when it goes back.
+export function noteFor(card, column) {
+  if (card.column === column) return null;
+  if (column === "stuck") return "stuck";
+  if (card.column === "review" && column !== "done") return "back";
+  return null;
+}
+
+// Text the command must not take for an option: it strips the space again.
+const words = (text) => `${text} `;
+
+export const args = {
+  add: (title, column) => ["add", words(title), `--column=${column}`],
+  move: (id, column, before, note) =>
+    ["move", String(id), column, ...(before != null ? [`--before=${before}`] : []), ...(note?.trim() ? [`--note=${words(note)}`] : [])],
+  edit: (id, field, text) => ["edit", String(id), field === "project" ? `--project=${text}` : `--${field}=${words(text)}`],
+  addStep: (id, text) => ["step", String(id), "add", words(text)],
+  tickStep: (id, n, done) => ["step", String(id), done ? "done" : "undo", String(n)],
+  editStep: (id, n, text) => ["step", String(id), "edit", String(n), words(text)],
+  removeStep: (id, n) => ["step", String(id), "rm", String(n)],
+  remove: (id) => ["rm", String(id)],
+  link: (id, { take, ...link }) => ["link", String(id), ...(take ? ["--take"] : []),
+    ...["terminal", "session", "cwd", "setup", "worktree"].filter((k) => link[k]).map((k) => `--${k}=${link[k]}`)],
+  unlink: (id) => ["unlink", String(id)],
+};
+
+// The tab to go back to from the board: the one it was opened from, else the nearest one before it.
+export function backTo(tabs, board, from) {
+  if (from !== board && tabs.some((x) => x.id === from)) return from;
+  const at = tabs.findIndex((x) => x.id === board);
+  const near = [...tabs.slice(0, at).reverse(), ...tabs.slice(at + 1)];
+  return (near.find((x) => !x.settled) ?? near[0])?.id ?? null;
+}
+
+// ---------------------------------------------------------------------------- the card's session
+
+// A new terminal needs a moment before its agent reports a status.
+const STARTING = 20_000;
+
+// A card only gets planned before its work starts.
+export const canPlan = (card) => card.column === "ideas" || card.column === "tasks";
+
+// A terminal of another machine is "machine/t7" in the app and "t7" on that machine.
+export const address = (space, terminal) => (space.machine ? `${space.machine}/${terminal}` : terminal);
+
+// How the session of a card is doing: null without one, else "starting", "closed" or its agent's
+// status. `agents` and `terminals` are Herdr's lists.
+export function sessionState(card, space, agents, terminals, now = Date.now()) {
+  const s = card.session;
+  if (!s) return null;
+  const at = s.terminal ? address(space, s.terminal) : null;
+  const agent = at && agents.find((a) => a.address === at);
+  if (agent) return agent.status;
+  const fresh = now - Date.parse(s.linked) < STARTING;
+  return fresh && (!at || terminals.some((x) => x.address === at)) ? "starting" : "closed";
+}
+
+export const STATES = {
+  starting: { text: "Starting", color: (t) => t.dim },
+  working: { text: "Working", color: (t) => t.working },
+  blocked: { text: "Needs you", color: (t) => t.blocked },
+  done: { text: "Waiting for you", color: (t) => t.done },
+  idle: { text: "Waiting for you", color: (t) => t.idle },
+  closed: { text: "Closed", color: (t) => t.dim },
+};
+
+const LONGEST_NAME = 36;
+export function tabName(card) {
+  const name = `#${card.id} ${card.title}`;
+  if (name.length <= LONGEST_NAME) return name;
+  const cut = name.slice(0, LONGEST_NAME - 1);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(" "), LONGEST_NAME / 2)).trimEnd()}…`;
+}
+
+// The model, effort and permissions a session starts with; "" leaves it to the user's Claude settings.
+export const SETUP = [
+  { key: "model", name: "Model", flag: "--model",
+    options: [["", "Default"], ["fable", "Fable"], ["opus", "Opus"], ["sonnet", "Sonnet"], ["haiku", "Haiku"]] },
+  { key: "effort", name: "Effort", flag: "--effort",
+    options: [["", "Default"], ["low", "Low"], ["medium", "Medium"], ["high", "High"], ["xhigh", "Extra high"], ["max", "Max"]] },
+  { key: "mode", name: "Permissions", flag: "--permission-mode",
+    options: [["", "Default"], ["manual", "Ask"], ["acceptEdits", "Accept edits"], ["auto", "Auto"]] },
+];
+
+// What was saved, without values that aren't offered any more.
+export const readSetup = (saved) => Object.fromEntries(SETUP.map(({ key, options }) =>
+  [key, options.some(([value]) => value === saved?.[key]) ? saved[key] : ""]));
+
+export const setupText = (setup) =>
+  SETUP.flatMap(({ key, options }) => (setup[key] ? [options.find(([value]) => value === setup[key])[1]] : [])).join(" · ") || "Default";
+
+// `claude` for a card: a new conversation with a known id, or the one it had. Only the card's own
+// command is allowed without asking.
+export const claudeArgv = ({ session, resume, setup, worktree }) => [
+  "claude", resume ? "--resume" : "--session-id", session, "--allowedTools=Bash(kanban),Bash(kanban *)",
+  ...SETUP.flatMap(({ key, flag }) => (setup[key] ? [`${flag}=${setup[key]}`] : [])),
+  ...(worktree && !resume ? [`--worktree=${worktree}`] : []),
+];
+
+// A card's worktree. Other spaces have a card with the same number, maybe in the same repository.
+export const worktreeName = (card, space) => `card-${card.id}-${localId(space).slice(-4)}`;
+export const branchOf = (worktree) => `worktree-${worktree}`; // as Claude names it
+
+const wasStarted = (card) => card.history?.some((h) => h.to === "executing") ?? false;
+
+// Another card being worked on in the same project folder, unless one of the two has a worktree.
+export const sameFolder = (cards, card) => (!card.project || card.session?.worktree ? null
+  : cards.find((c) => c.id !== card.id && c.column === "executing" && c.project === card.project && c.session && !c.session.worktree) ?? null);
+
+// Whether moving a card to Executing needs an answer first: which session does the work, or that
+// another card is in the same folder. `work` is the setup of work sessions as text.
+export function asksToStart(card, state, busy, work) {
+  if (busy || state === null || state === "blocked") return true;
+  if (state === "closed") return !card.session.id; // it is resumed, with the work setup
+  return !wasStarted(card) && !!card.session.setup && card.session.setup !== work;
+}
+
+// The first message of a planning session. `kanban` itself tells the agent how to change the card.
+export function planTask(card) {
+  const agreed = card.column === "ideas"
+    ? "When I say I agree with the plan, run `kanban agree`. "
+    : "";
+  return `Help me plan card #${card.id} of my Kanban board, "${card.title}". Run \`kanban\` to read it and to see how to change it. `
+    + "Look up what you need first, then ask me questions, one at a time and the most important first, until it is clear what "
+    + "should be done, why, and how we will know it is finished. As we decide things, write them on the card: a clear title, "
+    + "the description, the project folder and the steps. "
+    + `${agreed}This is only planning: don't start the work and don't change any files.`;
+}
+
+// The message that starts the work. `worktree`: a running session has to make it itself.
+export function workTask(card, worktree) {
+  const again = card.history?.filter((h) => h.to === "executing").length > 1;
+  return `${again ? "Go on with" : "Do"} card #${card.id} of my Kanban board, "${card.title}". I moved it to Executing, so start now. `
+    + "Run `kanban` to read it: what to do, the steps, and what I said if I sent it back. "
+    + (worktree ? `Another card is being worked on in the same folder, so first create a git worktree named ${worktree} and work there. ` : "")
+    + "Tick each step when it is finished. If you can't go on without me, run `kanban stuck \"REASON\"`. "
+    + "When it is finished and checked, run `kanban review \"RESULT\"`: what you did and where to look.";
+}
+
+export function ago(iso, now = Date.now()) {
+  const m = Math.floor((now - Date.parse(iso)) / 60_000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m}m ago`;
+  if (m < 60 * 24) return `${Math.floor(m / 60)}h ago`;
+  if (m < 60 * 24 * 30) return `${Math.floor(m / 60 / 24)}d ago`;
+  return iso.slice(0, 10);
+}

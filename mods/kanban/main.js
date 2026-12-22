@@ -1,0 +1,687 @@
+// Kanban: the tasks of a space in six columns, in a tab of that space. `mod.open kanban` (a key) goes
+// to that tab, opening it the first time, and back from it.
+//
+// Cards are changed by the user here and by agents with the `kanban` command; both go through that
+// command (store.js), and the board reads its file again when it changes. detail.js draws the panel
+// of the open card, start.js what is asked about its session, session.js starts and talks to it,
+// board.js holds the logic, ui.js the small pieces.
+
+import { View, div } from "gpui-kit";
+import { v_flex, h_flex, Input, InputState, Textarea, TextareaState } from "gpui-base";
+import { spaces, panes, agents, terminals, home, theme, settings, props, run, closeOverlay, notify, watchFolder, nextCommand, checking } from "herdr";
+import {
+  COLUMNS, DONE_DAYS, STATES, columnCards, columnName, progress, folderName, dropBefore, place, noteFor, backTo,
+  sessionState, setupText, sameFolder, asksToStart, address, args,
+} from "./board.js";
+import { BOARDS, loadBoard, change } from "./store.js";
+import { icon, iconButton, button, bar, field, tint, dialog } from "./ui.js";
+import { detail } from "./detail.js";
+import { giveSession, isRepository, setupOf } from "./session.js";
+import { setupDialog, startDialog } from "./start.js";
+
+const POLL_REMOTE = 5_000; // another machine's folder can't be watched
+const DRAG_FROM = 6;       // px the pointer moves before a press becomes a drag
+const UNDO = 5_000;        // to take back a move that starts the work
+const COLUMN_MIN = 222;
+const STRIP = 44;          // an empty column when the window is narrow
+const GAP = 10;
+
+const activeSpace = () => spaces().find((s) => s.active) ?? null;
+const activeTab = (space) => space.tabs.find((tab) => tab.active)?.id ?? null;
+const boardPane = (space) => panes().find((p) => p.mod === "kanban" && space.tabs.some((tab) => tab.id === p.tab)) ?? null;
+const zoom = () => settings()?.zoom || 1;
+
+const cameFrom = new Map(); // space id -> the tab shown before its board
+
+function toggleBoard() {
+  const space = activeSpace();
+  if (!space) return notify({ title: "Kanban", body: "Open a space to see its board." });
+  const pane = boardPane(space), tab = activeTab(space);
+  if (pane && pane.tab === tab) {
+    const back = backTo(space.tabs, tab, cameFrom.get(space.id));
+    if (back) run("tab.select", { id: back });
+    return;
+  }
+  cameFrom.set(space.id, tab);
+  if (!pane) return run("tab.new", { space: space.id, name: "Kanban", mod: "kanban", props: { space: space.id } });
+  run("tab.select", { id: pane.tab });
+  run("pane.focus", { pane: pane.pane });
+}
+
+// A text area where Ctrl-Enter confirms. The key types a line break before it is reported; `confirm`
+// gets the text without it.
+function textArea(options, rows, confirm) {
+  const state = TextareaState.new(options);
+  state.set_auto_grow(...rows);
+  let before = options.value ?? "", now = before;
+  state.on("change", () => { before = now; now = state.value(); });
+  state.on("submit", (e, cx) => {
+    if (!e.secondary) return;
+    const breaks = (text) => text.split("\n").length;
+    confirm(cx, state.value() === now && breaks(now) === breaks(before) + 1 ? before : now);
+  });
+  return state;
+}
+
+export default class Kanban extends View {
+  init(_props, cx) {
+    const overlay = props()?.overlay;
+    this.launcher = !!overlay; // `mod.open` shows an overlay: it only finds the tab, and goes
+    if (overlay) {
+      cx.spawn(async () => {
+        try { toggleBoard(); } finally { closeOverlay(overlay); }
+      });
+      return;
+    }
+    this.space = null;
+    this.board = null;    // { cards }, or null until it is read
+    this.error = null;
+    this.query = "";
+    this.openId = null;   // the card in the panel
+    this.edit = null;     // { key, state, from }: the one field being edited
+    this.adding = null;   // { column, state }: the new card being typed
+    this.note = null;     // { id, column, before, kind, state }: a move waiting for its note
+    this.ask = null;      // { id, before, note, busy, repo, worktree, list, moved }: a card waiting for who does it
+    this.taking = null;   // the running session that was clicked although it has a card
+    this.linking = false; // the open card shows the running sessions
+    this.setup = false;   // the settings of sessions are shown
+    this.soon = [];       // { id, back, until }: cards whose session is about to be told to work
+    this.drag = null;     // { id, x, y, live, at, over }: a pressed or dragged card
+    this.dragged = false; // the press that just ended was a drag, not a click
+    this.deleting = false;
+    this.allDone = false;
+    this.states = "";     // of the cards' sessions, as last drawn
+    this.opening = new Set(); // cards whose session is being opened
+    this.shown = false;   // the board's tab is the one on screen
+    this.pending = 0;     // changes on their way: what is read meanwhile is already old
+    this.queue = Promise.resolve();
+    this.width = 0;
+    this.readAt = 0;
+    this.handle = cx.focus_handle();
+    this.search = InputState.new({ placeholder: "Search cards" });
+    this.search.on("change", (_e, cx) => { this.query = this.search.value(); cx.notify(); });
+    this.newStep = InputState.new({ placeholder: "Add a step" });
+    this.newStep.on("submit", (_e, cx) => this.addStep(cx));
+    this.handle.focus();
+    if (checking()) return;
+    this.follow(cx);
+    cx.timer.every(200, (cx) => this.follow(cx));
+    cx.spawn(async (cx) => {
+      for (;;) {
+        if ((await nextCommand()) !== "focus" || this.typing()) continue;
+        this.handle.focus();
+        cx.notify();
+      }
+    });
+    cx.spawn(async (cx) => {
+      for (;;) {
+        // The folder is missing until the first card of this machine is made.
+        try { await watchFolder(BOARDS()); } catch { await cx.sleep(3_000); }
+        if (this.space && !this.space.machine) this.load(cx);
+      }
+    });
+  }
+
+  async close(cx) {
+    if (this.launcher) return;
+    this.finishEdit(cx); // typed text isn't lost when the board closes over it
+    for (const s of this.soon.splice(0)) this.putBack(s, cx); // nobody would start it any more
+    await this.queue;
+  }
+
+  // ------------------------------------------------------------------------------ the board's data
+
+  // The board belongs to the space it was opened in.
+  follow(cx) {
+    const space = spaces().find((s) => s.id === props()?.space) ?? activeSpace();
+    const tab = space && activeTab(space);
+    const shown = !!space?.active && boardPane(space)?.tab === tab;
+    const appeared = shown && !this.shown;
+    this.shown = shown;
+    // A tab with only a mod gets no keyboard when it is selected.
+    if (appeared && !this.typing() && boardPane(space)?.focused) this.handle.focus();
+    if (space?.active && !shown) cameFrom.set(space.id, tab);
+    if (space?.id !== this.space?.id) {
+      if (this.space) this.openCard(null, cx);
+      this.stopAdding();
+      this.note = this.drag = this.ask = null;
+      this.soon = [];
+      this.space = space;
+      this.board = this.error = null;
+      this.load(cx);
+      cx.notify();
+      return;
+    }
+    this.space = space; // its name and tabs may have changed
+    this.startDue(cx);
+    // "Starting" ends with time, not with something Herdr would redraw for.
+    const states = shown && this.board ? this.board.cards.map((c) => this.sessionState(c)).join() : this.states;
+    if (states !== this.states) cx.notify();
+    this.states = states;
+    if (space?.machine && shown && (appeared || Date.now() - this.readAt > POLL_REMOTE)) this.load(cx);
+  }
+
+  load(cx) {
+    const space = this.space;
+    if (!space) return;
+    this.readAt = Date.now();
+    cx.spawn(async (cx) => {
+      let board = this.board, error = null;
+      try { board = await loadBoard(space); } catch (e) { error = e?.message ?? String(e); }
+      if (this.pending || this.space?.id !== space.id) return;
+      if (error === this.error && JSON.stringify(board) === JSON.stringify(this.board)) return;
+      this.board = board;
+      this.error = error;
+      if (this.openId != null && !this.card(this.openId)) this.openCard(null, cx);
+      cx.notify();
+    });
+  }
+
+  card(id) {
+    return this.board?.cards.find((c) => c.id === id) ?? null;
+  }
+
+  // Runs a change, one after the other. `edit` shows it at once: it gets the card with `id` and
+  // returns the changed one, or without an `id` all the cards. `failed` runs if it wasn't saved.
+  change(command, cx, edit, id, failed) {
+    const space = this.space;
+    if (!space || !this.board) return;
+    if (edit) {
+      const cards = id == null ? edit(this.board.cards) : this.board.cards.map((c) => (c.id === id ? edit(c) : c));
+      this.board = { ...this.board, cards };
+    }
+    this.pending++;
+    const before = this.queue;
+    this.queue = (async () => {
+      await before;
+      try { await change(space, command); } catch (e) {
+        notify({ title: "Kanban", body: e?.message ?? String(e), level: "error" });
+        failed?.();
+      }
+      this.pending--;
+    })();
+    const done = this.queue;
+    cx.spawn(async (cx) => { await done; if (!this.pending) this.load(cx); });
+    cx.notify();
+  }
+
+  // -------------------------------------------------------------------------------- what cards do
+
+  // Moves a card; a move that needs a note asks for it first.
+  move(id, column, before, cx) {
+    const card = this.card(id);
+    if (!card) return;
+    const kind = noteFor(card, column);
+    if (!kind) return this.go(id, column, before, "", cx);
+    this.finishEdit(cx);
+    const placeholder = kind === "stuck" ? "What is it waiting for?" : "What is missing or wrong?";
+    const state = textArea({ placeholder }, [3, 10], (cx, text) => this.finishNote(cx, true, text));
+    this.note = { id, column, before, kind, state };
+    state.focus();
+    cx.notify();
+  }
+
+  // Moves a card; entering Executing also starts the work.
+  go(id, column, before, note, cx) {
+    const card = this.card(id);
+    this.soon = this.soon.filter((s) => s.id !== id);
+    if (!card || column !== "executing" || card.column === "executing") return this.moveNow(id, column, before, note, cx);
+    const busy = sameFolder(this.board.cards, card);
+    if (asksToStart(card, this.sessionState(card), busy, setupText(setupOf("work")))) return this.askToStart(card, { before, note, busy }, cx);
+    this.soon.push({ id, back: this.placeOf(card), until: Date.now() + UNDO });
+    this.moveNow(id, column, before, note, cx);
+  }
+
+  askToStart(card, more, cx) {
+    this.finishEdit(cx);
+    this.taking = null;
+    const ask = this.ask = { id: card.id, before: null, note: "", busy: null, repo: false, worktree: false, list: false, moved: card.column === "executing", ...more };
+    this.handle.focus();
+    if (ask.busy) {
+      const space = this.space;
+      cx.spawn(async (cx) => { ask.repo = ask.worktree = await isRepository(space, card.project); cx.notify(); });
+    }
+    cx.notify();
+  }
+
+  // The answer: how to give the card a session, or null when the user does the work.
+  startWork(how, cx) {
+    const { id, before, note, moved, worktree } = this.ask;
+    const card = this.card(id);
+    this.closeDialog(cx);
+    if (!card) return;
+    const back = moved ? null : this.placeOf(card);
+    if (!moved) this.moveNow(id, "executing", before, note, cx);
+    if (how) this.give(id, { ...how, worktree }, cx, back);
+  }
+
+  // Where a card is, to put it back there.
+  placeOf(card) {
+    const column = this.board.cards.filter((c) => c.column === card.column);
+    return { column: card.column, before: column[column.indexOf(card) + 1]?.id ?? null, note: card.stuck ?? card.feedback ?? "" };
+  }
+
+  putBack({ id, back }, cx) {
+    if (this.card(id)?.column !== "executing") return;
+    const before = this.card(back.before)?.column === back.column ? back.before : null;
+    this.moveNow(id, back.column, before, back.note, cx);
+  }
+
+  startDue(cx) {
+    const due = this.soon.filter((s) => s.until <= Date.now());
+    if (!due.length) return;
+    this.soon = this.soon.filter((s) => !due.includes(s));
+    for (const s of due) if (this.card(s.id)?.column === "executing") this.give(s.id, { kind: "own" }, cx, s.back);
+    cx.notify();
+  }
+
+  undoStart(s, cx) {
+    this.soon = this.soon.filter((x) => x !== s);
+    this.putBack(s, cx);
+    cx.notify();
+  }
+
+  openSetup(cx) {
+    this.finishEdit(cx);
+    this.setup = true;
+    this.handle.focus();
+    cx.notify();
+  }
+
+  closeDialog(cx) {
+    if (this.setup) this.setup = false; // it can be over the other one
+    else this.ask = null;
+    this.handle.focus();
+    cx.notify();
+  }
+
+  moveNow(id, column, before, note, cx) {
+    const cards = this.board.cards;
+    const moved = place(cards, id, column, before);
+    if (moved === cards) return cx.notify();
+    this.change(args.move(id, column, before, note), cx, () => moved);
+  }
+
+  finishNote(cx, go, text = this.note?.state.value()) {
+    const n = this.note;
+    if (!n) return;
+    this.note = null;
+    if (go) this.go(n.id, n.column, n.before, text, cx);
+    n.state.release();
+    this.handle.focus();
+    cx.notify();
+  }
+
+  remove(card, cx) {
+    this.openCard(null, cx);
+    this.change(args.remove(card.id), cx, (cards) => cards.filter((c) => c.id !== card.id));
+  }
+
+  // ----------------------------------------------------------------------------- the card's session
+
+  sessionState(card) {
+    if (this.opening.has(card.id)) return "starting";
+    return sessionState(card, this.space, agents(), terminals());
+  }
+
+  goToSession(card) {
+    if (card.session?.terminal) run("agent.focus", { terminal: address(this.space, card.session.terminal) });
+  }
+
+  // Gives a card a session (`how`: see giveSession). If that fails the card goes `back`.
+  give(id, how, cx, back = null) {
+    if (this.opening.has(id)) return;
+    const space = this.space;
+    this.finishEdit(cx);
+    this.opening.add(id);
+    const saved = this.queue; // the agent must read the card as it is now
+    cx.spawn(async (cx) => {
+      try {
+        await saved;
+        const card = this.card(id);
+        if (card && this.space?.id === space.id) await giveSession(space, card, how, cx);
+      } catch (e) {
+        notify({ title: `Kanban #${id}`, body: e?.message ?? String(e), level: "error" });
+        if (back) this.putBack({ id, back }, cx);
+      }
+      this.opening.delete(id);
+      this.load(cx);
+      cx.notify();
+    });
+    cx.notify();
+  }
+
+  unlink(id, cx) {
+    this.change(args.unlink(id), cx, (c) => ({ ...c, session: null }), id);
+  }
+
+  addStep(cx) {
+    const text = this.newStep.value().trim();
+    if (!text || this.openId == null) return;
+    this.newStep.set_value("");
+    this.change(args.addStep(this.openId, text), cx, (c) => ({ ...c, checklist: [...c.checklist, { text, done: false }] }), this.openId);
+  }
+
+  startAdding(column, cx) {
+    this.finishEdit(cx);
+    this.stopAdding();
+    const state = InputState.new({ placeholder: column === "ideas" ? "What is the idea?" : "What needs to be done?" });
+    state.on("submit", (_e, cx) => {
+      const title = state.value().trim();
+      if (!title) return;
+      state.set_value(""); // stays open for the next one
+      this.change(args.add(title, column), cx, null, null, () => {
+        if (this.adding?.state === state && !state.value()) state.set_value(title);
+      });
+    });
+    this.adding = { column, state };
+    state.focus();
+    cx.notify();
+  }
+
+  stopAdding() {
+    this.adding?.state.release();
+    this.adding = null;
+  }
+
+  openCard(id, cx) {
+    this.finishEdit(cx);
+    this.newStep.set_value("");
+    this.deleting = this.linking = false;
+    this.taking = null;
+    this.openId = id;
+    this.handle.focus();
+    cx.notify();
+  }
+
+  // ------------------------------------------------------------------------ editing in the panel
+
+  typing() {
+    return !!(this.edit || this.adding || this.note || this.ask || this.setup);
+  }
+
+  editing(key) {
+    return this.edit?.key === key;
+  }
+
+  startEdit(key, value, cx, long = false) {
+    this.finishEdit(cx);
+    const state = long ? textArea({ value }, [5, 18], (cx, text) => this.finishEdit(cx, text)) : InputState.new({ value });
+    if (!long) state.on("submit", (_e, cx) => this.finishEdit(cx));
+    this.edit = { key, state, from: value, id: this.openId };
+    state.focus();
+    cx.notify();
+  }
+
+  cancelEdit(cx) {
+    this.edit?.state.release();
+    this.edit = null;
+    this.handle.focus();
+    cx.notify();
+  }
+
+  finishEdit(cx, text = this.edit?.state.value()) {
+    const e = this.edit;
+    if (!e) return;
+    const value = text.trim();
+    this.cancelEdit(cx);
+    if (value === e.from.trim() || (!value && e.key !== "desc" && e.key !== "project")) return;
+    if (e.key.startsWith("step-")) {
+      const n = Number(e.key.slice(5));
+      this.change(args.editStep(e.id, n, value), cx,
+        (c) => ({ ...c, checklist: c.checklist.map((s, i) => (i === n - 1 ? { ...s, text: value } : s)) }), e.id);
+    } else {
+      const name = { title: "title", desc: "description", project: "project" }[e.key];
+      this.change(args.edit(e.id, e.key, value), cx, (c) => ({ ...c, [name]: value || (name === "project" ? null : "") }), e.id);
+    }
+  }
+
+  // Folders to offer as a card's project: where this space's terminals are, and other cards' projects.
+  folders() {
+    const tabs = new Set(this.space?.tabs.map((tab) => tab.id));
+    const open = panes().filter((p) => tabs.has(p.tab)).map((p) => p.cwd);
+    const used = this.board?.cards.map((c) => c.project) ?? [];
+    return [...new Set([...open, ...used])].filter(Boolean).slice(0, 8);
+  }
+
+  shortPath(path) {
+    return !this.space?.machine && path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path;
+  }
+
+  // ------------------------------------------------------------------------------------- dragging
+
+  dragMove(e, cx) {
+    const d = this.drag;
+    if (!d) return;
+    if (e.pressed_button !== "left") { // released outside the window
+      this.drag = null;
+      return cx.notify();
+    }
+    if (!d.live && Math.hypot(e.position.x - d.x, e.position.y - d.y) < DRAG_FROM) return;
+    if (!d.live) this.finishEdit(cx);
+    d.live = true;
+    d.at = { x: e.local_position.x / zoom(), y: e.local_position.y / zoom() };
+    cx.notify();
+  }
+
+  dragOver(column, before, cx) {
+    if (!this.drag?.live) return;
+    cx.stop_propagation(); // a card answers before the column it is in
+    const over = this.drag.over;
+    if (over?.column === column && over.before === before) return;
+    this.drag.over = { column, before };
+    cx.notify();
+  }
+
+  dragEnd(cx) {
+    const d = this.drag;
+    this.drag = null;
+    if (!d?.live) return;
+    this.dragged = true;
+    if (d.over) this.move(d.id, d.over.column, d.over.before, cx);
+    cx.notify();
+  }
+
+  // ------------------------------------------------------------------------------------- keyboard
+
+  key(e, cx) {
+    if (e.key === "escape") {
+      if (this.drag) this.drag = null;
+      else if (this.setup || this.ask) this.closeDialog(cx);
+      else if (this.note) this.finishNote(cx, false);
+      else if (this.edit) this.cancelEdit(cx);
+      else if (this.adding) { this.stopAdding(); this.handle.focus(); }
+      else if (this.query) { this.search.set_value(""); this.query = ""; this.handle.focus(); }
+      else if (this.openId != null) this.openCard(null, cx);
+      else return;
+    } else if (this.handle.is_focused() && !this.typing() && e.keystroke === "n") {
+      this.startAdding("ideas", cx);
+    } else if (this.handle.is_focused() && !this.typing() && e.keystroke === "/") {
+      this.search.focus();
+    } else return;
+    cx.stop_propagation();
+    cx.notify();
+  }
+
+  // -------------------------------------------------------------------------------------- drawing
+
+  render() {
+    if (this.launcher) return div();
+    const t = theme();
+    const open = this.openId != null ? this.card(this.openId) : null;
+    const wide = this.width / zoom();
+    const panel = open ? Math.min(430, Math.max(320, wide * 0.32)) : 0;
+    return v_flex().id("kanban").track_focus(this.handle).relative().size_full().min_h(0).bg(t.background).text_size(13).text_color(t.foreground)
+      .on_size_change((size, cx) => { this.width = size.width; cx.notify(); })
+      .on_key_down((e, cx) => this.key(e, cx))
+      .when(!!this.drag, (el) => el
+        .on_window_mouse_move((e, cx) => this.dragMove(e, cx))
+        .on_window_mouse_up("left", (_e, cx) => this.dragEnd(cx)))
+      .child(this.header(t))
+      .child(
+        h_flex().flex_1().min_h(0).items_stretch()
+          .child(this.error || !this.board ? this.message(t) : this.columns(t, wide - panel))
+          .when(!!open, (el) => el.child(detail(this, t, open, panel))),
+      )
+      .when(!!this.drag?.live, (el) => el.child(this.ghost(t)))
+      .when(this.soon.length > 0, (el) => el.child(this.undoBar(t)))
+      .when(!!this.note, (el) => el.child(this.noteDialog(t)))
+      .when(!!this.ask, (el) => el.child(startDialog(this, t)))
+      .when(this.setup, (el) => el.child(setupDialog(this, t)));
+  }
+
+  header(t) {
+    return h_flex().flex_none().h(48).px(14).gap(10).items_center().border_b_1().border_color(t.border)
+      .child(icon("board", 16, t.accent))
+      .child(div().text_size(14).font_semibold().child("Kanban"))
+      .child(div().text_color(t.muted).truncate().child(this.space?.name ?? ""))
+      .when(!!this.space?.machine, (el) => el.child(div().text_size(11).text_color(t.dim).child(`on ${this.space.machine}`)))
+      .child(div().flex_1())
+      .child(field(t).h(30).w(220).child(icon("search", 13, t.dim)).child(Input.new(this.search).flex_1().h_full().ml(6)))
+      .child(button(t, { id: "kb-sessions", label: "Sessions", name: "sliders", run: (cx) => this.openSetup(cx) }))
+      .child(button(t, { id: "kb-new", label: "New idea", name: "plus", run: (cx) => this.startAdding("ideas", cx) }));
+  }
+
+  message(t) {
+    const text = this.error ?? (this.space ? "" : "Open a space to see its board.");
+    return v_flex().flex_1().items_center().justify_center()
+      .child(div().max_w(460).text_center().whitespace_normal().text_color(this.error ? t.blocked : t.dim).child(text));
+  }
+
+  columns(t, width) {
+    const narrow = width < COLUMNS.length * (COLUMN_MIN + GAP) + GAP;
+    return h_flex().id("kb-columns").flex_1().min_w(0).min_h(0).p(GAP).gap(GAP).items_stretch().overflow_x_scroll()
+      .children(COLUMNS.map((c) => this.column(t, c, narrow)));
+  }
+
+  column(t, column, narrow) {
+    const color = column.color(t);
+    const { cards, hidden } = columnCards(this.board.cards, column.id, { query: this.query, all: this.allDone });
+    const over = this.drag?.live && this.drag.over?.column === column.id ? this.drag.over : null;
+    const adding = this.adding?.column === column.id;
+    const onOver = (_e, cx) => this.dragOver(column.id, null, cx);
+
+    if (narrow && !cards.length && !hidden && !over && !adding && column.id !== "ideas" && column.id !== "tasks") {
+      return v_flex().id(`kb-col-${column.id}`).w(STRIP).flex_none().pt(12).gap(8).items_center().rounded(10).border_1().border_color(t.border)
+        .on_mouse_move(onOver).tooltip(`${column.name}: ${column.empty}`)
+        .child(icon(column.id, 15, color)).child(div().text_size(11).text_color(t.dim).child("0"));
+    }
+
+    return v_flex().id(`kb-col-${column.id}`).flex_1().min_w(COLUMN_MIN).min_h(0).rounded(10).border_1().bg(t.surface)
+      .border_color(over ? color : t.border)
+      .on_mouse_move(onOver)
+      .child(
+        h_flex().id(`kb-head-${column.id}`).flex_none().h(40).pl(12).pr(8).gap(8).items_center().border_b_1().border_color(t.border)
+          .on_mouse_move((_e, cx) => this.dragOver(column.id, cards.find((c) => c.id !== this.drag?.id)?.id ?? null, cx))
+          .child(icon(column.id, 15, color))
+          .child(div().font_semibold().child(column.name))
+          .child(div().px(6).rounded(5).text_size(11).bg(tint(color, "22")).text_color(color).child(String(cards.length)))
+          .child(div().flex_1())
+          .when(column.id === "ideas" || column.id === "tasks", (el) => el.child(
+            iconButton(t, { id: `kb-add-${column.id}`, name: "plus", tip: `Add to ${column.name}`, run: (cx) => this.startAdding(column.id, cx) }))),
+      )
+      .child(
+        v_flex().id(`kb-list-${column.id}`).flex_1().min_h(0).overflow_y_scroll().p(8)
+          .when(adding, (el) => el.child(
+            field(t).h(34).mb(8).flex_none().border_color(t.accent).child(Input.new(this.adding.state).flex_1().h_full())))
+          .children(cards.map((c) => this.slot(t, c, cards, color, over)))
+          .when(!!over && over.before == null, (el) => el.child(div().h(2).flex_none().rounded(1).bg(color)))
+          .when(!cards.length && !adding && !over, (el) => el.child(
+            div().px(6).py(10).text_size(12).text_color(t.dim).whitespace_normal().child(this.query ? "No matching cards" : hidden ? "Nothing recent" : column.empty)))
+          .when(hidden > 0, (el) => el.child(button(t, { id: "kb-older", label: `Show ${hidden} older`, run: (cx) => { this.allDone = true; cx.notify(); } })))
+          .when(column.id === "done" && this.allDone && !this.query, (el) => el.child(
+            button(t, { id: "kb-recent", label: `Only the last ${DONE_DAYS} days`, run: (cx) => { this.allDone = false; cx.notify(); } }))),
+      );
+  }
+
+  // A card with the gap below it, so the pointer is always over some card while dragging.
+  slot(t, card, cards, color, over) {
+    return div().id(`kb-slot-${card.id}`).relative().flex_none().pb(8)
+      .on_mouse_move((e, cx) => this.drag?.live && this.dragOver(card.column,
+        dropBefore(cards, card.id, e.local_position.y > e.bounds.height / 2, this.drag.id), cx))
+      .when(over?.before === card.id, (el) => el.child(div().absolute().top(-5).left(0).right(0).h(2).rounded(1).bg(color)))
+      .child(this.tile(t, card, color));
+  }
+
+  tile(t, card, color) {
+    const p = progress(card);
+    const open = this.openId === card.id;
+    const session = card.column === "done" ? null : this.sessionState(card);
+    const note = card.column === "stuck" ? card.stuck : card.column === "review" ? card.result : card.feedback;
+    const noteColor = card.column === "stuck" ? t.blocked : card.column === "review" ? t.muted : t.working;
+    return v_flex().id(`kb-card-${card.id}`).p(10).gap(7).rounded(8).border_1().cursor_pointer()
+      .border_color(open ? t.accent : t.border).bg(open ? t.selected : t.background).hover((s) => s.bg(open ? t.selected : t.hover))
+      .when(this.drag?.live && this.drag.id === card.id, (el) => el.opacity(0.35))
+      .on_mouse_down("left", (e, cx) => {
+        this.dragged = false;
+        this.drag = { id: card.id, x: e.position.x, y: e.position.y, live: false, at: null, over: null };
+        cx.notify();
+      })
+      .on_click((_e, cx) => { if (!this.dragged && !this.drag?.live) this.openCard(open ? null : card.id, cx); })
+      .child(
+        h_flex().gap(8).items_center().text_size(11).text_color(t.dim)
+          .child(div().flex_none().font_semibold().child(`#${card.id}`))
+          .when(!!card.project, (el) => el.child(div().flex_1().min_w(0).truncate().child(folderName(card.project))))
+          .when(card.createdBy !== "you", (el) => el.child(div().flex_none().child("by an agent")))
+          .when(card.column === "ideas" && !session, (el) => el.child(div().flex_1()).child(
+            iconButton(t, { id: `kb-plan-${card.id}`, name: "chat", size: 13, tip: `Plan with Claude (${setupText(setupOf("plan"))})`, run: (cx) => this.give(card.id, { kind: "new" }, cx) }))),
+      )
+      .child(div().whitespace_normal().child(card.title))
+      .when(p.total > 0, (el) => el.child(
+        h_flex().gap(8).items_center().child(bar(t, p, color)).child(div().text_size(11).text_color(t.dim).child(`${p.done}/${p.total}`))))
+      .when(!!note && card.column !== "done", (el) => el.child(div().text_size(12).truncate().text_color(noteColor).child(note.split("\n")[0])))
+      .when(!!session && session !== "closed", (el) => el.child(this.sessionChip(t, card, session)))
+      .when(card.column === "review", (el) => el.child(h_flex().gap(6).children(this.verdict(t, card, "card"))));
+  }
+
+  // How the card's session is doing; a click goes to it.
+  sessionChip(t, card, state) {
+    const { text, color } = STATES[state];
+    return h_flex().id(`kb-session-${card.id}`).gap(6).items_center().text_size(11).text_color(color(t)).hover((s) => s.opacity(0.75))
+      .tooltip("Go to its session")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => { cx.stop_propagation(); this.goToSession(card); })
+      .child(icon("chat", 12, color(t))).child(text);
+  }
+
+  // The two answers to a card in Review.
+  verdict(t, card, where) {
+    return [
+      button(t, { id: `kb-accept-${where}-${card.id}`, label: "Accept", name: "check", solid: true, run: (cx) => this.move(card.id, "done", null, cx) }),
+      button(t, { id: `kb-back-${where}-${card.id}`, label: "Send back", name: "back", run: (cx) => this.move(card.id, "tasks", null, cx) }),
+    ];
+  }
+
+  ghost(t) {
+    const card = this.card(this.drag.id);
+    if (!card || !this.drag.at) return div();
+    return v_flex().absolute().left(this.drag.at.x + 12).top(this.drag.at.y + 10).w(230).p(10).gap(4).rounded(8).border_1().border_color(t.accent)
+      .bg(t.popover).shadow_lg()
+      .child(div().text_size(11).text_color(t.dim).child(`#${card.id}`))
+      .child(div().truncate().child(card.title));
+  }
+
+  noteDialog(t) {
+    const { kind, id, column, state } = this.note;
+    const card = this.card(id);
+    const stuck = kind === "stuck";
+    return dialog(t, "kb-note", 460, [
+      div().text_size(15).font_semibold().whitespace_normal().child(stuck ? "Why is it stuck?" : `Send back to ${columnName(column)}`),
+      div().text_color(t.muted).truncate().child(`#${id} ${card?.title ?? ""}`),
+      field(t).flex_none().py(7).border_color(t.accent).child(Textarea.new(state).flex_1()),
+      h_flex().gap(8).items_center()
+        .child(div().flex_1().text_size(11).text_color(t.dim).child("Ctrl-Enter to confirm"))
+        .child(button(t, { id: "kb-note-cancel", label: "Cancel", run: (cx) => this.finishNote(cx, false) }))
+        .child(button(t, { id: "kb-note-go", label: stuck ? "Move to Stuck" : "Send back", solid: true, run: (cx) => this.finishNote(cx, true) })),
+    ]);
+  }
+
+  // Cards that start in a moment, to take the move back.
+  undoBar(t) {
+    return v_flex().absolute().bottom(18).left(0).right(0).gap(6).items_center().children(this.soon.map((s) =>
+      h_flex().id(`kb-soon-${s.id}`).pl(14).pr(8).h(42).gap(12).items_center().rounded(10).border_1().border_color(t.working).bg(t.popover).shadow_lg()
+        .child(icon("executing", 15, t.working))
+        .child(div().max_w(420).truncate().child(`Starting #${s.id} ${this.card(s.id)?.title ?? ""}`))
+        .child(button(t, { id: `kb-undo-${s.id}`, label: "Undo", name: "back", run: (cx) => this.undoStart(s, cx) }))));
+  }
+}

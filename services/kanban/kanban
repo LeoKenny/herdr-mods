@@ -1,0 +1,668 @@
+#!/usr/bin/env python3
+"""The task board of a Herdr space, from the command line.
+
+A board has six columns: Ideas, Tasks, Executing, Stuck, Review, Done. The user sees all of it in
+Herdr. An agent sees one card: the one linked to its session.
+
+For the agent working on a card:
+  kanban                        your card, and what you can do with it now
+  kanban agree [NOTE]           Ideas -> Tasks, only once the user agreed to it
+  kanban start                  -> Executing, before you start or go back to the work
+  kanban stuck REASON           Executing -> Stuck
+  kanban review RESULT          Executing -> Review: what you did and where to look
+  kanban step add TEXT...       add steps to the checklist
+  kanban step done|undo N...    tick or untick steps
+  kanban step edit N TEXT       reword a step
+  kanban step rm N              remove a step
+  kanban edit [--title T] [--desc D] [--project DIR]
+  kanban idea TITLE [DESC] [--project DIR]
+                                file other work you found, in Ideas
+Only the user accepts a card into Done, sends it back, or deletes it.
+
+For the user and the Herdr board: kanban board --help
+A text argument that is just "-" is read from standard input.
+"""
+
+import argparse
+import contextlib
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from datetime import datetime, timezone
+
+VERSION = 1
+COLUMNS = ["ideas", "tasks", "executing", "stuck", "review", "done"]
+
+# What an agent may do with its card: the columns a move starts from, and where it goes.
+AGENT_MOVES = {
+    "agree": (["ideas"], "tasks"),
+    "start": (["tasks", "stuck", "review"], "executing"),
+    "stuck": (["executing"], "stuck"),
+    "review": (["executing"], "review"),
+}
+
+PLAN = """\
+  kanban edit [--title T] [--desc D] [--project DIR]
+  kanban step add "TEXT" ["TEXT" ...]      also: step edit N "TEXT", step rm N"""
+
+NEXT = {
+    "ideas": f"""\
+This is still an idea. Discuss it with the user and write on the card what you decide together.
+Don't start the work.
+{PLAN}
+  kanban agree                  once the user agrees to do it""",
+    "tasks": f"""\
+Agreed, but not started. Don't work on it until the user tells you to start.
+{PLAN}
+  kanban start                  when they do""",
+    "executing": """\
+Work on it now.
+  kanban step done N            as you finish each step
+  kanban review "RESULT"        when it's finished: what you did and where to look
+  kanban stuck "REASON"         when you can't go on without the user""",
+    "stuck": """\
+Waiting for what the reason says.
+  kanban start                  once you can go on""",
+    "review": """\
+Waiting for the user to accept it.
+  kanban start                  if they ask you for changes""",
+    "done": "The user accepted it. There is nothing left to do on this card.",
+}
+
+
+class Refused(Exception):
+    """The request can't be done; nothing was changed."""
+
+    def __init__(self, code, message, **extra):
+        super().__init__(message)
+        self.code = code
+        self.extra = extra
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+# --- Storage: one JSON file per space ------------------------------------------------------------
+
+
+def boards_folder():
+    app = os.environ.get("HERDR_APP_HOME") or os.path.expanduser("~/.config/herdr-app")
+    return os.path.join(app, "data", "kanban", "boards")
+
+
+class Store:
+    def __init__(self, folder):
+        self.folder = folder
+
+    def path(self, space):
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", space):
+            raise Refused("bad-space", f"not a space id of this machine: {space!r}")
+        return os.path.join(self.folder, space + ".json")
+
+    @contextlib.contextmanager
+    def lock(self):
+        """Every change happens inside this, so two writers never overwrite each other."""
+        os.makedirs(self.folder, exist_ok=True)
+        with open(os.path.join(self.folder, ".lock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            yield
+
+    def load(self, space):
+        """The space's board, or an empty one that isn't saved yet."""
+        path = self.path(space)
+        try:
+            with open(path, encoding="utf-8") as f:
+                board = json.load(f)
+        except FileNotFoundError:
+            return {
+                "version": VERSION,
+                "space": {"id": space, "name": "", "folder": ""},
+                "next": 1,
+                "cards": [],
+            }
+        except ValueError as e:
+            raise Refused("unreadable", f"{path} can't be read ({e}); it was left as it is")
+        if not isinstance(board, dict) or not isinstance(board.get("cards"), list):
+            raise Refused("unreadable", f"{path} isn't a board; it was left as it is")
+        if board.get("version") != VERSION:
+            raise Refused(
+                "version",
+                f"{path} is version {board.get('version')}, this command knows {VERSION}; update it",
+            )
+        return board
+
+    def load_all(self):
+        """Every readable board. One broken file must not lock agents out of the others."""
+        try:
+            names = sorted(os.listdir(self.folder))
+        except FileNotFoundError:
+            return []
+        boards = []
+        for name in names:
+            if name.startswith(".") or not name.endswith(".json"):
+                continue
+            try:
+                boards.append(self.load(name[: -len(".json")]))
+            except Refused as e:
+                print(f"kanban: skipped a board: {e}", file=sys.stderr)
+        return boards
+
+    def save(self, board):
+        path = self.path(board["space"]["id"])
+        fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=self.folder)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(board, f, ensure_ascii=False, indent=1)
+                f.write("\n")
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp)
+            raise
+
+    @contextlib.contextmanager
+    def edit(self, space):
+        """The board, saved afterwards if it changed. An exception inside saves nothing."""
+        with self.lock():
+            board = self.load(space)
+            before = json.dumps(board)
+            yield board
+            if json.dumps(board) != before:
+                self.save(board)
+
+
+# --- Cards ---------------------------------------------------------------------------------------
+
+
+def find(board, card_id):
+    for card in board["cards"]:
+        if card["id"] == card_id:
+            return card
+    raise Refused("no-card", f"there is no card #{card_id} on this board")
+
+
+def text_arg(value):
+    return (sys.stdin.read() if value == "-" else value).strip()
+
+
+def title_arg(value):
+    title = " ".join(text_arg(value).split())
+    if not title:
+        raise Refused("empty", "the title is empty")
+    return title
+
+
+def required_text(value, what):
+    text = text_arg(value)
+    if not text:
+        raise Refused("empty", f"{what} is empty")
+    return text
+
+
+def folder_arg(value):
+    """An existing folder as an absolute path; "" clears it."""
+    if not value:
+        return None
+    path = os.path.abspath(os.path.expanduser(value))
+    if not os.path.isdir(path):
+        raise Refused("no-folder", f"there is no folder {path} on this machine")
+    return path
+
+
+def add_card(board, by, title, description="", column="ideas", project=None, from_card=None):
+    at = now()
+    card = {
+        "id": board["next"],
+        "title": title_arg(title),
+        "description": text_arg(description),
+        "column": column,
+        "checklist": [],
+        "project": folder_arg(project),
+        "stuck": None,
+        "result": None,
+        "feedback": None,
+        "session": None,
+        "createdBy": by,
+        "fromCard": from_card,
+        "created": at,
+        "moved": at,
+        "history": [{"at": at, "by": by, "from": None, "to": column, "note": None}],
+    }
+    board["next"] += 1
+    board["cards"].append(card)
+    return card
+
+
+def edit_card(card, args):
+    if args.title is not None:
+        card["title"] = title_arg(args.title)
+    if args.desc is not None:
+        card["description"] = text_arg(args.desc)
+    if args.project is not None:
+        card["project"] = folder_arg(args.project)
+
+
+def move_card(board, card, column, by, note=None, before=None, top=False):
+    """Moves a card and places it: before another card, on top of the column, or at its end.
+
+    The order of `cards` is the order inside each column.
+    """
+    origin = card["column"]
+    target = find(board, before) if before is not None else None
+    if target is card:
+        return
+    if target is not None and target["column"] != column:
+        raise Refused("no-card", f"card #{before} isn't in {column.capitalize()}")
+
+    cards = board["cards"]
+    cards.remove(card)
+    if target is not None:
+        index = cards.index(target)
+    elif top or (origin == "review" and column == "tasks"):  # sent back: it comes first
+        index = 0
+    else:
+        index = len(cards)
+    cards.insert(index, card)
+
+    if origin == column:
+        return
+    at = now()
+    card["column"] = column
+    card["moved"] = at
+    card["history"].append({"at": at, "by": by, "from": origin, "to": column, "note": note})
+    card["stuck"] = note if column == "stuck" else None
+    if column == "review":
+        card["result"] = note or card["result"]
+        card["feedback"] = None
+    elif column == "done":
+        card["feedback"] = None
+    elif origin == "review":
+        card["feedback"] = note
+
+
+def change_steps(card, args):
+    steps = card["checklist"]
+
+    def step(n):
+        if not 1 <= n <= len(steps):
+            raise Refused("no-step", f"there is no step {n}; the card has {len(steps)}")
+        return steps[n - 1]
+
+    if args.step == "add":
+        for text in [required_text(t, "the step") for t in args.text]:
+            steps.append({"text": text, "done": False})
+    elif args.step in ("done", "undo"):
+        for s in [step(n) for n in args.n]:
+            s["done"] = args.step == "done"
+    elif args.step == "edit":
+        step(args.n)["text"] = required_text(args.text, "the step")
+    elif args.step == "rm":
+        step(args.n)  # refuses a step that isn't there
+        del steps[args.n - 1]
+
+
+# --- Which card belongs to this session ----------------------------------------------------------
+
+
+def match(card, terminal, session_id):
+    """How surely a card is this session's: 0 is not at all."""
+    link = card.get("session")
+    if not link:
+        return 0
+    here = bool(terminal) and link.get("terminal") == terminal
+    if here and not link.get("id"):
+        return 3  # the user linked this terminal and no session has answered yet
+    if session_id and link.get("id") == session_id:
+        return 2
+    return 1 if here else 0  # same terminal, new conversation (after /clear)
+
+
+def own_card(boards, terminal, session_id):
+    best, found = None, None
+    for board in boards:
+        for card in board["cards"]:
+            sure = match(card, terminal, session_id)
+            if sure:
+                rank = (card["column"] != "done", sure, card["session"].get("linked") or "")
+                if best is None or rank > best:
+                    best, found = rank, (board, card)
+    return found
+
+
+@contextlib.contextmanager
+def my_card(store, change=True):
+    """This session's card and its board, saved afterwards if something changed."""
+    terminal = os.environ.get("HC_TERMINAL_ID") or None
+    session_id = os.environ.get("CLAUDE_CODE_SESSION_ID") or None
+    none = Refused("no-card", "this session has no card; the user links one from the board in Herdr")
+    if not own_card(store.load_all(), terminal, session_id):
+        raise none
+    with store.lock():
+        boards = store.load_all()
+        found = own_card(boards, terminal, session_id)
+        if not found:
+            raise none
+        board, card = found
+        if change and card["column"] == "done":
+            raise Refused("done", f"card #{card['id']} is Done; the user accepted it")
+        before = [json.dumps(b) for b in boards]
+        if card["column"] != "done":
+            remember_session(boards, card, terminal, session_id)
+        yield board, card
+        for b, text in zip(boards, before):
+            if json.dumps(b) != text:
+                store.save(b)
+
+
+def remember_session(boards, card, terminal, session_id):
+    """Keeps the link current, so the board finds the terminal and can resume the conversation."""
+    link = card["session"]
+    link["id"] = session_id or link.get("id")
+    if terminal and link.get("terminal") != terminal:
+        link["terminal"] = terminal
+    if not terminal:
+        return
+    for board in boards:
+        for other in board["cards"]:
+            s = other.get("session")
+            if other is not card and other["column"] != "done" and s and s.get("terminal") == terminal:
+                s["terminal"] = None  # its conversation isn't the one in this terminal any more
+
+
+def link_card(store, space, card_id, args):
+    """Links a session to a card. A session has one unfinished card at a time.
+
+    `cwd` is the folder the session was started in, to resume it there. `setup` (its model and so on)
+    and `worktree` are only shown.
+    """
+    terminal, session_id = args.terminal, args.session
+    if not terminal and not session_id:
+        raise Refused("empty", "give --terminal, --session or both")
+    with store.lock():
+        board = store.load(space)
+        card = find(board, card_id)
+        boards = [board] + [b for b in store.load_all() if b["space"]["id"] != space]
+        changed = [board]
+        for b in boards:
+            for other in b["cards"]:
+                s = other.get("session")
+                if other is card or other["column"] == "done" or not s:
+                    continue
+                if (terminal and s.get("terminal") == terminal) or (session_id and s.get("id") == session_id):
+                    if not args.take:
+                        raise Refused(
+                            "linked",
+                            f"that session already has card #{other['id']} ({other['title']})",
+                            card={"space": b["space"]["id"], "id": other["id"], "title": other["title"]},
+                        )
+                    other["session"] = None
+                    if b not in changed:
+                        changed.append(b)
+        card["session"] = {
+            "terminal": terminal,
+            "id": session_id,
+            "cwd": args.cwd,
+            "setup": args.setup,
+            "worktree": args.worktree,
+            "linked": now(),
+        }
+        for b in changed:
+            store.save(b)
+        return card
+
+
+# --- Text ----------------------------------------------------------------------------------------
+
+
+def render(card):
+    lines = [f"Card #{card['id']} · {card['column'].capitalize()}", card["title"]]
+    if card["project"]:
+        lines.append(f"Project: {card['project']}")
+    if card["description"]:
+        lines += ["", card["description"]]
+    steps = card["checklist"]
+    if steps:
+        lines += ["", f"Steps ({sum(s['done'] for s in steps)}/{len(steps)})"]
+        lines += [f"  {i} [{'x' if s['done'] else ' '}] {s['text']}" for i, s in enumerate(steps, 1)]
+    if card["stuck"]:
+        lines += ["", f"Stuck: {card['stuck']}"]
+    if card["feedback"]:
+        lines += ["", f"The user sent it back: {card['feedback']}"]
+    if card["result"]:
+        lines += ["", f"Result: {card['result']}"]
+    return "\n".join(lines)
+
+
+def render_board(board):
+    lines = []
+    for column in COLUMNS:
+        cards = [c for c in board["cards"] if c["column"] == column]
+        lines.append(f"{column.capitalize()} ({len(cards)})")
+        for c in cards:
+            steps = c["checklist"]
+            progress = f"  {sum(s['done'] for s in steps)}/{len(steps)}" if steps else ""
+            lines.append(f"  #{c['id']} {c['title']}{progress}")
+    return "\n".join(lines)
+
+
+# --- Commands of an agent ------------------------------------------------------------------------
+
+
+def agent_command(store, args):
+    command = args.command or "show"
+    if command == "done":
+        raise Refused(
+            "not-yours",
+            'only the user accepts a card into Done; hand it over with: kanban review "RESULT"',
+        )
+    if command == "show":
+        with my_card(store, change=False) as (_, card):
+            print(render(card) + "\n\n" + NEXT[card["column"]])
+            if card["column"] != "done":
+                print('Other work you find: kanban idea "TITLE" "DESCRIPTION"')
+        return
+
+    if command == "idea":  # an agent whose card is done can still file what it found
+        with my_card(store, change=False) as (board, card):
+            new = add_card(board, "agent", args.title, args.desc, project=args.project or card["project"],
+                           from_card=card["id"])
+        print(f"Filed #{new['id']} in Ideas: {new['title']}")
+        return
+
+    with my_card(store) as (board, card):
+        if command == "edit":
+            edit_card(card, args)
+            message = f"Saved card #{card['id']}."
+        elif command == "step":
+            change_steps(card, args)
+            message = render(card)
+        else:
+            message = agent_move(board, card, command, args)
+    print(message)
+
+
+def agent_move(board, card, command, args):
+    origins, column = AGENT_MOVES[command]
+    if card["column"] not in origins:
+        raise Refused(
+            "wrong-column",
+            f"card #{card['id']} is in {card['column'].capitalize()}; `kanban {command}` works from "
+            f"{' or '.join(c.capitalize() for c in origins)}.\n{NEXT[card['column']]}",
+        )
+    note = None
+    if command == "stuck":
+        note = required_text(" ".join(args.reason), "the reason")
+    elif command == "review":
+        note = required_text(" ".join(args.result), "the result")
+    elif command == "agree":
+        note = text_arg(" ".join(args.note)) or None
+    move_card(board, card, column, "agent", note)
+    message = f"Card #{card['id']} is in {column.capitalize()}."
+    unticked = [str(i) for i, s in enumerate(card["checklist"], 1) if not s["done"]]
+    if command == "review" and unticked:
+        message += f"\nWarning: these steps are still open: {', '.join(unticked)}."
+    return message + "\n" + NEXT[column]
+
+
+# --- Commands of the user, also run by the Herdr board -------------------------------------------
+
+
+def current_space():
+    terminal = os.environ.get("HC_TERMINAL_ID")
+    if terminal:
+        try:
+            r = subprocess.run(["hc", "get", terminal, "--json"], capture_output=True, text=True, timeout=10)
+            space = (json.loads(r.stdout).get("labels") or {}).get("herdr.space")
+            if space:
+                return space
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            pass
+    raise Refused("bad-space", "run this in a Herdr terminal, or give --space ID")
+
+
+def board_command(store, args):
+    if os.environ.get("CLAUDECODE"):
+        raise Refused("not-yours", "`kanban board` is the user's; run `kanban` to see your card")
+    space = args.space or current_space()
+    action = args.action or "ls"
+
+    if action == "ls":
+        board = store.load(space)
+        return board, render_board(board)
+    if action == "show":
+        card = find(store.load(space), args.id)
+        return card, render(card)
+    if action == "link":
+        card = link_card(store, space, args.id, args)
+        return card, f"Linked card #{card['id']}."
+
+    with store.edit(space) as board:
+        for key, value in (("name", args.name), ("folder", args.folder)):
+            if value is not None:
+                board["space"][key] = value
+        if action == "add":
+            card = add_card(board, "you", args.title, args.desc, args.column, args.project)
+            return card, f"Added #{card['id']} to {card['column'].capitalize()}: {card['title']}"
+        card = find(board, args.id)
+        if action == "edit":
+            edit_card(card, args)
+        elif action == "move":
+            note = text_arg(args.note) or None
+            move_card(board, card, args.column, "you", note, args.before, args.top)
+        elif action == "step":
+            change_steps(card, args)
+        elif action == "unlink":
+            card["session"] = None
+        elif action == "rm":
+            board["cards"].remove(card)
+            return card, f"Deleted #{card['id']}: {card['title']}"
+        return card, render(card)
+
+
+# --- Command line --------------------------------------------------------------------------------
+
+
+def add_edit_options(p):
+    p.add_argument("--title")
+    p.add_argument("--desc", help="the description")
+    p.add_argument("--project", metavar="DIR", help='the folder the work is in ("" clears it)')
+
+
+def add_step_commands(p):
+    steps = p.add_subparsers(dest="step", metavar="add|done|undo|edit|rm", required=True)
+    s = steps.add_parser("add")
+    s.add_argument("text", nargs="+")
+    for name in ("done", "undo"):
+        s = steps.add_parser(name)
+        s.add_argument("n", type=int, nargs="+")
+    s = steps.add_parser("edit")
+    s.add_argument("n", type=int)
+    s.add_argument("text")
+    s = steps.add_parser("rm")
+    s.add_argument("n", type=int)
+
+
+def parser():
+    raw = argparse.RawDescriptionHelpFormatter
+    top = argparse.ArgumentParser(prog="kanban", description=__doc__, formatter_class=raw,
+                                  usage="kanban [COMMAND]", add_help=True)
+    commands = top.add_subparsers(dest="command", metavar="COMMAND")
+    commands.add_parser("show")
+    commands.add_parser("start")
+    commands.add_parser("done")  # answered with why not
+    commands.add_parser("agree").add_argument("note", nargs="*")
+    commands.add_parser("stuck").add_argument("reason", nargs="+")
+    commands.add_parser("review").add_argument("result", nargs="+")
+    add_edit_options(commands.add_parser("edit"))
+    add_step_commands(commands.add_parser("step"))
+    p = commands.add_parser("idea")
+    p.add_argument("title")
+    p.add_argument("desc", nargs="?", default="")
+    p.add_argument("--project", metavar="DIR")
+
+    board = commands.add_parser("board", description="A space's whole board. For the user, not for agents.")
+    board.add_argument("--space", metavar="ID", help="default: this terminal's space")
+    board.add_argument("--name", help="remember the space's name (with a command that changes the board)")
+    board.add_argument("--folder", help="remember the space's folder (the same)")
+    board.add_argument("--json", action="store_true", help="print JSON, refusals too")
+    actions = board.add_subparsers(dest="action", metavar="ACTION")
+    actions.add_parser("ls", help="every card (the default)")
+    p = actions.add_parser("add", help="add a card")
+    p.add_argument("title")
+    p.add_argument("--desc", default="")
+    p.add_argument("--column", choices=COLUMNS, default="ideas")
+    p.add_argument("--project", metavar="DIR")
+
+    def on_card(name, text):
+        p = actions.add_parser(name, help=text)
+        p.add_argument("id", type=int)
+        return p
+
+    on_card("show", "one card")
+    add_edit_options(on_card("edit", "change a card"))
+    p = on_card("move", "move a card to a column, or inside it")
+    p.add_argument("column", choices=COLUMNS)
+    where = p.add_mutually_exclusive_group()
+    where.add_argument("--before", type=int, metavar="ID", help="place it above this card")
+    where.add_argument("--top", action="store_true")
+    p.add_argument("--note", default="", help="why it's stuck, or what is missing when sending it back")
+    add_step_commands(on_card("step", "change the checklist"))
+    p = on_card("link", "link a session to a card")
+    p.add_argument("--terminal", metavar="T")
+    p.add_argument("--session", metavar="UUID", help="the Claude session")
+    p.add_argument("--cwd", metavar="DIR", help="the folder the session was started in, to resume it there")
+    p.add_argument("--setup", metavar="TEXT", help="the model and settings it was started with")
+    p.add_argument("--worktree", metavar="NAME", help="the git worktree it works in")
+    p.add_argument("--take", action="store_true", help="even if the session has another unfinished card")
+    on_card("unlink", "remove the link")
+    on_card("rm", "delete a card")
+    return top
+
+
+def main():
+    args = parser().parse_args()
+    store = Store(boards_folder())
+    as_json = args.command == "board" and args.json
+    try:
+        if args.command == "board":
+            data, text = board_command(store, args)
+            print(json.dumps(data, ensure_ascii=False) if as_json else text)
+        else:
+            agent_command(store, args)
+    except Refused as e:
+        if as_json:
+            print(json.dumps({"error": {"code": e.code, "message": str(e), **e.extra}}, ensure_ascii=False))
+        else:
+            print(f"kanban: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

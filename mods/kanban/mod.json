@@ -1,0 +1,14 @@
+{
+  "place": "none",
+  "title": "Kanban",
+  "focusable": true,
+  "overlay": { "kind": "window", "width": 2, "height": 2, "frame": "none" },
+  "palette": [
+    {
+      "title": "Kanban board",
+      "command": "mod.open",
+      "args": { "name": "kanban" },
+      "words": "tasks ideas review todo"
+    }
+  ]
+}

@@ -35,6 +35,7 @@ Left out of the repo: backup files (`*.bak*`), generated type files (`*.d.ts`), 
 | `git` | changes, history and branches for the focused repository | MIT |
 | `herdr-nvim` | a real nvim per tab, with a file tree beside it | Apache-2.0 (parts from Herdr Desktop) |
 | `herdr-nvim-header` | the pane header for herdr-nvim's panes, with Preview and Source | Apache-2.0 (Herdr Desktop code) |
+| `kanban` | a task board per space, shared with the agents working there | MIT |
 | `move-tab` | moves a tab and its terminals to another space | MIT |
 | `nvim-links` | Ctrl-click a file path in a terminal to open it in herdr-nvim | MIT |
 | `file-icons` | a lazy file browser with Material Icon Theme icons; the icon store for filetree | Apache-2.0 (based on Herdr's files mod) |
@@ -69,6 +70,7 @@ Python tests:
 ```sh
 python3 -I -m unittest discover -s tests/better-sidebar
 python3 -I -m unittest discover -s tests/move-tab
+python3 -I -m unittest discover -s tests/kanban
 python3 -I -m unittest discover -s services/claude-scheduler/tests
 ```
 

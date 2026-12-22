@@ -1,0 +1,181 @@
+// The panel beside the board: everything about one card, edited in place.
+
+import { div } from "gpui-kit";
+import { v_flex, h_flex, Input, Textarea, TextView } from "gpui-base";
+import { panes } from "herdr";
+import { COLUMNS, STATES, columnName, progress, folderName, ago, canPlan, address, branchOf, args } from "./board.js";
+import { setupChip, runningList } from "./start.js";
+import { icon, iconButton, button, bar, field, tint } from "./ui.js";
+
+const label = (t, text) => div().text_size(11).font_semibold().text_color(t.dim).child(text);
+
+// A colored box: why it is stuck, what is missing, what was done.
+const box = (t, color, title, id, text) =>
+  v_flex().flex_none().p(10).gap(4).rounded(8).border_1().border_color(tint(color, "66")).bg(tint(color, "12"))
+    .child(div().text_size(11).font_semibold().text_color(color).child(title))
+    .child(TextView.markdown(id, text).selectable(true).raw_html(false));
+
+export function detail(view, t, card, width) {
+  const color = COLUMNS.find((c) => c.id === card.column).color(t);
+  return v_flex().id("kb-detail").w(width).flex_none().h_full().min_h(0).border_l_1().border_color(t.border).bg(t.surface)
+    .child(
+      h_flex().flex_none().h(44).pl(16).pr(10).gap(8).items_center().border_b_1().border_color(t.border)
+        .child(div().font_semibold().text_color(t.dim).child(`#${card.id}`))
+        .child(icon(card.column, 14, color))
+        .child(div().flex_1().text_color(color).child(columnName(card.column)))
+        .child(view.deleting
+          ? button(t, { id: "kb-delete-yes", label: "Delete this card", name: "trash", color: t.blocked, on: true, run: (cx) => view.remove(card, cx) })
+          : iconButton(t, { id: "kb-delete", name: "trash", tip: "Delete", run: (cx) => { view.deleting = true; cx.notify(); } }))
+        .child(iconButton(t, { id: "kb-detail-close", name: "close", tip: "Close (Esc)", run: (cx) => view.openCard(null, cx) })),
+    )
+    .child(
+      v_flex().id("kb-detail-body").flex_1().min_h(0).overflow_y_scroll().p(16).gap(16)
+        .child(title(view, t, card))
+        .child(moves(view, t, card))
+        .children(session(view, t, card))
+        .when(!!card.stuck, (el) => el.child(box(t, t.blocked, "Why it is stuck", `kb-stuck-${card.id}`, card.stuck)))
+        .when(!!card.feedback, (el) => el.child(box(t, t.working, "You sent it back", `kb-feedback-${card.id}`, card.feedback)))
+        .when(!!card.result, (el) => el.child(box(t, t.ansi6, "Result", `kb-result-${card.id}`, card.result)))
+        .child(project(view, t, card))
+        .child(description(view, t, card))
+        .child(steps(view, t, card, color))
+        .child(history(t, card)),
+    );
+}
+
+function title(view, t, card) {
+  if (view.editing("title")) {
+    return field(t).h(34).flex_none().border_color(t.accent).child(Input.new(view.edit.state).flex_1().h_full().text_size(15));
+  }
+  return div().id("kb-title").flex_none().text_size(17).font_semibold().whitespace_normal().cursor_text().rounded(6)
+    .hover((s) => s.bg(t.hover)).tooltip("Click to rename")
+    .on_click((_e, cx) => view.startEdit("title", card.title, cx))
+    .child(card.title);
+}
+
+function moves(view, t, card) {
+  const pills = h_flex().flex_none().flex_wrap().gap(6).children(COLUMNS.map((c) => button(t, {
+    id: `kb-to-${c.id}`, label: c.name, name: c.id, color: c.color(t), on: c.id === card.column,
+    run: (cx) => view.move(card.id, c.id, null, cx),
+  })));
+  if (card.column !== "review") return pills;
+  return v_flex().flex_none().gap(8).child(h_flex().gap(8).children(view.verdict(t, card, "detail"))).child(pills);
+}
+
+// The Claude session of the card: a new one to plan it or do it, the way to the one it has, or that
+// one again.
+function session(view, t, card) {
+  const state = view.sessionState(card), planning = canPlan(card);
+  const small = (text) => div().flex_1().min_w(0).whitespace_normal().text_size(11).text_color(t.dim).child(text);
+  if (!state) {
+    if (card.column === "done") return [];
+    return [v_flex().flex_none().gap(8)
+      .child(h_flex().flex_wrap().gap(8).items_center()
+        .when(planning, (el) => el
+          .child(button(t, { id: "kb-plan", label: "Plan with Claude", name: "chat", solid: true, run: (cx) => view.give(card.id, { kind: "new" }, cx) }))
+          .child(setupChip(view, t, "plan")))
+        .when(card.column === "executing", (el) => el
+          .child(button(t, { id: "kb-work", label: "Start with Claude", name: "executing", solid: true, run: (cx) => view.askToStart(card, {}, cx) })))
+      )
+      .when(planning, (el) => el.child(small("Asks you questions and fills in this card, in a tab of this space.")))
+      .child(h_flex().child(button(t, { id: "kb-link", label: "Link a running session", name: "link", on: view.linking,
+        run: (cx) => { view.linking = !view.linking; view.taking = null; cx.notify(); } })))
+      .when(view.linking, (el) => el.child(runningList(view, t, card, (how, cx) => { view.linking = false; view.give(card.id, how, cx); })))];
+  }
+  const { text, color } = STATES[state], s = card.session;
+  const branch = s?.terminal && panes().find((p) => p.terminal === address(view.space, s.terminal))?.branch;
+  const facts = [s?.setup, s?.worktree ? `branch ${branch || branchOf(s.worktree)}` : null].filter(Boolean).join(", ");
+  return [v_flex().flex_none().gap(4)
+    .child(h_flex().gap(8).items_center().child(label(t, "SESSION"))
+      .child(icon("chat", 13, color(t))).child(div().text_color(color(t)).child(text)).child(div().flex_1())
+      .when(state !== "closed" && !!s?.terminal, (el) => el.child(button(t, { id: "kb-session-go", label: "Go to it", run: () => view.goToSession(card) })))
+      .when(state === "closed" && !!s.id, (el) => el.child(setupChip(view, t, planning ? "plan" : "work"))
+        .child(button(t, { id: "kb-session-resume", label: "Resume", run: (cx) => view.give(card.id, { kind: "own" }, cx) })))
+      .when(state !== "starting", (el) => el.child(iconButton(t, { id: "kb-session-unlink", name: "close", size: 12, tip: "Unlink this session. It keeps running.", run: (cx) => view.unlink(card.id, cx) }))))
+    .when(!!facts, (el) => el.child(small(facts)))];
+}
+
+function project(view, t, card) {
+  const row = h_flex().gap(8).items_center().child(label(t, "PROJECT"));
+  if (!view.editing("project")) {
+    return row.flex_none().child(
+      h_flex().id("kb-project").gap(6).px(6).h(24).items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
+        .tooltip(card.project ?? "The folder this work is in")
+        .on_click((_e, cx) => view.startEdit("project", card.project ?? "", cx))
+        .child(icon("folder", 13, t.dim))
+        .child(div().text_color(card.project ? t.foreground : t.dim).child(card.project ? folderName(card.project) : "Choose a folder")),
+    );
+  }
+  const choice = (path, name) =>
+    h_flex().id(`kb-folder-${path}`).h(28).px(8).gap(8).flex_none().items_center().rounded(6).cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { view.edit.state.set_value(path); view.finishEdit(cx); })
+      .child(icon("folder", 13, t.dim)).child(div().flex_none().child(name))
+      .child(div().flex_1().truncate().text_size(11).text_color(t.dim).child(view.shortPath(path)));
+  return v_flex().flex_none().gap(6).child(row)
+    .child(field(t).h(32).border_color(t.accent).child(Input.new(view.edit.state).flex_1().h_full()))
+    .child(v_flex().gap(1)
+      .children(view.folders().filter((f) => f !== card.project).map((f) => choice(f, folderName(f))))
+      .when(!!card.project, (el) => el.child(choice("", "No project"))));
+}
+
+function description(view, t, card) {
+  const head = (action) => h_flex().h(22).items_center().justify_between().child(label(t, "DESCRIPTION")).children(action);
+  if (view.editing("desc")) {
+    return v_flex().flex_none().gap(6).child(head([]))
+      .child(field(t).py(7).border_color(t.accent).child(Textarea.new(view.edit.state).flex_1()))
+      .child(h_flex().gap(8).items_center()
+        .child(button(t, { id: "kb-desc-save", label: "Save", solid: true, run: (cx) => view.finishEdit(cx) }))
+        .child(button(t, { id: "kb-desc-cancel", label: "Cancel", run: (cx) => view.cancelEdit(cx) }))
+        .child(div().text_size(11).text_color(t.dim).child("Ctrl-Enter saves. Markdown works.")));
+  }
+  const edit = (cx) => view.startEdit("desc", card.description, cx, true);
+  if (!card.description) {
+    return v_flex().flex_none().gap(6).child(head([])).child(
+      div().id("kb-desc-add").px(9).py(8).rounded(7).border_1().border_dashed().border_color(t.border).text_color(t.dim)
+        .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => edit(cx)).child("Add a description"));
+  }
+  return v_flex().flex_none().gap(6)
+    .child(head([button(t, { id: "kb-desc-edit", label: "Edit", run: edit })]))
+    .child(TextView.markdown(`kb-desc-${card.id}`, card.description).selectable(true).raw_html(false));
+}
+
+function steps(view, t, card, color) {
+  const p = progress(card);
+  const row = (s, i) => {
+    const n = i + 1;
+    const key = `step-${n}`;
+    if (view.editing(key)) {
+      return field(t).h(32).flex_none().border_color(t.accent).child(Input.new(view.edit.state).flex_1().h_full());
+    }
+    return h_flex().flex_none().px(6).py(5).gap(9).items_start().rounded(7).hover((el) => el.bg(t.hover))
+      .child(
+        h_flex().id(`kb-tick-${n}`).size(17).mt(1).flex_none().items_center().justify_center().rounded(5).border_1().cursor_pointer()
+          .border_color(s.done ? color : t.input).when(s.done, (el) => el.bg(tint(color, "33")))
+          .on_click((_e, cx) => view.change(args.tickStep(card.id, n, !s.done), cx, (c) => ({
+            ...c, checklist: c.checklist.map((x, j) => (j === i ? { ...x, done: !s.done } : x)),
+          }), card.id))
+          .when(s.done, (el) => el.child(icon("check", 12, color))),
+      )
+      .child(
+        div().id(`kb-step-${n}`).flex_1().min_w(0).whitespace_normal().cursor_text().text_color(s.done ? t.dim : t.foreground)
+          .when(s.done, (el) => el.line_through())
+          .on_click((_e, cx) => view.startEdit(key, s.text, cx)).child(s.text),
+      )
+      .child(iconButton(t, { id: `kb-step-rm-${n}`, name: "close", size: 11, tip: "Remove this step",
+        run: (cx) => view.change(args.removeStep(card.id, n), cx, (c) => ({ ...c, checklist: c.checklist.filter((_, j) => j !== i) }), card.id) }));
+  };
+  return v_flex().flex_none().gap(6)
+    .child(h_flex().h(22).gap(10).items_center().child(label(t, "STEPS"))
+      .when(p.total > 0, (el) => el.child(div().text_size(11).text_color(t.dim).child(`${p.done}/${p.total}`)).child(bar(t, p, color))))
+    .child(v_flex().gap(1).children(card.checklist.map(row)))
+    .child(field(t).h(32).flex_none().child(icon("plus", 12, t.dim)).child(Input.new(view.newStep).flex_1().h_full().ml(6)));
+}
+
+function history(t, card) {
+  const who = (by) => (by === "you" ? "you" : "the agent");
+  const line = (h) => {
+    const what = h.from ? `${columnName(h.from)} to ${columnName(h.to)}` : `Created in ${columnName(h.to)}`;
+    return div().text_size(11).text_color(t.dim).whitespace_normal().child(`${what} by ${who(h.by)}, ${ago(h.at)}`);
+  };
+  return v_flex().flex_none().gap(5).child(label(t, "HISTORY")).children([...card.history].reverse().slice(0, 12).map(line));
+}

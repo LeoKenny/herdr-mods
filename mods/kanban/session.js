@@ -1,0 +1,105 @@
+// The Claude session of a card: started, resumed or linked in the card's space, and told what to do.
+// The link is what makes `kanban` answer with the card in that session.
+
+import { randomUUID } from "crypto";
+import { run, exec, home, agents, terminals, panes, shared, setShared } from "herdr";
+import { args, address, sessionState, canPlan, tabName, planTask, workTask, claudeArgv, readSetup, setupText, worktreeName } from "./board.js";
+import { kanban } from "./store.js";
+
+const APPEAR = 15_000; // how long a new terminal, or the agent in it, may take on a slow machine
+const SETUPS = "kanban.setup";
+
+// The user's setups: `plan` for planning sessions, `work` for the work.
+export const setupOf = (kind) => readSetup(shared(SETUPS)?.[kind]);
+export const saveSetup = (kind, setup) => setShared(SETUPS, { ...shared(SETUPS), [kind]: setup });
+export const setupFor = (card) => setupOf(canPlan(card) ? "plan" : "work");
+
+export const folderOf = (space, card) => card.project || space.folder || (space.machine ? null : home());
+
+export async function isRepository(space, folder) {
+  try {
+    return (await exec("git", ["-C", folder, "rev-parse", "--is-inside-work-tree"], { on: space.machine })).stdout.trim() === "true";
+  } catch { return false; }
+}
+
+// Gives a card its session. `how`:
+//   { kind: "new", worktree }      a new conversation; `worktree` in one of its own
+//   { kind: "own", worktree }      the one it has: told to go on, or resumed if it is closed
+//   { kind: "link", agent, take }  a running one; `take` it from the card it has
+// A card in Ideas or Tasks gets planned, one in Executing worked on, others only get the session.
+export async function giveSession(space, card, how, cx) {
+  const name = how.worktree ? worktreeName(card, space) : null;
+  const planning = canPlan(card), working = card.column === "executing";
+  const task = planning ? planTask(card) : working ? workTask(card, how.kind === "new" ? null : name) : null;
+  if (how.kind === "new") return open(space, card, { task, worktree: name }, cx);
+  if (how.kind === "link") {
+    const { agent, take } = how;
+    const cwd = panes().find((p) => p.terminal === agent.address)?.cwd;
+    await kanban(space, args.link(card.id, { terminal: localTerminal(space, agent.address), cwd, worktree: name, take }));
+    if (task) await tell(agent.address, task, cx);
+    return;
+  }
+  if (sessionState(card, space, agents(), terminals()) === "closed") return open(space, card, { resume: true, task: working ? task : null, worktree: name }, cx);
+  if (name) await kanban(space, args.link(card.id, { ...known(card), worktree: name }));
+  if (working) await tell(address(space, card.session.terminal), task, cx);
+}
+
+const localTerminal = (space, at) => (space.machine ? at.slice(space.machine.length + 1) : at);
+const known = (card) => {
+  const { terminal, id, cwd, setup, worktree } = card.session;
+  return { terminal, session: id, cwd, setup, worktree };
+};
+
+// Opens Claude in a tab. The conversation's id is chosen here and linked first: the agent may ask for
+// its card before the terminal is known.
+async function open(space, card, { resume = false, task, worktree }, cx) {
+  const setup = setupFor(card);
+  const link = resume
+    ? { ...known(card), setup: setupText(setup), ...(worktree ? { worktree } : {}) }
+    : { session: randomUUID(), cwd: folderOf(space, card), setup: setupText(setup), worktree };
+  const folder = link.cwd || folderOf(space, card);
+  const old = card.session;
+  if (!resume) await kanban(space, args.link(card.id, link));
+  let terminal;
+  try {
+    const before = new Set(terminals().map((t) => t.address));
+    run("tab.new", {
+      space: space.id, name: tabName(card), argv: claudeArgv({ session: link.session, resume, setup, worktree }),
+      focus: canPlan(card), // planning is a talk; the work goes on behind the board
+      ...(folder ? { folder } : {}), ...(task ? { task } : {}),
+    });
+    terminal = await appeared(space, link.session, before, cx);
+  } catch (e) {
+    if (!resume) await kanban(space, old ? args.link(card.id, known(card)) : args.unlink(card.id));
+    throw e;
+  }
+  await kanban(space, args.link(card.id, { ...link, terminal }));
+}
+
+// The new terminal, by the conversation's id in what it runs; `run` doesn't tell which one it made.
+async function appeared(space, session, before, cx) {
+  for (const until = Date.now() + APPEAR; Date.now() < until;) {
+    const made = terminals().find((t) => !before.has(t.address) && JSON.stringify(t).includes(session));
+    if (made) return localTerminal(space, made.address);
+    await cx.sleep(100);
+  }
+  throw new Error("Claude didn't start in the new tab. That tab may say why.");
+}
+
+// Sends a message to a running agent. Only while it reports a status: what is typed after it ended
+// would run in the shell it leaves, and while it asks something would answer that.
+async function tell(terminal, text, cx) {
+  let problem = "The session isn't running.";
+  for (const until = Date.now() + APPEAR; Date.now() < until;) {
+    const status = agents().find((a) => a.address === terminal)?.status;
+    if (status === "blocked") throw new Error("The session is waiting for an answer from you. Answer it, then try again.");
+    if (status) {
+      // `--if` checks again at the moment of typing. The wait is for a draft of the user's there.
+      const r = await exec("hc", ["send", "--if", status === "working" ? "working" : "idle", terminal, text], { timeout: 90_000 });
+      if (r.code === 0) return;
+      problem = r.stderr.trim().split("\n").pop() || "The message could not be sent.";
+    }
+    await cx.sleep(400);
+  }
+  throw new Error(problem);
+}
