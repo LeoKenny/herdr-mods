@@ -7,7 +7,7 @@ My [Herdr](https://herdr.dev) mods, shared by every machine I run Herdr on.
 | Path | What it is |
 |---|---|
 | `mods/<name>/` | one mod: its code, `mod.json`, `README.md`, `RECIPE.md`, `LICENSE` |
-| `services/<name>/` | a background service or a helper a mod needs, with its installer and tests (also `session-bar`'s Claude plugin, `move-tab`'s script, herdr-nvim's app source) |
+| `services/<name>/` | a background service or a helper a mod needs, with its installer and tests (also `session-bar`'s Claude plugin, `move-tab`'s script, `kanban`'s command, herdr-nvim's app source) |
 | `services/herdr-nvim/upstream/`, `services/git/upstream/` | the whole upstream project each of those mods comes from, untouched, with the local changes as `local-changes.patch` beside them; herdr-nvim's installer builds from the first, the git mod's source is the second |
 | `upstream/` | an untouched copy of an upstream project, with `update.sh` to bring in a newer one |
 | `tests/<name>/` | the tests of a mod (Node `node:test` or Python `unittest`) |
@@ -35,7 +35,7 @@ Left out of the repo: backup files (`*.bak*`), generated type files (`*.d.ts`), 
 | `git` | changes, history and branches for the focused repository | MIT |
 | `herdr-nvim` | a real nvim per tab, with a file tree beside it | Apache-2.0 (parts from Herdr Desktop) |
 | `herdr-nvim-header` | the pane header for herdr-nvim's panes, with Preview and Source | Apache-2.0 (Herdr Desktop code) |
-| `kanban` | a task board per space, shared with the agents working there | MIT |
+| `kanban` | a task board per space, shared with the agents working there, and a count of what waits for you in the sidebar | MIT |
 | `move-tab` | moves a tab and its terminals to another space | MIT |
 | `nvim-links` | Ctrl-click a file path in a terminal to open it in herdr-nvim | MIT |
 | `file-icons` | a lazy file browser with Material Icon Theme icons; the icon store for filetree | Apache-2.0 (based on Herdr's files mod) |
@@ -83,10 +83,12 @@ What is still not verified or not done:
 - **herdr-nvim's full install** (`herdr-app/install.sh` with a real layout) runs only in upstream's
   end-to-end suite, on macOS with the Herdr app. Here it is tested up to the refusals (the Herdr app
   not open, no layout, an unknown option).
-- **Installers on a real machine.** Each installer is tested in a sandbox. None has been run for
-  real on this machine or on the others.
+- **Installers on a real machine.** Each installer is tested in a sandbox. Only `kanban`'s has been run
+  for real, on winkenny (WSL) and duat.
+- **`kanban` with the real Claude.** Planning and working on a card were tried with it outside Herdr.
+  Starting and messaging sessions from the board were tried with a stand-in for Claude.
 - **linux-kenny** has not been checked: its SSH host key is not trusted. **duat** is still at
-  `5f2a787`; it needs `git pull` and `sync-mods.sh`.
+  `ca20b42`; it needs `git pull` and `sync-mods.sh`.
 - **`upstream/update.sh`** is tested against a local stand-in for upstream, not GitHub.
 - **Licences.** `filetree`, `file-icons` and the session-bar Claude plugin come from cybertron288's
   MIT repository (kept as MIT, with file-icons under Apache-2.0 because its marketplace notice says

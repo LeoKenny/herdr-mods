@@ -24,7 +24,8 @@ time; on the board it goes back to the tab you came from.
   The same choices are in the start dialog. They are kept for the next time; Default is what your Claude
   Code settings say. A running session keeps the settings it was started with.
 - **Link a running session** in a card gives it to an agent that is already working in the space, and
-  tells it to plan or do the card. A session has one unfinished card at a time.
+  tells it to plan or do the card. A session has one unfinished card at a time. A board works only with
+  the sessions of its own space, not with those of other spaces or machines.
 - **Review** cards have Accept and Send back. A card sent back goes to the top of Tasks.
 - **Done** shows the last 7 days; a button shows the rest.
 - **Keys:** `n` new idea, `/` search, Esc closes one thing at a time, Ctrl-Enter confirms a long text.
@@ -38,22 +39,42 @@ block to the sidebar in your layout (`layouts/<name>.json`):
 { "id": "kanban-count", "type": "block", "content": { "mod": "kanban", "props": { "role": "side" } }, "size": { "px": 32 } }
 ```
 
-Agents don't see the board. An agent whose session is linked to a card sees that card with the
-`kanban` command, updates it, and can take it as far as Review. Only you accept, send back or delete.
+## The `kanban` command
+
+A small program that owns the boards: every change goes through it, from the board in Herdr and from
+agents. You don't have to type it.
+
+Agents don't see the board. An agent whose session is linked to a card runs `kanban` to see that card
+and what it can do with it now, and can take it as far as Review. Only you accept, send back or delete.
+
+| An agent runs | to |
+|---|---|
+| `kanban` | see its card |
+| `kanban edit`, `kanban step add\|done\|undo\|edit\|rm` | keep the title, description, project and steps up to date |
+| `kanban agree` | move an idea to Tasks, once you agreed |
+| `kanban start` | move the card to Executing, when you tell it to start or go on |
+| `kanban stuck "REASON"` | say that it can't go on without you |
+| `kanban review "RESULT"` | hand over the finished work |
+| `kanban idea "TITLE"` | file other work it found in Ideas |
 
 A session started from a card may run `kanban` without asking you each time; everything else follows
-your Claude Code settings.
+your Claude Code settings. An agent you link while it runs asks for permission as usual.
+
+`kanban board` is your side, for scripts: `kanban board ls` in a terminal of the space lists its board,
+`kanban board waiting` the cards in Review and Stuck of the whole machine. Agents are refused.
 
 ## Requirements
 
 - Herdr desktop app.
 - Claude Code (`claude`), to plan and do cards with it.
 - The `kanban` command (Python 3), in `services/kanban/`. Run `services/kanban/install.sh` on this
-  machine, and on each other machine whose spaces should have a board. `kanban --help` explains it.
+  machine, and on each other machine whose spaces should have a board; run it again on all of them after
+  an update. `kanban --help` and `kanban board --help` explain it.
 
 ## Not there yet
 
-- Getting back the board of a closed space.
+- Getting back the board of a closed space. Its file is kept, and the list in the sidebar names it while
+  cards wait there.
 
 ## Files
 

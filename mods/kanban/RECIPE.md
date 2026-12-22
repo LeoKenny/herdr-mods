@@ -6,6 +6,7 @@
   from the mod, goes through it: it holds the rules, takes a lock and replaces the file in one step.
   `kanban ...` is an agent's side and works on the card linked to its session; `kanban board ...` is
   the user's side and is refused when `CLAUDECODE` is set.
+- **`tabs.js`** finds the board's tab in a space, opens it, and goes back from it.
 - **`store.js`** reads the board (the file here, `kanban board ls` on another machine) and runs
   `kanban board --json` for changes.
 - **`main.js`** is one `View`. As an overlay (`mod.open`) it is only a launcher: `toggleBoard()` goes to
@@ -28,7 +29,25 @@
 - **`board.js`** has no imports, so the tests run it without Herdr. `place()` mirrors `move_card()` in
   the command; change both together.
 
+## A board's file
+
+`{ version, space: { id, name, folder }, next, cards }`. `next` is the number of the next card, and the
+order of `cards` is the order inside each column. A card has:
+
+| Field | What it is |
+|---|---|
+| `id`, `title`, `description`, `project`, `column` | `project` is a folder on the board's machine, or null |
+| `checklist` | `[{ text, done }]` |
+| `stuck`, `result`, `feedback` | why it is stuck, what the agent handed over, what you said when you sent it back |
+| `session` | null, or `{ terminal, id, cwd, setup, worktree, linked }`: `id` is Claude's conversation, `cwd` the folder it was started in; `setup` and `worktree` are only shown |
+| `createdBy`, `fromCard`, `created`, `moved`, `history` | `createdBy` is `you` or `agent`; `fromCard` is the card whose agent filed it |
+
+Raise `VERSION` in the command and in `board.js` together when a change can't be read by the older one.
+
 ## Rules that are easy to break
+
+- The command is installed on each machine by hand. A machine with an older one refuses what it doesn't
+  know, so install it everywhere after changing it.
 
 - Selecting a tab whose only pane is a mod gives the mod no keyboard: `follow()` takes it when the tab
   appears, unless something is being typed.
