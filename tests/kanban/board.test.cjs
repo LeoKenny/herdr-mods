@@ -6,11 +6,11 @@ const { load, mod } = require("../support/load.cjs");
 
 const { COLUMNS, STATES, readBoard, localId, matches, columnCards, dropBefore, place, noteFor, progress, folderName, ago, args,
   canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart, waitingGroups, acceptsNow, workLine, noteOf,
-  keyOf, hasSessions, ticksAtFirst } = load(
+  keyOf, hasSessions, canDeleteSessions, ticksAtFirst } = load(
   mod("kanban", "board.js"),
   ["COLUMNS", "STATES", "readBoard", "localId", "matches", "columnCards", "dropBefore", "place", "noteFor", "progress", "folderName", "ago", "args",
     "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart", "waitingGroups", "acceptsNow", "workLine", "noteOf",
-    "keyOf", "hasSessions", "ticksAtFirst"],
+    "keyOf", "hasSessions", "canDeleteSessions", "ticksAtFirst"],
 );
 
 const NOW = Date.parse("2026-12-22T12:00:00Z");
@@ -214,6 +214,20 @@ test("a card has sessions when it has a current one or a list of them", () => {
   assert.equal(hasSessions(card(1, "done")), false);
   assert.equal(hasSessions(card(1, "done", { session: { id: "s1" } })), true);
   assert.equal(hasSessions(card(1, "done", { sessions: [{ id: "s1" }] })), true);
+});
+
+test("only a card in Done with a session that can be deleted offers to delete sessions", () => {
+  const can = (c, ...others) => canDeleteSessions(c, [c, ...others]);
+  assert.equal(can(card(1, "done")), false, "no session");
+  assert.equal(can(card(1, "done", { session: null, sessions: [] })), false, "all were deleted");
+  assert.equal(can(card(1, "done", { session: { id: "s1" } })), true, "a card from before the list");
+  assert.equal(can(card(1, "done", { sessions: [{ id: "s1" }] })), true);
+  assert.equal(can(card(1, "done", { session: { terminal: "t1" } })), true, "linked, but it never answered");
+  assert.equal(can(card(1, "review", { session: { id: "s1" } })), false, "not accepted yet");
+  const mine = card(1, "done", { session: { id: "s1" }, sessions: [{ id: "s1" }] });
+  assert.equal(can(mine, card(2, "executing", { session: { id: "s1" } })), false, "an unfinished card holds it");
+  assert.equal(can(mine, card(2, "done", { session: { id: "s1" } })), true, "a finished one doesn't");
+  assert.equal(can({ ...mine, sessions: [{ id: "s1" }, { id: "s2" }] }, card(2, "executing", { session: { id: "s1" } })), true, "one of two is free");
 });
 
 test("in Done the board's own sessions are ticked, except working, waiting or held ones; nothing else is", () => {
