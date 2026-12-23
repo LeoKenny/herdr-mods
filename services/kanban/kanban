@@ -169,6 +169,22 @@ def merging_text(card):
     branch = work.get("branch") or "BRANCH"
     target = work.get("target") or "TARGET"
     folder = work.get("worktree") or "WORKTREE"
+    if branch == work.get("target"):
+        return f"""\
+Work on it now. The user accepted this card, but git doesn't confirm yet that its work is pushed.
+Why it is back here: {card["merging"]}
+The work is committed straight on {target}: the card names it as the branch and as the target, so there is
+nothing to merge and nothing to clean up. If that is wrong, write what is right first:
+kanban edit --branch BRANCH --target TARGET --worktree DIR
+Accept is the user's permission to push. Do it like this:
+  - Work in the folder where {target} is checked out (`git worktree list`). Uncommitted changes there
+    that aren't yours: don't touch them; ask.
+  - Push only if origin already has {target}: `git push origin {target}`. Never force-push.
+  - If origin is ahead: `git fetch`, merge origin/{target} into {target} with a merge commit (never rebase)
+    and run the project's tests. If there were conflicts, solve them and ask before you push.
+  - Delete no branch and no folder, neither here nor on origin.
+  - Then stop. The card goes to Done by itself once git confirms the work is pushed.
+{ASK}"""
     return f"""\
 Work on it now. The user accepted this card, but its work is not merged, pushed and cleaned up yet.
 Why it is back here: {card["merging"]}
@@ -683,6 +699,10 @@ def work_problems(card, cleaned):
     where it exists on origin, and the worktree holds nothing but caches. After it (cleaned=True):
     the branch, its worktree and its branch on origin are all gone. A branch that is gone is judged by
     the commit recorded on the card.
+
+    Work committed straight on the target (branch == target) has nothing to merge or clean up: before
+    and after, the target is there and, where origin has it, pushed. Its folders aren't looked at, as
+    nothing is deleted.
     """
     work = card.get("work") or {}
     project, branch, target = card.get("project"), work.get("branch"), work.get("target")
@@ -690,12 +710,18 @@ def work_problems(card, cleaned):
         return ["the card has no git folder"]
     if not branch:
         return ["no branch is written on the card"]
+    if branch == target:
+        head = git_sha(project, f"refs/heads/{target}")
+        if not head:
+            return [f"the target branch {target} isn't there"]
+        remote = git_sha(project, f"refs/remotes/origin/{target}")
+        if remote and not is_ancestor(project, head, remote):
+            return [f"{target} on origin doesn't have its commits"]
+        return []
     problems = []
     target_ref = f"refs/heads/{target}" if target else None
     if not target:
         problems.append("no target branch is written on the card")
-    elif branch == target:
-        problems.append(f"the branch is {target}, the target itself")
     elif not git_sha(project, target_ref):
         problems.append(f"the target branch {target} isn't there")
 
@@ -729,8 +755,14 @@ def work_problems(card, cleaned):
 
 
 def clean_up(project, work):
-    """Deletes the branch and its worktree, here and on origin. Only once work_problems() is empty."""
+    """Deletes the branch and its worktree, here and on origin. Only once work_problems() is empty.
+
+    Work committed straight on the target has nothing to clean up: deleting its branch would delete
+    the target.
+    """
     branch = work["branch"]
+    if branch == work.get("target"):
+        return
     _, others = worktrees(project)
     mine = [path for path, b in others if b == branch]
     # Claude locks the worktree it was started in for as long as it runs, also when it is only waiting.
@@ -761,7 +793,8 @@ def accept_card(board, card, mode=None, by="you"):
     """Review -> Done, by the user's Accept. Merges nothing itself.
 
     A card whose work is merged and pushed, with nothing left but caches, has its branch and worktree
-    removed and goes to Done. Any other card goes back to Executing with the merging mark: its session
+    removed and goes to Done; one committed straight on its target only has to be pushed, and nothing of it
+    is removed. Any other card goes back to Executing with the merging mark: its session
     finishes the work. `mode` answers the question about a card with no branch: "check" (its session
     looks for the work) or "just" (Done, as it is).
     """
