@@ -261,6 +261,36 @@ class Accepting(Repo):
         self.assertFalse(has_ref(self.project, "refs/heads/feat"))
         self.assertFalse(has_ref(self.project, "refs/remotes/origin/feat"))
 
+    def test_the_clean_up_doesnt_hold_the_boards_lock(self):
+        self.write_work()
+        self.merge()
+        real, free = kanban.git, []
+
+        def spy(folder, *args, **more):
+            if args[0] == "push" or args[:2] in (("worktree", "remove"), ("branch", "-D")):
+                with open(os.path.join(self.boards, ".lock"), "a") as f:
+                    try:
+                        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        free.append(True)
+                    except BlockingIOError:
+                        free.append(False)
+            return real(folder, *args, **more)
+
+        with mock.patch.object(kanban, "git", spy):
+            self.accept()
+        self.assertEqual(free, [True] * 3)
+        self.assertEqual(self.card()["column"], "done")
+        self.assertFalse(has_ref(self.project, "refs/heads/feat"))
+
+    def test_a_card_that_names_the_worktree_as_its_project_is_cleaned_up(self):
+        self.write_work()
+        self.merge()
+        self.board("edit", 1, "--project", self.worktree)
+        self.accept()
+        self.assertEqual(self.card()["column"], "done")
+        self.assertFalse(has_ref(self.project, "refs/heads/feat"))
+        self.assertFalse(os.path.exists(self.worktree))
+
     def test_a_target_that_is_not_on_origin_is_only_merged(self):
         git(self.project, "checkout", "-q", "-b", "dev")
         self.write_work(target="dev")

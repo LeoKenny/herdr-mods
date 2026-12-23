@@ -231,7 +231,8 @@ Accept is the user's permission to merge and to push. Do it like this:
   - Clean up: run `kanban edit --branch {branch}` again (it records the branch's last commit), remove
     the worktree (`git worktree remove {folder}`; if only a "claude session" lock is in the way,
     `git worktree unlock {folder}` first), delete the branch here (`git branch -D {branch}`) and
-    on origin (`git push origin --delete {branch}`). Never delete {target} or the main checkout.
+    on origin (`git fetch origin` first; if origin/{branch} has commits that aren't in {target}, stop and ask,
+    else `git push origin --delete {branch}`). Never delete {target} or the main checkout.
   - Then stop. The card goes to Done by itself once git confirms the work is merged, pushed and cleaned up.
 {ASK}"""
 
@@ -982,7 +983,27 @@ def merge_first(store, space, card_id, mode):
         if card["column"] != "review" or mode == "just":
             return None  # accept_card() refuses it, or doesn't look at its work
         hold_accept(board, card)
-        return merge_work(card)
+        why = merge_work(card)
+        if not why:
+            clean_first(store, space, card)
+        return why
+
+
+def clean_first(store, space, card):
+    """The clean-up of merge_first(), which can take as long as a push. accept_card() then finds it done."""
+    project, work = card.get("project"), card.get("work") or {}
+    branch = work.get("branch")
+    if not branch or not project or not is_repo(project) or kept_branch(project, work):
+        return
+    work = {**work, "tip": git_sha(project, f"refs/heads/{branch}") or work.get("tip")}
+    if work_problems({**card, "work": work}, cleaned=False):
+        return
+    with store.edit(space) as board:  # the card is judged by this commit once the branch is gone
+        saved = find(board, card["id"])
+        if saved["column"] != "review" or (saved.get("work") or {}).get("branch") != branch:
+            return
+        saved["work"]["tip"] = work["tip"]
+    clean_up(project, work)
 
 
 def clean_up(project, work):
@@ -994,7 +1015,8 @@ def clean_up(project, work):
     branch = work["branch"]
     if kept_branch(project, work):
         return
-    _, others = worktrees(project)
+    main, others = worktrees(project)
+    project = main or project  # the card can name the worktree itself, which goes
     mine = [path for path, b in others if b == branch]
     for path in mine:  # asked before anything is deleted
         lock = others_lock(path)
@@ -1203,7 +1225,7 @@ def settle_needs(board):
             other = card_of(board, need["id"])
             if other["column"] == "done" and not (need.get("back") or need.get("due") or need.get("told")):
                 need["base"] = False  # merged: nothing of it is only on its branch any more
-            elif not finished(other, need):
+            elif not finished(other, {**need, "when": "review"}):  # it was built on in Review, whatever is waited for now
                 need.update({"back": True, "due": False, "told": False})
             elif need.get("back"):
                 need.update({"back": False, "due": True})
@@ -1767,8 +1789,10 @@ def link_card(store, space, card_id, args):
         else:
             for h in [h for h in card.get("helpers") or [] if same_session(h, terminal, session_id)]:
                 drop_link(card, h)  # it becomes the main one
-            card["session"] = link
+            was, card["session"] = card.get("session"), link
             own_project(card, args.worktree, args.cwd)
+            if not (was and same_session(was, terminal, session_id)):
+                card["waiting"] = None  # that was the last message of the session before it
         keep_session(card)
         for b in changed:
             store.save(b)
@@ -2137,7 +2161,7 @@ def next_request(store, spaces, wait):
                     return request
         return None
 
-    agent = any(store.load(space).get("agent") for space in spaces)
+    agent = any(b.get("agent") for b in store.load_all() if b["space"]["id"] in spaces)  # one unreadable board stops no other
     end = time.monotonic() + (wait if agent else 0)
     while True:
         if os.getppid() != parent:  # the Herdr that would carry it out is gone
@@ -3675,6 +3699,10 @@ def main():
     if sys.argv[1:2] == ["close"] and len(sys.argv) == 5:  # the same
         return run_close(*sys.argv[2:])
     args = parser().parse_args()
+    # A text that is "-" is on standard input. Read here, before a board is locked: it can take long to come.
+    if any(v == "-" or isinstance(v, list) and "-" in v for v in vars(args).values()):
+        import io
+        sys.stdin = io.StringIO(sys.stdin.read())
     store = Store(boards_folder())
     as_json = args.json
     try:

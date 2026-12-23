@@ -36,7 +36,7 @@ test("what the tile says", () => {
   assert.equal(b.acceptAfter(cards, cards[4]).id, 1);
   const done = [card(1, "done"), cards[1]];
   assert.equal(line(2, done), "Starting");
-  assert.equal(line(2, [...done, card(8, "stuck")]), "Waits for the folder: #8 is being worked on in it");
+  assert.equal(line(2, [...done, card(8, "stuck", { session: { id: "a" } })]), "Waits for the folder: #8 is being worked on in it");
   assert.equal(line(2, [cards[0], { ...cards[1], queued: { now: true } }]), "Starting");
 });
 
@@ -79,4 +79,13 @@ print(json.dumps([[k.worked_before(c) for c in cards], [k.work_task(c) for c in 
   const script = path.join(__dirname, "../../services/kanban/kanban");
   const python = JSON.parse(execFileSync("python3", ["-I", "-c", code, script, JSON.stringify([cards, setups])], { encoding: "utf8" }));
   assert.deepEqual(python, plain([cards.map((c) => b.workedBefore(c)), cards.map((c) => b.workTask(c, null)), setups.map((s) => b.setupText(s)), b.worktreeName({ id: 7 }, { id: "sp12345678" })]));
+});
+
+test("waiting for the folder counts what the command counts: the space's folder, and Stuck only with a session", () => {
+  const queued = card(2, "executing", { project: "/w", queued: { at: "x" } });
+  const text = (more, column = "executing") => b.waitText([card(1, column, more), queued], queued, "/w");
+  assert.match(text({ project: null }), /#1 is being worked on/);
+  assert.equal(text({ project: "/other" }), "Starting");
+  assert.equal(text({}, "stuck"), "Starting");
+  assert.match(text({ session: { id: "a" } }, "stuck"), /#1/);
 });

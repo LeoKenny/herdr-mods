@@ -1,22 +1,18 @@
-// The Claude sessions of a card, and erasing the chosen ones. The list opens from the Sessions button
-// of a card in Done, and from the trash button of a card that has sessions. Confirming ends the chosen
+// The Claude sessions of a card, and erasing the chosen ones. The list opens from the "Delete sessions"
+// button of a card in Done, and from the trash button of a card that has sessions. Confirming ends the chosen
 // Claude sessions and closes their panes; the `kanban` command then erases what Claude kept of them.
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { run, exec, panes, agents } from "herdr";
-import { args, address, STATES, ago, folderName, keyOf } from "./board.js";
+import { run, exec, panes, agents, terminals } from "herdr";
+import { args, address, linkState, STATES, ago, folderName, keyOf } from "./board.js";
 import { kanban } from "./store.js";
 import { icon, button, dialog, tint } from "./ui.js";
 
 const small = (t, text) => div().text_size(11).text_color(t.dim).whitespace_normal().child(text);
 
-// How a session is doing now: the status of the agent in its terminal, or closed.
-export function rowState(view, row) {
-  const at = row.terminal && address(view.space, row.terminal);
-  const agent = at && agents().find((a) => a.address === at);
-  return agent ? agent.status : "closed";
-}
+// How a session is doing now, also one that runs in no tab.
+export const rowState = (view, row) => linkState(row, view.space, agents(), terminals());
 
 // Opens the list of a card's sessions, read by the command on the space's machine.
 export async function loadSessions(space, card) {

@@ -64,7 +64,7 @@ order of `cards` is the order inside each column. A card has:
 | `id`, `title`, `description`, `project`, `column` | `project` is a folder on the board's machine, or null |
 | `checklist` | `[{ text, done }]` |
 | `stuck`, `result`, `feedback` | why it is stuck, what the agent handed over, what you said when you sent it back |
-| `session` | null, or `{ terminal, id, cwd, setup, worktree, linked, started }`: `id` is Claude's conversation, `cwd` the folder it was started in; `setup` and `worktree` are only shown; `started` is true when the board started it |
+| `session` | null, or `{ terminal, id, cwd, setup, worktree, linked, started }`: `id` is Claude's conversation, `cwd` the folder it was started in; `setup` and `worktree` are only shown; `started` is true when the board started it. The command keeps two more there: `look` (the first session of "Just do it") and `before` |
 | `helpers` | the other linked sessions: the same fields, `parent` (the terminal of the linked session it comes from; null when linked by hand), `name`, and `background` (it stopped with work in the background) |
 | `unlinked` | `[{ terminal, id }]`: what the user took off the card, so that it isn't linked again by itself |
 | `asks` | `[{ id, name, note }]`: what a card in Stuck waits for, `id` null for the main session. `stuck` is its text. Empty when the user or the agent put the card in Stuck |
@@ -74,7 +74,7 @@ order of `cards` is the order inside each column. A card has:
 | `quick` | null, or `{ phase, look, work, started, now, session, looked }`: it was started with "Just do it", see there |
 | `unsure` | null, or why "Just do it" put it back in Ideas. It goes when the card leaves Ideas |
 | `needs` | what it depends on: `[{ id, when, met, base, back, due, told }]`, see "Cards that wait for others" |
-| `queued` | null, or `{ at, setup, now, starting }`: it is in Executing, but its work hasn't started. `setup` is the model, effort and mode it starts with, `now` that you didn't want to wait, `starting` when a process claimed it |
+| `queued` | null, or `{ at, setup, now, starting, hold }`: it is in Executing, but its work hasn't started. `setup` is the model, effort and mode it starts with, `now` that you didn't want to wait, `starting` when a process claimed it, `hold` that the time to undo "Just do it" isn't over |
 | `work` | null, or `{ branch, target, worktree, tip }`: what the session wrote about its git work; `tip` is the branch's last commit as last seen, so a branch that is gone can still be judged |
 | `merging` | null, or why an accepted card is back in Executing (its work isn't merged, pushed and cleaned up yet) |
 | `createdBy`, `fromCard`, `fromSession`, `created`, `moved`, `history` | `createdBy` is `you` or `agent`; `fromCard` is the card whose agent filed it, `fromSession` the id of the Claude session it was filed from; both can be null |
@@ -176,7 +176,7 @@ when it next changes the card.
   link, a new conversation after `/clear`, unlinking, taking a session from another card. Nothing else writes
   `sessions`.
 - `kanban board erase` removes from the card and from every card the sessions it erased. It checks each one
-  on its own, in this order: the session is on the card; no other unfinished card holds it; Claude isn't running
+  on its own, in this order: the session is on the card; no other unfinished card holds it; it isn't a board's Kanban agent; Claude isn't running
   (`~/.claude/sessions/<pid>.json` names it, and the pid is alive). Then it erases only what Claude keeps of the
   conversation: `projects/<folder>/<id>.jsonl` and its folder, `file-history/<id>`, `session-env/<id>`, and
   `<tmp>/claude-<uid>/<folder>/<id>`. Never the project's memory, the prompt history, worktrees or branches.
@@ -243,8 +243,8 @@ when it next changes the card.
 - "Starting" ends with time, so `follow()` compares the sessions' states and redraws.
 - `--allowedTools=` needs the `=`: without it, Claude takes the first message for another tool.
 - `CLAUDECODE` is unset before running the command, since Herdr may have been started by an agent.
-- Texts are passed with a space after them: a text like `-x` would be read as an option, and a lone
-  `-` as standard input. The command strips the space.
+- Texts are passed with a space after them, and after `--` when they are an argument of their own: a text like
+  `-x` would be read as an option, and a lone `-` as standard input. The command strips the space.
 - A text area types the line break of Ctrl-Enter before reporting it; `textArea()` takes it back.
 - A card answers a drag before its column does (`stop_propagation` in `dragOver`).
 - Herdr keeps its own `store-*.json` files in `data/kanban/`, so boards are in `boards/` below it.
@@ -257,8 +257,12 @@ when it next changes the card.
 - The question and answer of the agreement are in the command and in `planTask()`; a test compares them.
 - The hook runs after every tool call, so what it imports counts (about 70 ms in all).
 - Git runs only where it has to: the hook asks git only when a card with `merging` stops. Reading uses
-  local git alone (no fetch, no push); `GIT_TIMEOUT` is 8 s, inside the hook's 10 s. A merge and a push get
-  `MERGE_TIMEOUT`, so they must never run under the board's lock. `ACCEPTS_IN` in `store.js` has to be longer than both.
+  local git alone (no fetch, no push); `GIT_TIMEOUT` is 8 s, inside the hook's 10 s. A merge, a push and the
+  clean-up get `MERGE_TIMEOUT`, so they run before the board is locked (`merge_first()`, `clean_first()`): never under its
+  lock. `ACCEPTS_IN` in `store.js` has to be longer than all of them.
+- Accept deletes the branch on origin only with `--force-with-lease` on the commit that was judged, so what somebody
+  pushed there since stays. When it is gone there already, only the local copy of the ref is removed.
+- A text that is `-` is read from standard input before the board is locked (`main()`).
 - `git()` never asks for anything: no input, and a session of its own, so ssh finds no terminal for a password. A git
   that takes too long gets SIGTERM with all it started: killed at once, it would leave `index.lock` behind.
 - **What a merge by Accept must not do** (checked with git 2.43): `merge.autostash` would stash the user's changes, so

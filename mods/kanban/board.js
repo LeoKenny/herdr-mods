@@ -109,11 +109,12 @@ export function noteOf(card) {
   return card.feedback;
 }
 
-// Text the command must not take for an option: it strips the space again.
+// Text the command must not take for an option or for standard input: it strips the space again. As an
+// argument of its own it goes after `--`, since "-h " would still be the option -h.
 const words = (text) => `${text} `;
 
 export const args = {
-  add: (title, column) => ["add", words(title), `--column=${column}`],
+  add: (title, column) => ["add", `--column=${column}`, "--", words(title)],
   // `start`: how a card enters Executing, { queue, now, mine, quick, hold, setup }.
   move: (id, column, before, note, undo = false, start = {}) =>
     ["move", String(id), column, ...(before != null ? [`--before=${before}`] : []), ...(note?.trim() ? [`--note=${words(note)}`] : []),
@@ -128,9 +129,9 @@ export const args = {
   choose: (id, key, value) => ["edit", String(id), `--${key}=${value}`],
   worktree: (id) => ["worktree", String(id)],
   edit: (id, field, text) => ["edit", String(id), field === "project" ? `--project=${text}` : `--${field}=${words(text)}`],
-  addStep: (id, text) => ["step", String(id), "add", words(text)],
+  addStep: (id, text) => ["step", String(id), "add", "--", words(text)],
   tickStep: (id, n, done) => ["step", String(id), done ? "done" : "undo", String(n)],
-  editStep: (id, n, text) => ["step", String(id), "edit", String(n), words(text)],
+  editStep: (id, n, text) => ["step", String(id), "edit", String(n), "--", words(text)],
   removeStep: (id, n) => ["step", String(id), "rm", String(n)],
   remove: (id) => ["rm", String(id)],
   link: (id, { take, started, helper, ...link }) => ["link", String(id), ...(take ? ["--take"] : []), ...(helper ? ["--helper"] : []),
@@ -436,13 +437,16 @@ export const unmet = (cards, card) => needsOf(cards, card).filter(({ need, other
 
 const list = (cards) => cards.map((c) => `#${c.id}`).join(", ");
 
-// What a queued card waits for; "" for one that isn't queued.
-export function waitText(cards, card) {
+// What a queued card waits for; "" for one that isn't queued. `folder` is the space's, where a card
+// without a project is worked on.
+export function waitText(cards, card, folder = null) {
   if (!card.queued) return "";
   if (card.queued.starting || card.queued.now || card.queued.hold) return "Starting";
   const others = unmet(cards, card);
   if (others.length) return `Waits for ${list(others)}`;
-  const busy = !looking(card) && cards.find((c) => c.id !== card.id && ["executing", "stuck"].includes(c.column) && !c.queued && !looking(c) && c.project === card.project && !c.session?.worktree);
+  const at = (c) => c.project || folder;
+  const busy = !looking(card) && cards.find((c) => c.id !== card.id && (c.column === "executing" || (c.column === "stuck" && c.session))
+    && !c.queued && !looking(c) && at(c) === at(card) && !c.session?.worktree);
   return busy ? `Waits for the folder: #${busy.id} is being worked on in it` : "Starting";
 }
 
@@ -450,8 +454,8 @@ export function waitText(cards, card) {
 export const acceptAfter = (cards, card) => needsOf(cards, card).find(({ need, other }) => need.base && other.column !== "done")?.other ?? null;
 
 // One line about its dependencies for the tile, and whether it asks for attention.
-export function needsLine(cards, card) {
-  if (card.queued) return { text: waitText(cards, card), strong: true };
+export function needsLine(cards, card, folder = null) {
+  if (card.queued) return { text: waitText(cards, card, folder), strong: true };
   if (card.column === "done") return null;
   const back = needsOf(cards, card).filter((x) => x.need.back).map((x) => x.other);
   if (back.length) return { text: `${list(back)} was sent back`, strong: true };

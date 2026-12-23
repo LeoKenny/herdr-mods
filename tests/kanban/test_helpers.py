@@ -377,6 +377,14 @@ class Waiting(Helpers):
         for event in (stop(), ERROR, PROMPT, TOOL):
             self.assertEqual(self.hook(event, "t2", B), "executing")
 
+    def test_another_main_session_ends_the_waiting(self):
+        self.with_helper()
+        self.hook(stop())
+        self.board("link", 1, "--terminal", "t1", "--session", A)
+        self.assertTrue(self.card()["waiting"], "the same session")
+        self.board("link", 1, "--terminal", "t9", "--session", "99999999-9999-4999-8999-999999999999")
+        self.assertIsNone(self.card()["waiting"])
+
     def test_a_move_by_the_user_ends_the_waiting(self):
         self.with_helper()
         self.hook(stop())
