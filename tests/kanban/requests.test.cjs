@@ -5,7 +5,7 @@ const { test } = require("node:test");
 const assert = require("node:assert");
 const { load, mod } = require("../support/load.cjs");
 
-const NAMES = ["args", "localId", "canPlan", "keyOf", "STATES", "columnName", "sessionState", "sameFolder", "startAs", "refusal", "placeOf", "ticksAtFirst", "setupText"];
+const NAMES = ["args", "localId", "canPlan", "keyOf", "STATES", "columnName", "sessionState", "sameFolder", "startAs", "refusal", "placeOf", "ticksAtFirst", "setupText", "unmet", "waitText"];
 const board = load(mod("kanban", "board.js"), NAMES);
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const at = "2026-12-22T12:00:00Z";
@@ -33,7 +33,9 @@ test("start: a new session, unless the card was worked on; --new and --own say o
 
 test("start: refused, with the choices, when the user has to choose", () => {
   const busy = card(9, "executing");
-  assert.match(refused(card(1, "tasks"), null, {}, busy)[1], /#9.*--worktree.*--same-folder/s);
+  const again = card(1, "tasks", { session: session("a"), history: worked });
+  assert.match(refused(again, "idle", {}, busy)[1], /#9.*--worktree.*--same-folder/s);
+  assert.equal(start(card(1, "tasks"), null, {}, busy).kind, "new", "in a repository a new session has its own worktree");
   assert.doesNotMatch(refused(card(1, "tasks"), null, {}, busy, false)[1], /--worktree/);
   assert.deepEqual(start(card(1, "tasks"), null, { worktree: true }, busy), { kind: "new", worktree: true });
   assert.deepEqual(start(card(1, "tasks"), null, { same: true }, busy), { kind: "new", worktree: false });
@@ -56,6 +58,8 @@ test("the Kanban agent's own conversation isn't ticked", () => {
   assert.deepEqual([...board.ticksAtFirst(card(1, "done"), rows, () => "closed")], ["b"]);
 });
 
+const SETUP = '--setup={"model":"opus"}';
+
 // Runs one request to its answer. `cards` is the board; `more` replaces stand-ins.
 async function ask(request, cards, more = {}) {
   const log = [], answers = [];
@@ -72,12 +76,18 @@ async function ask(request, cards, more = {}) {
     },
     change: async (_space, a) => {
       log.push(a.join(" ").trim());
-      if (a[0] === "move") { const c = find(a[1]); c.history.push({ from: c.column, to: a[2] }); c.column = a[2]; return plain(c); }
+      if (a[0] === "move") {
+        const c = find(a[1]);
+        c.history.push({ from: c.column, to: a[2] });
+        c.column = a[2];
+        if (a.includes("--queue")) c.queued = { now: false, starting: null };
+        return plain(c);
+      }
       return {};
     },
     giveSession: async (_s, c, how) => { log.push(`session ${c.id} ${c.column} ${how.kind}${how.worktree ? " worktree" : ""}`); },
     acceptCard: async (_s, id, mode, by) => { log.push(`accept ${mode ?? ""} ${by}`); return plain(find(id)); },
-    isRepository: async () => true, setupFor: () => ({}), loadSessions: async () => more.rows ?? [], rowState: () => "closed",
+    isRepository: async () => true, setupFor: () => ({}), setupOf: () => ({ model: "opus" }), loadSessions: async () => more.rows ?? [], rowState: () => "closed",
     eraseTicked: async (_s, _c, _rows, ticked) => { log.push(`erase ${[...ticked].join()}`); return { erased: [...ticked], failed: more.failed ?? [] }; },
     ...more.globals,
   };
@@ -92,23 +102,24 @@ async function ask(request, cards, more = {}) {
 
 test("start moves the card and opens its session, in the agent's name", async () => {
   const { log, answer } = await ask({ action: "start", card: 1 }, [card(1, "tasks")]);
-  assert.deepEqual(log, ["move 1 executing --by=agent", "session 1 executing new"]);
+  assert.deepEqual(log, [`move 1 executing ${SETUP} --by=agent`, "session 1 executing new"]);
   assert.match(answer.text, /new session/);
 });
 
 test("a start that fails puts the card back where it was", async () => {
   const globals = { giveSession: async () => { throw new Error("Claude didn't start."); } };
   const { log, answer } = await ask({ action: "start", card: 1 }, [card(1, "tasks"), card(2, "tasks")], { globals });
-  assert.deepEqual(log, ["move 1 executing --by=agent", "move 1 tasks --before=2 --undo --by=agent"]);
+  assert.deepEqual(log, [`move 1 executing ${SETUP} --by=agent`, "move 1 tasks --before=2 --undo --by=agent"]);
   assert.match(answer.error.message, /didn't start\. Card #1 is back in Tasks/);
 });
 
 test("with another card in the folder nothing moves until the choice is made", async () => {
   const cards = () => [card(1, "tasks"), card(2, "executing", { session: session("x") })];
-  const first = await ask({ action: "start", card: 1 }, cards());
+  const globals = { isRepository: async () => false };
+  const first = await ask({ action: "start", card: 1 }, cards(), { globals });
   assert.deepEqual([first.log, first.answer.error.code], [[], "choose"]);
   const second = await ask({ action: "start", card: 1, options: { worktree: true } }, cards());
-  assert.deepEqual(second.log, ["move 1 executing --by=agent", "session 1 executing new worktree"]);
+  assert.deepEqual(second.log, [`move 1 executing ${SETUP} --by=agent`, "session 1 executing new worktree"]);
 });
 
 test("plan and resume", async () => {
@@ -144,4 +155,15 @@ test("delete erases what the board ticks, and keeps the card when a session stay
 test("a space that isn't open, and a machine that fails, are answered", async () => {
   const { answer } = await ask({ action: "plan", card: 1, space: "sp2" }, []);
   assert.equal(answer.error.code, "no-space");
+});
+
+test("start: a card that waits for others is queued, and --now starts it", async () => {
+  const cards = () => [card(1, "tasks", { needs: [{ id: 2, when: "done" }] }), card(2, "review")];
+  const queued = await ask({ action: "start", card: 1 }, cards());
+  assert.deepEqual(queued.log, [`move 1 executing --queue ${SETUP} --by=agent`]);
+  assert.match(queued.answer.text, /Waits for #2.*start 1 --now/s);
+  const now = await ask({ action: "start", card: 1, options: { now: true } }, cards());
+  assert.deepEqual(now.log, [`move 1 executing --now ${SETUP} --by=agent`, "session 1 executing new"]);
+  const free = await ask({ action: "start", card: 1 }, [card(1, "tasks", { needs: [{ id: 2, when: "review" }] }), card(2, "review")]);
+  assert.deepEqual(free.log, [`move 1 executing ${SETUP} --by=agent`, "session 1 executing new"]);
 });

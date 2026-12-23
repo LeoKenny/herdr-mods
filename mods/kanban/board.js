@@ -71,7 +71,7 @@ export function place(cards, id, column, before, now = Date.now()) {
   const rest = cards.filter((c) => c !== card);
   const at = before == null ? -1 : rest.findIndex((c) => c.id === before);
   const top = before == null && card.column === "review" && column === "tasks";
-  const moved = card.column === column ? card : { ...card, column, moved: new Date(now).toISOString() };
+  const moved = card.column === column ? card : { ...card, column, queued: null, moved: new Date(now).toISOString() };
   const out = [...rest];
   out.splice(top ? 0 : at < 0 ? rest.length : at, 0, moved);
   const order = (list) => list.filter((c) => c.column === column).map((c) => c.id).join();
@@ -113,9 +113,15 @@ const words = (text) => `${text} `;
 
 export const args = {
   add: (title, column) => ["add", words(title), `--column=${column}`],
-  move: (id, column, before, note, undo = false) =>
+  // `start`: how a card enters Executing, { queue, now, mine, setup }.
+  move: (id, column, before, note, undo = false, start = {}) =>
     ["move", String(id), column, ...(before != null ? [`--before=${before}`] : []), ...(note?.trim() ? [`--note=${words(note)}`] : []),
-      ...(undo ? ["--undo"] : [])],
+      ...(undo ? ["--undo"] : []), ...(start.queue ? ["--queue"] : []), ...(start.now ? ["--now"] : []), ...(start.mine ? ["--no-start"] : []),
+      ...(start.setup ? [`--setup=${JSON.stringify(start.setup)}`] : [])],
+  need: (id, other, when) => ["needs", String(id), "add", String(other), ...(when === "review" ? ["--review"] : [])],
+  dropNeed: (id, other) => ["needs", String(id), "rm", String(other)],
+  now: (id) => ["now", String(id)],
+  worktree: (id) => ["worktree", String(id)],
   edit: (id, field, text) => ["edit", String(id), field === "project" ? `--project=${text}` : `--${field}=${words(text)}`],
   addStep: (id, text) => ["step", String(id), "add", words(text)],
   tickStep: (id, n, done) => ["step", String(id), done ? "done" : "undo", String(n)],
@@ -294,7 +300,7 @@ export function workedBefore(card) {
   const moves = (card.history ?? []).filter((h) => h.from !== h.to);
   const last = moves[moves.length - 1];
   const before = card.column === "executing" && last?.to === "executing" ? moves.length - 1 : moves.length;
-  return moves.slice(0, before).some((h, i) => h.to === "executing" && !moves[i + 1]?.undo);
+  return moves.slice(0, before).some((h, i) => h.to === "executing" && !h.queued && !moves[i + 1]?.undo);
 }
 
 // How the work of a card that enters Executing starts: in a new session with the work setup, unless it
@@ -303,7 +309,60 @@ export const startHow = (card) => ({ kind: workedBefore(card) ? "own" : "new" })
 
 // Another card being worked on in the same project folder, unless one of the two has a worktree.
 export const sameFolder = (cards, card) => (!card.project || card.session?.worktree ? null
-  : cards.find((c) => c.id !== card.id && c.column === "executing" && c.project === card.project && c.session && !c.session.worktree) ?? null);
+  : cards.find((c) => c.id !== card.id && c.column === "executing" && !c.queued && c.project === card.project && c.session && !c.session.worktree) ?? null);
+
+// ------------------------------------------------------------------------- cards that wait for others
+//
+// The command has the same rules ("Cards that wait for others" there), and says what an entry of `needs` is.
+
+export const finishedFor = (other, need) =>
+  other.column === "done" || (need.when === "review" && (other.column === "review" || !!other.merging));
+
+// What a card depends on, with the cards themselves.
+export const needsOf = (cards, card) => (card.needs ?? [])
+  .map((need) => ({ need, other: cards.find((c) => c.id === need.id) })).filter((x) => x.other);
+
+// The cards it still waits for.
+export const unmet = (cards, card) => needsOf(cards, card).filter(({ need, other }) => !need.met && !finishedFor(other, need)).map((x) => x.other);
+
+const list = (cards) => cards.map((c) => `#${c.id}`).join(", ");
+
+// What a queued card waits for; "" for one that isn't queued.
+export function waitText(cards, card) {
+  if (!card.queued) return "";
+  if (card.queued.starting || card.queued.now) return "Starting";
+  const others = unmet(cards, card);
+  if (others.length) return `Waits for ${list(others)}`;
+  const busy = cards.find((c) => c.id !== card.id && ["executing", "stuck"].includes(c.column) && !c.queued && c.project === card.project && !c.session?.worktree);
+  return busy ? `Waits for the folder: #${busy.id} is being worked on in it` : "Starting";
+}
+
+// The unaccepted card that its work is built on: merging this one would merge that one, too.
+export const acceptAfter = (cards, card) => needsOf(cards, card).find(({ need, other }) => need.base && other.column !== "done")?.other ?? null;
+
+// One line about its dependencies for the tile, and whether it asks for attention.
+export function needsLine(cards, card) {
+  if (card.queued) return { text: waitText(cards, card), strong: true };
+  if (card.column === "done") return null;
+  const back = needsOf(cards, card).filter((x) => x.need.back).map((x) => x.other);
+  if (back.length) return { text: `${list(back)} was sent back`, strong: true };
+  if (card.column === "review" && acceptAfter(cards, card)) return { text: `Accept #${acceptAfter(cards, card).id} first`, strong: true };
+  const others = canPlan(card) ? unmet(cards, card) : [];
+  return others.length ? { text: `After ${list(others)}`, strong: false } : null;
+}
+
+// The unfinished cards that still wait for this one.
+export const holdsUp = (cards, card) => cards.filter((c) => c.column !== "done" && (c.needs ?? []).some((n) => n.id === card.id && !n.met && !finishedFor(card, n)));
+
+// The cards that a card can wait for, as searched: a circle is left out, and what is Done already.
+export function canNeed(cards, card, query = "") {
+  const after = new Set([card.id]); // it, and all that wait for it
+  for (let size = 0; size !== after.size;) {
+    size = after.size;
+    for (const c of cards) if ((c.needs ?? []).some((n) => after.has(n.id))) after.add(c.id);
+  }
+  return cards.filter((c) => !after.has(c.id) && c.column !== "done" && !(card.needs ?? []).some((n) => n.id === c.id) && matches(c, query));
+}
 
 // Whether moving a card to Executing needs an answer first: which session does the work, or that
 // another card is in the same folder. Otherwise it starts as `startHow()` says.
@@ -329,11 +388,11 @@ export function startAs(card, state, busy, repo, { fresh, own, worktree, same } 
     throw refusal("choose", `The session of card #${id} is waiting for an answer from the user. Choose: the user answers it first, or --new (a new session does the work).`);
   }
   if (worktree && !repo) throw refusal("no-git", `The folder of card #${id} isn't in a git repository, so it can't have a worktree.`);
-  if (busy && !worktree && !same) {
-    throw refusal("choose", `Card #${busy.id} (${busy.title}) is being worked on in the same folder, ${card.project}. Choose: `
-      + `${repo ? "--worktree (this one gets a new git worktree), " : ""}--same-folder (both work there), or wait for #${busy.id}.`);
-  }
   const goOn = !fresh && (own || card.column === "executing" || workedBefore(card)) && (state && state !== "closed" ? true : !!card.session?.id);
+  if (busy && !worktree && !same && (goOn || !repo)) { // a new session in a repository has a worktree of its own
+    throw refusal("choose", `Card #${busy.id} (${busy.title}) is being worked on in the same folder, ${card.project}. Choose: `
+      + `${repo ? "--worktree (its session makes a git worktree), " : ""}--same-folder (both work there), or wait for #${busy.id}.`);
+  }
   return { kind: goOn ? "own" : "new", worktree: !!worktree };
 }
 

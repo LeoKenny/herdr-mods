@@ -4,6 +4,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea, TextView } from "gpui-base";
 import { terminals, panes } from "herdr";
 import { COLUMNS, STATES, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, fromLine, hasSessions, canDeleteSessions, helperTree } from "./board.js";
+import { needsPart } from "./needs.js";
 import { setupChip, runningList } from "./start.js";
 import { icon, iconButton, button, bar, field, tint } from "./ui.js";
 
@@ -43,6 +44,7 @@ export function detail(view, t, card, width) {
         .when(!!card.feedback, (el) => el.child(box(t, t.working, "You sent it back", `kb-feedback-${card.id}`, card.feedback)))
         .when(!!card.merging, (el) => el.child(box(t, t.working, "Accepted, not merged yet", `kb-merging-${card.id}`, card.merging)))
         .when(!!card.result, (el) => el.child(box(t, t.ansi6, "Result", `kb-result-${card.id}`, card.result)))
+        .children(needsPart(view, t, card))
         .child(project(view, t, card))
         .when(!!fromLine(card), (el) => el.child(origin(t, card)))
         .when(!!card.work, (el) => el.child(git(t, card)))
@@ -117,7 +119,7 @@ function session(view, t, card) {
         .when(planning, (el) => el
           .child(button(t, { id: "kb-plan", label: "Plan with Claude", name: "chat", solid: true, run: (cx) => view.give(card.id, { kind: "new" }, cx) }))
           .child(setupChip(view, t, "plan")))
-        .when(card.column === "executing", (el) => el
+        .when(card.column === "executing" && !card.queued, (el) => el
           .child(button(t, { id: "kb-work", label: "Start with Claude", name: "executing", solid: true, run: (cx) => view.askToStart(card, {}, cx) })))
       )
       .when(planning, (el) => el.child(small("Asks you questions and fills in this card, in a tab of this space.")))
@@ -231,8 +233,9 @@ function steps(view, t, card, color) {
 function history(t, card) {
   const who = (by) => ({ you: "by you", hook: "by itself" })[by] ?? "by the agent";
   const line = (h) => {
+    if (h.start) return div().text_size(11).text_color(t.dim).child(`Started by itself, ${ago(h.at)}`);
     const what = h.from ? `${columnName(h.from)} to ${columnName(h.to)}` : `Created in ${columnName(h.to)}`;
-    return div().text_size(11).text_color(t.dim).whitespace_normal().child(`${what} ${h.undo ? "(start taken back)" : who(h.by)}, ${ago(h.at)}`);
+    return div().text_size(11).text_color(t.dim).whitespace_normal().child(`${what} ${h.undo ? (h.to === "stuck" ? "(it couldn't start)" : "(start taken back)") : who(h.by)}, ${ago(h.at)}`);
   };
   return v_flex().flex_none().gap(5).child(label(t, "HISTORY")).children([...card.history].reverse().slice(0, 12).map(line));
 }
