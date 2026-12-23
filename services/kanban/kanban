@@ -185,6 +185,23 @@ Accept is the user's permission to push. Do it like this:
   - Delete no branch and no folder, neither here nor on origin.
   - Then stop. The card goes to Done by itself once git confirms the work is pushed.
 {ASK}"""
+    if kept_branch(card.get("project"), work):
+        return f"""\
+Work on it now. The user accepted this card, but git doesn't confirm yet that its work is merged and pushed.
+Why it is back here: {card["merging"]}
+The branch is {branch}, merged into {target}. {branch} is a branch that stays: the default branch, or the one
+checked out in the main checkout. If the branch or the target is wrong, write what is right first:
+kanban edit --branch BRANCH --target TARGET --worktree DIR
+Accept is the user's permission to merge and to push. Do it like this:
+  - Merge {branch} into {target} with a merge commit. Never rebase, squash or force-push.
+  - Work in the folder where {target} is checked out (`git worktree list`). Uncommitted changes there
+    that aren't yours: don't touch them; ask. If it is checked out nowhere, make a temporary worktree
+    for {target} and remove only that one afterwards. Don't switch the branch of the main checkout.
+  - Conflicts: solve them, run the project's tests, then ask before you push. Without conflicts, push
+    without asking. Push only if origin already has {target} (`git push origin {target}`); otherwise only merge.
+  - Delete no branch and no folder that was there before, neither here nor on origin.
+  - Then stop. The card goes to Done by itself once git confirms the work is merged and pushed.
+{ASK}"""
     return f"""\
 Work on it now. The user accepted this card, but its work is not merged, pushed and cleaned up yet.
 Why it is back here: {card["merging"]}
@@ -653,6 +670,25 @@ def worktrees(folder):
     return entries[0]["worktree"], [(e["worktree"], e.get("branch", "").removeprefix("refs/heads/")) for e in entries[1:]]
 
 
+def kept_branch(project, work):
+    """Whether the branch of a card's work stays after Accept: never deleted, here or on origin, and
+    neither is a folder it is checked out in.
+
+    Kept are the target, the default branch (what origin/HEAD points to, and always main and master, as
+    a repository can be without origin/HEAD), and the branch checked out in the main checkout.
+    """
+    branch = work.get("branch")
+    if not project or not branch:
+        return False
+    if branch in (work.get("target"), "main", "master"):
+        return True
+    default = git(project, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+    if default.stdout.strip() == f"refs/remotes/origin/{branch}":
+        return True
+    main, _ = worktrees(project)
+    return bool(main) and git(main, "symbolic-ref", "--quiet", "HEAD").stdout.strip() == f"refs/heads/{branch}"
+
+
 def lock_reason(path):
     """Why a worktree is locked, "" for a lock without a reason; None when it isn't locked."""
     r = git(path, "rev-parse", "--absolute-git-dir")
@@ -702,7 +738,8 @@ def work_problems(card, cleaned):
 
     Work committed straight on the target (branch == target) has nothing to merge or clean up: before
     and after, the target is there and, where origin has it, pushed. Its folders aren't looked at, as
-    nothing is deleted.
+    nothing is deleted. Any other branch that stays (kept_branch()) must be merged and its target pushed,
+    and that is all, before and after.
     """
     work = card.get("work") or {}
     project, branch, target = card.get("project"), work.get("branch"), work.get("target")
@@ -735,6 +772,8 @@ def work_problems(card, cleaned):
         remote = git_sha(project, f"refs/remotes/origin/{target}") if target else None
         if remote and tip and not is_ancestor(project, tip, remote):
             problems.append(f"{target} on origin doesn't have its commits")
+    if kept_branch(project, work):
+        return problems
 
     _, others = worktrees(project)
     mine = [path for path, b in others if b == branch]
@@ -757,11 +796,11 @@ def work_problems(card, cleaned):
 def clean_up(project, work):
     """Deletes the branch and its worktree, here and on origin. Only once work_problems() is empty.
 
-    Work committed straight on the target has nothing to clean up: deleting its branch would delete
-    the target.
+    A branch that stays has nothing to clean up: the target, the default branch, or the one checked out
+    in the main checkout.
     """
     branch = work["branch"]
-    if branch == work.get("target"):
+    if kept_branch(project, work):
         return
     _, others = worktrees(project)
     mine = [path for path, b in others if b == branch]
@@ -793,8 +832,8 @@ def accept_card(board, card, mode=None, by="you"):
     """Review -> Done, by the user's Accept. Merges nothing itself.
 
     A card whose work is merged and pushed, with nothing left but caches, has its branch and worktree
-    removed and goes to Done; one committed straight on its target only has to be pushed, and nothing of it
-    is removed. Any other card goes back to Executing with the merging mark: its session
+    removed and goes to Done; of one whose branch stays (kept_branch()), or that is committed straight on
+    its target, nothing is removed. Any other card goes back to Executing with the merging mark: its session
     finishes the work. `mode` answers the question about a card with no branch: "check" (its session
     looks for the work) or "just" (Done, as it is).
     """
