@@ -3,12 +3,14 @@
 A bottom bar of chips for any Herdr layout.
 
 - **Left:** the focused pane's folder, its git branch, and git chips: ↑ to push, ↓ to pull,
-  changed, staged, conflicts, stashes. Chips act: "changed" opens filetree's Changed view, ↑ and ↓
-  open a push or pull menu.
+  changed, staged, conflicts, stashes. Chips act: "changed" opens filetree's tree, which marks what
+  changed; ↑ and ↓ open a push or pull menu.
 - **Right, while the focused pane runs Claude Code (or Pi):** the model, the effort, the context
   window, and the ctx / 5h / 7d meters. The numbers come from the session-bar Claude Code plugin,
-  which writes one file per terminal under `~/.local/state/herdr-session-bar/`. Clicking a Claude
-  chip opens a card with every number.
+  which writes one file per terminal under `~/.local/state/herdr-session-bar/`. Pi's come from a Pi
+  extension that writes the same file and is not in this repo
+  (`~/.pi/agent/extensions/herdr-session-bar.ts`). Clicking a Claude chip opens a card with every
+  number.
   5h also shows the time left until it resets ("5h 67% · 1h 42m"), and the card says when 5h and
   7d reset. Once that time has passed, a limit shows 0% (and 5h "reset") until the next reading.
   A session whose file has no reset time (a plugin older than 0.3.0, Pi) uses the one another
@@ -26,7 +28,7 @@ Colours come from the theme.
 - The session-bar Claude Code plugin, in `services/session-bar/claude-plugin`. Install it with
   `claude plugin marketplace add LeoKenny/herdr-mods` and
   `claude plugin install session-bar@herdr-mods`.
-- The filetree mod (`mods/filetree`, with `mods/file-icons`), for the "changed" chip's view. Both
+- The filetree mod (`mods/filetree`, with `mods/file-icons`), for the "changed" chip. Both
   are installed by `sync-mods.sh`.
 
 ## Files

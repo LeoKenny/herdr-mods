@@ -79,10 +79,16 @@ export default class ClaudeScheduler extends View {
     s.on("change", (_e, cx) => {
       if (!this.draft || this.loading) return;
       set(s.value().trim());
-      this.dirty = true;
+      this.edited();
       cx.notify();
     });
     return s;
+  }
+
+  // The form differs from what was loaded; `edits` tells a save whether more came meanwhile.
+  edited() {
+    this.dirty = true;
+    this.edits = (this.edits ?? 0) + 1;
   }
 
   close() {
@@ -99,8 +105,11 @@ export default class ClaudeScheduler extends View {
   }
 
   refreshAll(cx, first) {
+    if (this.polling) return; // a machine that doesn't answer takes longer than POLL_MS
+    this.polling = true;
     cx.spawn(async (cx) => {
       await Promise.all(this.machineList().map((m) => this.refresh(m)));
+      this.polling = false;
       if (first) this.toastNew();
       if (!this.dirty) this.load();
       cx.notify();
@@ -143,7 +152,8 @@ export default class ClaudeScheduler extends View {
     try { seen = Number(localStorage.getItem(SEEN) ?? 0); } catch { /* fine */ }
     let latest = seen;
     for (const m of this.machineList()) {
-      for (const e of this.status[key(m)]?.data?.events ?? []) {
+      const data = this.status[key(m)]?.data;
+      for (const e of data?.missed ?? data?.events ?? []) { // a service before 0.1.2 has no `missed`
         latest = Math.max(latest, e.at);
         if (e.notify && e.at > seen) {
           notify({ title: m === null ? "Claude scheduler" : `Claude scheduler on ${m}`, body: e.text, level: "warning" });
@@ -179,20 +189,21 @@ export default class ClaudeScheduler extends View {
     const list = new Set(this.draft.resume.sessions);
     if (on) list.add(name); else list.delete(name);
     this.draft.resume.sessions = [...list].sort();
-    this.dirty = true;
+    this.edited();
     cx.notify();
   }
 
   set(path, value, cx) {
     path(this.draft, value);
-    this.dirty = true;
+    this.edited();
     cx.notify();
   }
 
   save(cx) {
     if (!this.draft || this.busy) return;
     const m = this.machine;
-    const cfg = this.draft;
+    const cfg = JSON.parse(JSON.stringify(this.draft));
+    const edits = this.edits;
     this.busy = "saving…";
     this.error = "";
     this.warn = "";
@@ -202,9 +213,9 @@ export default class ClaudeScheduler extends View {
         const r = await cli(m, ["config", "set", JSON.stringify(cfg)]);
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
         if (cfg.kicker.enabled) await this.standDownOthers(m);
-        this.dirty = false;
         await this.refresh(m);
-        this.load();
+        // What was typed while it saved stays, still to be saved.
+        if (this.edits === edits) this.load();
       } catch (e) {
         this.error = String(e).replace(/^Error: /, "");
       }
@@ -245,7 +256,7 @@ export default class ClaudeScheduler extends View {
       this.end[day].set_value(theirs.days[day].end ?? "");
     }
     this.loading = false;
-    this.dirty = true;
+    this.edited();
     cx.notify();
   }
 
@@ -260,7 +271,7 @@ export default class ClaudeScheduler extends View {
         const r = await exec("python3", ["-I", "-c", INSTALL, this.src], { on: m, timeout: 60000 });
         if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim());
         await this.refresh(m);
-        this.load();
+        if (!this.dirty) this.load();
       } catch (e) {
         this.error = String(e).replace(/^Error: /, "");
       }

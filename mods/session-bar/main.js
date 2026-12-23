@@ -5,7 +5,7 @@
 // plugin (services/session-bar/claude-plugin in herdr-mods) writes to
 // ~/.local/state/herdr-session-bar/<terminal>.json. For a pane on another machine that file
 // (and the router's, and Claude Code's settings) is read on that machine, and polled.
-// Chips act: changed opens filetree's Changed view, ↑ ↓ open a push / pull menu, the
+// Chips act: changed opens filetree's tree (it marks what changed), ↑ ↓ open a push / pull menu, the
 // Claude chips open a card with every number. Colors come from theme().
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -121,7 +121,9 @@ function frameRadius() {
 
 function parseStatus(stdout) {
   const g = { branch: null, upstream: "", ahead: 0, behind: 0, changed: 0, staged: 0, untracked: 0, conflicts: 0 };
-  for (const rec of stdout.split("\0")) {
+  const recs = stdout.split("\0");
+  for (let i = 0; i < recs.length; i++) {
+    const rec = recs[i];
     if (rec.startsWith("## ")) {
       const body = rec.slice(3);
       g.branch = body.startsWith("HEAD (no branch)") ? "detached" : body.match(/^(?:No commits yet on |Initial commit on )?(.+?)(?:\.\.\.|\s|$)/)?.[1] ?? body;
@@ -132,6 +134,7 @@ function parseStatus(stdout) {
     }
     if (rec.length < 4) continue;
     const xy = rec.slice(0, 2);
+    if (/[RC]/.test(xy)) i++; // a rename or copy: the next record is its old path
     g.changed++;
     if (xy === "??") { g.untracked++; continue; }
     if (/U/.test(xy) || xy === "AA" || xy === "DD") { g.conflicts++; continue; }
@@ -192,7 +195,7 @@ export default class SessionBar extends View {
   // ── git ──────────────────────────────────────────────────────────────────────────────
   refresh(cx) {
     const { cwd, on } = where();
-    if (!cwd) { this.git = null; return; }
+    if (!cwd) { this.git = null; this.watchRepo(null, null, cx); return; }
     if (this.loading) { this.again = true; return; }
     const key = JSON.stringify([cwd, on]);
     this.loading = true;
@@ -200,7 +203,7 @@ export default class SessionBar extends View {
       try {
         const g = (args) => exec("git", [...READ, ...args], { cwd, on });
         const top = await g(["rev-parse", "--show-toplevel"]).catch(() => null);
-        if (top?.code !== 0) { if (this.key === key) this.git = null; return; }
+        if (top?.code !== 0) { if (this.key === key) { this.git = null; this.watchRepo(null, null, cx); } return; }
         const [status, stash] = await Promise.all([
           g(["status", "--porcelain=v1", "-z", "-b", "--untracked-files=normal"]),
           g(["rev-list", "--walk-reflogs", "--count", "refs/stash"]).catch(() => null),
@@ -212,33 +215,47 @@ export default class SessionBar extends View {
       finally {
         this.loading = false;
         if (this.again) { this.again = false; this.refresh(cx); }
-        cx.notify();
+        if (JSON.stringify(this.git) !== this.drawnGit) cx.notify();
       }
     });
   }
 
+  // Watches the shown repo's folder, and only it: the watch before is given back (Herdr has 64
+  // for all mods). None for a repo on another machine or a folder that isn't one.
   watchRepo(top, on, cx) {
-    if (on || this.watched === top) return;
-    this.watched = top;
+    const want = on ? null : top;
+    if ((this.watched ?? null) === want) return;
+    this.watched = want;
+    this.repoWatch?.cancel?.();
+    this.repoWatch = null;
+    const run = (this.watchRun = (this.watchRun ?? 0) + 1);
+    if (!want) return;
     cx.spawn(async (cx) => {
-      try { while (this.watched === top) { await watchFolder(top); if (this.watched === top) this.refresh(cx); } }
-      catch { if (this.watched === top) this.watched = null; }
+      try {
+        while (this.watchRun === run) {
+          await (this.repoWatch = watchFolder(want));
+          if (this.watchRun === run) this.refresh(cx);
+        }
+      } catch { if (this.watchRun === run) this.watched = null; }
     });
   }
 
   // ── Claude, from the session-bar plugin ──────────────────────────────────────────────
   watchInfo(cx) {
+    const follow = (dir) => cx.spawn(async (cx) => {
+      for (;;) {
+        try { await watchFolder(dir); this.readInfo(cx); } catch { await cx.sleep(5000); }
+      }
+    });
     cx.spawn(async (cx) => {
       try { await exec("mkdir", ["-p", infoDir(), routerDir()]); } catch {}
       this.readInfo(cx);
-      try { for (;;) { await watchFolder(infoDir()); this.readInfo(cx); } } catch {}
+      follow(infoDir());
+      follow(routerDir());
     });
-    cx.spawn(async (cx) => {
-      try { await exec("mkdir", ["-p", routerDir()]); } catch {}
-      try { for (;;) { await watchFolder(routerDir()); this.readInfo(cx); } } catch {}
-    });
-    // A remote machine's files can't be watched from here: poll them while its pane is focused.
-    cx.timer.every(REMOTE_POLL_MS, (cx) => { if (terminalOn(where().terminal).machine) this.readInfo(cx); });
+    // A remote machine's files can't be watched from here: poll them while its pane is focused,
+    // unless the last read still waits for a slow machine.
+    cx.timer.every(REMOTE_POLL_MS, (cx) => { if (!this.reading && terminalOn(where().terminal).machine) this.readInfo(cx); });
     // Whether the plugin is enabled at all lives in Claude Code's settings, on the pane's machine.
     cx.timer.every(30000, (cx) => this.readPlugin(cx));
     this.readPlugin(cx);
@@ -278,6 +295,7 @@ export default class SessionBar extends View {
     if (!terminal || !hasInfo(pane)) { if (this.info || this.router) { this.info = null; this.router = null; cx.notify(); } return; }
     const { machine, id } = terminalOn(terminal);
     if (machine && !(machine in this.routerPlugins)) this.readPlugin(cx);
+    this.reading = (this.reading ?? 0) + 1;
     cx.spawn(async (cx) => {
       let info = null, router = null;
       try {
@@ -288,7 +306,7 @@ export default class SessionBar extends View {
           const { newest, resets } = await this.newestOf(machine, h);
           info = withKnownResets(withFreshLimits(info, newest), resets);
         }
-      } catch {}
+      } catch {} finally { this.reading--; }
       if (where().terminal !== terminal) return;
       const routerNow = router?.ended ? null : router;
       if (JSON.stringify([info, routerNow]) === JSON.stringify([this.info, this.router])) return;
@@ -321,7 +339,7 @@ export default class SessionBar extends View {
 
   // ── actions ──────────────────────────────────────────────────────────────────────────
   openChanged() {
-    setShared("filetree.view", { view: "changed", n: Date.now() });
+    setShared("filetree.view", { view: "tree", n: Date.now() });
     if (!revealMod("filetree")) run("pane.split", { direction: "right", mod: "filetree" });
   }
 
@@ -354,7 +372,8 @@ export default class SessionBar extends View {
     const gitRun = (args, doing, done) => {
       const g = p.git;
       notify({ title: `${doing}…`, level: "info", timeout: 1500 });
-      exec("git", args, { cwd: g.cwd, on: g.on })
+      // A big push, or a hook that runs tests, takes longer than exec's own 30 seconds.
+      exec("git", args, { cwd: g.cwd, on: g.on, timeout: 600000 })
         .then((r) => notify(r.code === 0 ? { title: done, body: (r.stderr || r.stdout).trim().split("\n").pop(), level: "success", timeout: 3000 } : { title: `${doing} failed`, body: (r.stderr || r.stdout).trim(), level: "error", timeout: 6000 }))
         .catch((e) => notify({ title: `${doing} failed`, body: String(e?.message ?? e), level: "error", timeout: 6000 }));
     };
@@ -388,7 +407,8 @@ export default class SessionBar extends View {
     const t = theme(), w = where();
     const key = JSON.stringify([w.cwd, w.on]);
     if (key !== this.key) { this.key = key; this.git = null; this.refresh(cx); }
-    if (w.terminal !== this.infoFor) { this.infoFor = w.terminal; this.info = null; this.readInfo(cx); }
+    if (w.terminal !== this.infoFor) { this.infoFor = w.terminal; this.info = null; this.router = null; this.readInfo(cx); }
+    this.drawnGit = JSON.stringify(this.git);
     const R = frameRadius(), g = this.git, i = this.info, wide = this.width >= 900, mid = this.width >= 620;
     const ink = t.accent, name = folderName(w.cwd);
     const branch = g?.branch ?? w.pane?.branch ?? w.space?.branch ?? null;
@@ -398,9 +418,9 @@ export default class SessionBar extends View {
       branch ? chip("sb-branch", { icon: "git-branch", iconColor: ink, color: t.foreground, tip: g?.upstream ? `Tracks ${g.upstream} · click to copy` : "Click to copy", onClick: (cx) => { cx.write_to_clipboard(branch); notify({ title: "Copied", body: branch, timeout: 1500 }); } }, div().max_w(wide ? 260 : 160).truncate().child(branch)) : null,
       g?.ahead ? chip("sb-ahead", { icon: "arrow-up", color: t.ansi6, tip: `${g.ahead} to push`, onClick: () => this.openPopup("git", g.behind ? 3 * 44 + 10 : 2 * 44 + 10) }, String(g.ahead)) : null,
       g?.behind ? chip("sb-behind", { icon: "arrow-down", color: t.ansi4, tip: `${g.behind} to pull`, onClick: () => this.openPopup("git", g.ahead ? 3 * 44 + 10 : 2 * 44 + 10) }, String(g.behind)) : null,
-      g?.changed ? chip("sb-changed", { icon: "pencil", color: t.ansi11 ?? t.ansi3, tip: `${g.changed} uncommitted (${g.untracked} untracked) · open Changed`, onClick: () => this.openChanged() }, String(g.changed)) : null,
+      g?.changed ? chip("sb-changed", { icon: "pencil", color: t.ansi11 ?? t.ansi3, tip: `${g.changed} uncommitted (${g.untracked} untracked) · open the file tree`, onClick: () => this.openChanged() }, String(g.changed)) : null,
       g?.staged && mid ? chip("sb-staged", { icon: "plus", color: t.ansi2, tip: `${g.staged} staged` }, String(g.staged)) : null,
-      g?.conflicts ? chip("sb-conflicts", { icon: "triangle-alert", color: t.ansi1, tip: `${g.conflicts} with conflicts · open Changed`, onClick: () => this.openChanged() }, String(g.conflicts)) : null,
+      g?.conflicts ? chip("sb-conflicts", { icon: "triangle-alert", color: t.ansi1, tip: `${g.conflicts} with conflicts · open the file tree`, onClick: () => this.openChanged() }, String(g.conflicts)) : null,
       g?.stash && mid ? chip("sb-stash", { icon: "archive", color: t.dim, tip: `${g.stash} stash${g.stash === 1 ? "" : "es"}` }, String(g.stash)) : null,
     ].filter(Boolean);
     const meters = withResets(i?.meters).filter((m) => wide || m.label === "ctx");

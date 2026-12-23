@@ -42,6 +42,18 @@ def wait(cond, what, timeout=8.0):
     raise SystemExit(f"timed out waiting for {what}")
 
 
+def put_back(terms, space):
+    """After a failed move: the parked terminals go to a new tab of the space they came from,
+    so none is left running in no tab. One that is gone is passed over."""
+    tab = "tb" + secrets.token_hex(16)
+    for t in terms:
+        try:
+            if "herdr.tab" not in labels(t):
+                sh("hc", "label", t, f"herdr.space={space}", f"herdr.tab={tab}")
+        except SystemExit:
+            pass
+
+
 def main():
     ap = argparse.ArgumentParser(description="Move a herdr-app tab to another space.")
     ap.add_argument("tab")
@@ -75,14 +87,18 @@ def main():
     name = a.name if a.name is not None else (None if tab["name"].isdigit() else tab["name"])
     new_tab = "tb" + secrets.token_hex(16)
 
-    for t in terms:
-        sh("herdr-app", "do", "terminal.park", "--terminal", t)
-    # Parking finishes in the background and drops the labels; relabelling
-    # before that would be undone.
-    for t in terms:
-        wait(lambda: "herdr.tab" not in labels(t), f"{t} to park")
-    for t in terms:
-        sh("hc", "label", t, f"herdr.space={dest}", f"herdr.tab={new_tab}")
+    try:
+        for t in terms:
+            sh("herdr-app", "do", "terminal.park", "--terminal", t)
+        # Parking finishes in the background and drops the labels; relabelling
+        # before that would be undone.
+        for t in terms:
+            wait(lambda: "herdr.tab" not in labels(t), f"{t} to park")
+        for t in terms:
+            sh("hc", "label", t, f"herdr.space={dest}", f"herdr.tab={new_tab}")
+    except SystemExit:
+        put_back(terms, src["id"])
+        raise
 
     def landed():
         for s in app_ls():

@@ -7,8 +7,8 @@
 // `sh` runs PROBE (stats.js) on each: on a server through ssh, which keeps its connection open
 // between samples. Nothing is written there.
 //
-// The samples and their history live in this module, shared by every view of the mod; each view
-// takes a sample when the last is older than POLL and none is running, and redraws when there is
+// The samples and their history live in this module. Each view has its own copy of it (see HISTORY)
+// and takes a sample when the last is older than POLL and none is running, and redraws when there is
 // a new one.
 
 import { View, div, svg, PathBuilder, Background } from "gpui-kit";
@@ -202,6 +202,7 @@ function parseNotify(text) {
 const silent = (h) => { const sv = store.servers.get(h); return Boolean(sv?.down) && Date.now() - sv.down > store.notify.hideAfter * 60_000; };
 // The servers whose metrics are drawn in the sidebar widget and the dialog. Hidden ones are still sampled.
 const shownHosts = () => store.hosts.filter((h) => !store.notify.hidden.includes(h) && !silent(h));
+const noneShown = () => store.hosts.length > 0 && !shownHosts().length;
 
 // Notifies when a server goes online or offline, if that server's option is on. Each copy of this mod
 // (the sidebar widget and the dialog) probes on its own, so the last state is kept in shared state and a
@@ -336,7 +337,7 @@ export default class ServerStatus extends View {
       .child(div().flex_1().child("Servers"));
     for (const k of KINDS) head.child(div().w(SIDE.cell).ml(6).flex_none().text_right().child(k.name));
     el.child(head);
-    if (!list.length) return el.child(div().text_size(11.5).text_color(t.dim).child("Reading…"));
+    if (!list.length) return el.child(div().text_size(11.5).text_color(t.dim).child(noneShown() ? "All offline or hidden" : "Reading…"));
     for (const sv of list) el.child(this.sideRow(t, sv));
     return el;
   }
@@ -598,7 +599,7 @@ export default class ServerStatus extends View {
       const c = this.cards.get(h);
       if (c) { body.child(c.entity); shown++; }
     }
-    if (!shown) body.child(div().py(24).text_color(t.muted).child("Reading the servers…"));
+    if (!shown) body.child(div().py(24).text_color(t.muted).child(noneShown() ? "Every server is offline or hidden." : "Reading the servers…"));
     return root.child(head).child(body);
   }
 }

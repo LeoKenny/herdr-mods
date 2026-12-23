@@ -2,12 +2,15 @@
 
 ## Parts
 
-- **`main.js`** has one `View`, `SessionBar`. In `init` it runs two loops: a timer that refreshes
-  git every 8 seconds (`refresh`), and a folder watch on the plugin's info folder (`watchInfo`,
-  `readInfo`). A popup opened from a chip is the same class with `props().popup` set.
+- **`main.js`** has one `View`, `SessionBar`. `init` starts a timer that refreshes git every 8
+  seconds (`refresh`), the 5-second countdown check (`tick`), and `watchInfo`: a folder watch each on
+  the plugin's info folder and the router's (`readInfo`), a 3-second poll that reads only while a
+  remote pane is focused, and a 30-second look at Claude Code's plugin settings (`readPlugin`). A
+  popup opened from a chip is the same class with `props().popup` set.
 - **git:** `refresh()` runs `git status --porcelain=v1 -z -b` and the stash count, with
   `--no-optional-locks` so it never blocks another git. `parseStatus()` reads the result. The
-  repo's folder is watched (`watchRepo`) so a change shows without waiting for the timer.
+  repo's folder is watched (`watchRepo`) so a change shows without waiting for the timer; only the
+  shown repo's, the one before is cancelled.
 - **Claude:** the plugin writes `~/.local/state/herdr-session-bar/<terminal>.json`; the bar reads
   the file of the focused pane's terminal. A model router (`cc-model-router`) writes its switch to
   `~/.local/state/herdr-model-router`.
@@ -35,7 +38,7 @@
 
 - The Claude plugin is `services/session-bar/claude-plugin`. `main.js` reads the file it writes;
   the plugin and the mod must agree on that file's fields.
-- The "changed" chip opens filetree's Changed view (`mods/filetree`, which loads its icons from
+- The "changed" chip opens filetree's tree (`mods/filetree`, which loads its icons from
   `mods/file-icons/icons`).
 
 ## Checks

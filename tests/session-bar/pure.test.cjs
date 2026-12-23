@@ -69,3 +69,10 @@ test("Claude panes are recognised by their app or program", () => {
   assert.equal(B.isClaude({ app: "pi" }), false);
   assert.equal(B.isClaude(null), false);
 });
+
+test("a rename is one change, whatever its old name looks like", () => {
+  for (const old of ["AUTHORS", "README.md", "?? x"]) {
+    const g = B.parseStatus(`## main\0R  new.md\0${old}\0 M other.md\0`);
+    assert.deepEqual([g.changed, g.staged, g.untracked, g.conflicts], [2, 1, 0, 0], old);
+  }
+});

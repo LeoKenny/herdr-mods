@@ -37,7 +37,7 @@ import subprocess
 import sys
 import time
 
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 NAME = "claude-scheduler"
 HOME = os.path.expanduser("~")
 
@@ -174,8 +174,8 @@ def load_config(last_good=None):
             text = f.read()
     except FileNotFoundError:
         return default_config(), None
-    except OSError as e:
-        return last_good or default_config(), str(e)
+    except (OSError, ValueError) as e:  # ValueError: not UTF-8
+        return last_good or default_config(), f"{CONFIG}: {e}"
     try:
         return validate(json.loads(text)), None
     except ValueError as e:
@@ -191,11 +191,15 @@ def event(kind, text, notify=False):
         f.write(json.dumps(rec) + "\n")
     print(f"{time.strftime('%F %T')} {kind}: {text}", flush=True)
     if notify and shutil.which("notify-send"):
-        subprocess.run(["notify-send", "-a", "Claude scheduler", "Claude scheduler", text],
-                       capture_output=True, timeout=10)
+        try:
+            subprocess.run(["notify-send", "-a", "Claude scheduler", "Claude scheduler", text],
+                           capture_output=True, timeout=10)
+        except (OSError, subprocess.TimeoutExpired):  # no notification daemon answers
+            pass
 
 
-def recent_events(n):
+def recent_events(n, missed=False):
+    """The last n events; with missed, the last n that asked for a notification."""
     try:
         with open(EVENTS) as f:
             lines = f.readlines()
@@ -205,12 +209,16 @@ def recent_events(n):
         with open(EVENTS, "w") as f:
             f.writelines(lines[-MAX_EVENTS:])
     out = []
-    for line in lines[-n:]:
+    for line in reversed(lines):
+        if len(out) >= n:
+            break
         try:
-            out.append(json.loads(line))
+            e = json.loads(line)
         except ValueError:
-            pass
-    return out
+            continue
+        if not missed or e.get("notify"):
+            out.append(e)
+    return out[::-1]
 
 
 # --- schedule -------------------------------------------------------------
@@ -314,7 +322,8 @@ def kicker_tick(cfg, st, now_dt):
     if run_start is None:
         return
     now = epoch(now_dt)
-    new_run = k.get("last_kick", 0) < epoch(run_start)
+    # A start inside the hour that spring skips reads as an hour later; fold=1 reads it as earlier.
+    new_run = k.get("last_kick", 0) < min(epoch(run_start), epoch(run_start.replace(fold=1)))
     if not new_run and now < k.get("next_kick", 0):
         return
     ok, reset, msg = kick(st)
@@ -464,6 +473,10 @@ def resume_tick(cfg, st, now_dt):
         event("limit-hit", f"{name} stopped by the limit; resumes after "
               f"{time.strftime('%a %H:%M', time.localtime(reset + RESUME_BUFFER))}")
     for key, p in list(rs["pending"].items()):
+        if wanted and p["name"] not in wanted:  # taken off the list since it stopped
+            del rs["pending"][key]
+            rs["skipped"].pop(key, None)
+            continue
         if now < p["resetsAt"] + RESUME_BUFFER:
             continue
         outcome = resume_one(p, key, r["message"], rs)
@@ -500,12 +513,14 @@ def resume_one(p, key, message, rs):
     if typed:
         if rs["skipped"].get(key) != "draft":
             rs["skipped"][key] = "draft"
-            event("skipped", f"{name}: has unsent text, not resumed; send or clear it and it will be",
+            event("skipped", f"{name}: has unsent text, not resumed; clear it and it will be",
                   notify=True)
         return "retry"
     code, out = hc("send", address, message)
     if code != 0:
-        event("resume-failed", f"{name}: {out}")
+        if rs["skipped"].get(key) != "send-failed":
+            rs["skipped"][key] = "send-failed"
+            event("resume-failed", f"{name}: {out}")
         return "retry"
     event("resumed", f"{name} resumed")
     return "done"
@@ -594,10 +609,11 @@ def status():
         "resume": {
             "enabled": cfg["resume"]["enabled"],
             "pending": [{"name": p["name"], "at": p["resetsAt"] + RESUME_BUFFER}
-                        for p in st["resume"]["pending"].values()],
+                        for p in st["resume"]["pending"].values()] if cfg["resume"]["enabled"] else [],
         },
         "sessions": sorted(sessions, key=lambda x: x["name"].lower()),
         "events": recent_events(12),
+        "missed": recent_events(12, missed=True),
     }
 
 

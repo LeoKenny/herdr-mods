@@ -1,6 +1,6 @@
 # session-bar (Claude Code plugin)
 
-The Claude Code half of the [`session-bar`](..) Herdr mod. Herdr can't
+The Claude Code half of the [`session-bar`](../../../mods/session-bar) Herdr mod. Herdr can't
 see inside Claude Code, so this plugin sends the session's model, effort, context window
 and usage (`ctx`, `5h`, `7d`, and when each limit resets) to the bar.
 

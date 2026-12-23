@@ -29,7 +29,7 @@ computer that runs `install.sh`, then the popup follows its status file until it
 | `main.js` | the popup |
 | `service.js` | asks the installed copy what it is, starts the install, compares versions |
 | `install.sh` | downloads the release for this OS and CPU, and installs it |
-| `install.cmd`, `install.ps1` | Windows entry points for `install.sh` |
+| `install.cmd`, `install.ps1` | Windows: `install.cmd` runs `install.sh` in Git Bash, or without it `install.ps1`, the same in PowerShell |
 | `mod.json` | popup size and place |
 
 ## Tests
