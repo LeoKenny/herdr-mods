@@ -24,7 +24,7 @@ export async function runOn(machine, args, timeout = 30_000) {
   return answer;
 }
 
-export const kanban = (space, args) => runOn(space.machine, [`--space=${localId(space)}`, ...args]);
+export const kanban = (space, args, timeout) => runOn(space.machine, [`--space=${localId(space)}`, ...args], timeout);
 
 // The cards in Review and Stuck of every board on a machine; none where the command isn't installed.
 export async function loadWaiting(machine) {
@@ -41,8 +41,10 @@ export async function loadBoard(space) {
 
 // Accept of a card in Review: the command's answer is the card as it is then. `mode` answers a card
 // with no branch: "check" or "just". It rejects with code "no-branch" when it needs that answer.
+// It merges and pushes, each with a limit of its own (MERGE_TIMEOUT in the command), maybe after another Accept.
+const ACCEPTS_IN = 300_000;
 export const acceptCard = (space, id, mode, by = "you") =>
-  kanban(space, [`--name=${space.name ?? ""}`, `--folder=${space.folder ?? ""}`, "accept", String(id), ...(by === "you" ? [] : [`--by=${by}`]), ...(mode ? [`--${mode}`] : [])]);
+  kanban(space, [`--name=${space.name ?? ""}`, `--folder=${space.folder ?? ""}`, "accept", String(id), ...(by === "you" ? [] : [`--by=${by}`]), ...(mode ? [`--${mode}`] : [])], ACCEPTS_IN);
 
 // Every change also keeps the space's name and folder in its board.
 export const change = (space, args) =>

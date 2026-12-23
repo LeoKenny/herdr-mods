@@ -5,7 +5,7 @@ const { test } = require("node:test");
 const assert = require("node:assert");
 const { load, mod } = require("../support/load.cjs");
 
-const NAMES = ["args", "localId", "canPlan", "keyOf", "STATES", "columnName", "sessionState", "sameFolder", "startAs", "refusal", "placeOf", "ticksAtFirst", "setupText", "unmet", "waitText", "quickPending"];
+const NAMES = ["args", "localId", "canPlan", "keyOf", "STATES", "columnName", "sessionState", "sameFolder", "startAs", "mergeHow", "mergesElsewhere", "refusal", "placeOf", "ticksAtFirst", "setupText", "unmet", "waitText", "quickPending"];
 const board = load(mod("kanban", "board.js"), NAMES);
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const at = "2026-12-22T12:00:00Z";
@@ -45,6 +45,14 @@ test("start: refused, with the choices, when the user has to choose", () => {
   assert.equal(refused(card(1, "tasks"), null, { own: true })[0], "no-session");
   assert.equal(refused(card(1, "tasks"), null, { worktree: true }, null, false)[0], "no-git");
   assert.equal(refused(card(1, "done"), null)[0], "wrong-column");
+});
+
+test("start: accepted work is merged by a new session when its own sits in a worktree", () => {
+  const merging = (s) => card(1, "executing", { merging: "not merged", history: worked, session: { ...session("a"), ...s } });
+  assert.equal(start(merging({ worktree: "card-1" }), "closed").kind, "new");
+  assert.equal(start(merging({ worktree: "card-1" }), "idle").kind, "new");
+  assert.equal(start(merging({ cwd: "/w" }), "closed").kind, "own");
+  assert.match(refused(merging({ worktree: "card-1" }), "idle", { own: true })[1], /sits in a worktree/);
 });
 
 test("a card goes back to its place", () => {
@@ -139,6 +147,11 @@ test("accept: done, back to its session to be merged, or a choice", async () => 
   const back = await ask({ action: "accept", card: 1 }, [merging]);
   assert.deepEqual(back.log, ["accept  agent", "session 1 executing own"]);
   assert.match(back.answer.text, /isn't merged/);
+  const isolated = card(1, "executing", { merging: "feat isn't merged into main", session: { ...session("a"), worktree: "card-1" } });
+  const other = await ask({ action: "accept", card: 1 }, [isolated]);
+  assert.deepEqual(other.log, ["accept  agent", "session 1 executing new"]);
+  assert.match(other.answer.text, /merged in a new session/);
+  assert.match((await ask({ action: "resume", card: 1 }, [isolated])).answer.text, /A new session does it/);
   const globals = { acceptCard: async () => { throw Object.assign(new Error("no"), { code: "no-branch" }); } };
   assert.match((await ask({ action: "accept", card: 1 }, [card(1, "review")], { globals })).answer.error.message, /--check.*--just/);
 });

@@ -39,15 +39,20 @@
   fails; closing the board puts waiting cards back too.
 - **`board.js`** has no imports, so the tests run it without Herdr. `place()` mirrors `move_card()` in
   the command; change both together.
-- **Accept** is in the command: `accept_card()` decides, `work_problems()` says what still stands between
-  a card's work and Done, and `clean_up()` deletes the branch and worktree. The hook (`finish()`) and
-  Accept both use `work_problems()`, so the rule is in one place. `main.js` `accept()` calls
-  `board accept` through `store.js` `acceptCard()`, starts or resumes the session, and asks about a card
-  with no branch (`acceptDialog()`). Work committed straight on the target (branch == target) has
-  nothing to merge or clean up: `work_problems()` only asks that the target is there and pushed, and
-  `merging_text()` tells the session to push it and delete nothing. `kept_branch()` says whether a branch
-  stays (the target, the default branch, the main checkout's branch); `clean_up()`, `work_problems()` and
-  `merging_text()` all ask it. Such a branch only has to be merged into its target, and the target pushed.
+- **Accept** is in the command. `merge_first()` runs before the board's lock is taken, since hooks wait for that lock
+  and have ten seconds: `merge_work()` merges and pushes what needs nobody, and otherwise returns why not. Then
+  `accept_card()` decides under the lock: `work_problems()` says what still stands between a card's work and Done, and
+  `clean_up()` deletes the branch and worktree. The hook (`finish()`) and Accept both use `work_problems()`, so the
+  rule is in one place. `main.js` `accept()` calls `board accept` through `store.js` `acceptCard()`, starts or resumes
+  the session, and asks about a card with no branch (`acceptDialog()`). Work committed straight on the target
+  (branch == target) has nothing to merge or clean up: `work_problems()` only asks that the target is there and
+  pushed, and `merging_text()` tells the session to push it and delete nothing. `kept_branch()` says whether a branch
+  stays (the target, the default branch, the main checkout's branch); `clean_up()`, `work_problems()`, `merge_into()`
+  and `merging_text()` all ask it. Such a branch only has to be merged into its target, and the target pushed.
+- **Who merges** what Accept left: `mergesElsewhere()` in `board.js` is the one rule. A session in a worktree is refused
+  git in the main checkout by Claude Code (don't work around that), so the card gets a new session. `mergeHow()` (both
+  `accept()`s), `startHow()`, `startAs()`, the start dialog and `giveSession()` use it, and `giveSession()` gives no
+  session of a card with `merging` a worktree. The new session has none, so it is the one that goes on after that.
 
 ## A board's file
 
@@ -252,7 +257,15 @@ when it next changes the card.
 - The question and answer of the agreement are in the command and in `planTask()`; a test compares them.
 - The hook runs after every tool call, so what it imports counts (about 70 ms in all).
 - Git runs only where it has to: the hook asks git only when a card with `merging` stops. Reading uses
-  local git alone (no fetch, no push); `GIT_TIMEOUT` is 8 s, inside the hook's 10 s.
+  local git alone (no fetch, no push); `GIT_TIMEOUT` is 8 s, inside the hook's 10 s. A merge and a push get
+  `MERGE_TIMEOUT`, so they must never run under the board's lock. `ACCEPTS_IN` in `store.js` has to be longer than both.
+- `git()` never asks for anything: no input, and a session of its own, so ssh finds no terminal for a password. A git
+  that takes too long gets SIGTERM with all it started: killed at once, it would leave `index.lock` behind.
+- **What a merge by Accept must not do** (checked with git 2.43): `merge.autostash` would stash the user's changes, so
+  `--no-autostash`. Git refuses to overwrite changed and new files, but overwrites *ignored* ones without a word,
+  also with `--no-overwrite-ignore`: `is_taken()` looks for them first. Only a merge that `merge_into()` began is
+  aborted: nothing was under way before, and `MERGE_HEAD` is the branch's commit. That keeps local changes.
+- One Accept merges at a time on a machine (`Store.accepting()`, a lock on `.accept`), so two never meet in one folder.
 - Accept is the only path that deletes anything in git. It deletes caches and nothing else, by checking
   `tree_state()` first; `worktree remove --force` is safe only after that check.
 - `work_problems()` judges "merged" by the branch's commit when the branch exists, else by `work.tip`.

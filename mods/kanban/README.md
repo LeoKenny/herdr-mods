@@ -44,7 +44,7 @@ started is kept first by the count in the sidebar (below), so without that block
 - **Link another session** in a card that has one adds a helper: a second, third session that works on the
   same card. See "Several sessions on a card" below.
 - **Review** cards have Accept and Send back. A card sent back goes to the top of Tasks.
-- **Accept** is your permission to merge and push the card's work, and it's what cleans the work up
+- **Accept** merges, pushes and cleans up the card's work, or has a session do it when something needs a person
   (see "Accept" below). Dragging a card from Review to Done does the same.
 - **Entering Done closes the card's sessions**, however the card gets there: Claude ends and its tab closes. See
   "Sessions of a card that is Done" below.
@@ -161,33 +161,47 @@ open card lists them all: go to one, unlink it, or make it the main one (the sta
 
 ## Accept
 
-Accept says the work is finished, and it is the permission to merge and push it. The command decides
-what happens, from the git work the session wrote on the card (its branch, the branch it merges into,
-and its worktree). It reads git only; nothing is pushed except to delete the card's branch on origin,
-and some branches always stay, here and on origin, with the folders they are checked out in: the target,
-the default branch (the one `origin/HEAD` points to, and always `main` and `master`), and the branch
-checked out in the main checkout.
+Accept says the work is finished, and it is the permission to merge and push it. The command does that, by
+the git work the session wrote on the card (its branch, the branch it merges into, and its worktree). What
+needs a person is left to a Claude session. Some branches always stay, here and on origin, with the folders
+they are checked out in: the target, the default branch (the one `origin/HEAD` points to, and always `main`
+and `master`), and the branch checked out in the main checkout.
 
 | The card's work | What happens |
 |---|---|
-| Merged into its target and the target is on origin, nothing left in the worktree but caches | The worktree, the branch here and the branch on origin are deleted; the card goes to Done |
-| Not merged, or the target on origin lacks its commits, or uncommitted or new files, or ignored files that aren't caches | Back to Executing with a "Merging" note saying why; the session is told to finish it |
-| Committed straight on the target (branch and target are the same), and the target is on origin if origin has it | The card goes to Done. Nothing is deleted, neither a branch nor a folder, and uncommitted or new files don't hold it |
-| Committed straight on the target, and the target on origin lacks its commits | Back to Executing with a "Merging" note; the session is told to push the target and delete nothing |
-| Another branch that stays (say `main`, merged into `dev`), merged into its target and the target is on origin if origin has it | The card goes to Done. Nothing is deleted, neither a branch nor a folder, and uncommitted or new files don't hold it |
-| Another branch that stays, not merged, or the target on origin lacks its commits | Back to Executing with a "Merging" note; the session is told to merge and push the target and delete nothing that was there |
-| No branch written, project is a git repository | A dialog: "Let Claude check" (back to Executing, its session looks for the work) or "Just accept" |
+| Committed on its branch, nothing left in the worktree but caches | Merged into the target with a merge commit, and the target is pushed if origin has it. Then the worktree, the branch here and the branch on origin are deleted; the card goes to Done |
+| Merged already | The same, without the merge; the target is pushed if origin lacks its commits |
+| Uncommitted or new files, or ignored files that aren't caches | Nothing is merged. Back to Executing with a "Merging" note saying why; a session finishes it |
+| Accept can't merge or push it by itself (see below) | The same, with the reason in the note |
+| Committed straight on the target (branch and target are the same) | The target is pushed if origin has it, and the card goes to Done. Nothing is deleted, neither a branch nor a folder, and uncommitted or new files don't hold it |
+| Another branch that stays (say `main`, merged into `dev`), merged into its target | The same |
+| Another branch that stays, not merged | Back to Executing with a "Merging" note: the two branches may be swapped on the card, so a session checks that first. It deletes nothing that was there |
+| No branch written, project is a git repository | A dialog: "Let Claude check" (back to Executing, a session looks for the work) or "Just accept" |
 | Project isn't a git repository, or no project | Done, as before |
 
+Accept merges in the folder where the target is checked out. It leaves the merge to a session, and that folder as
+it was, when
+- the work conflicts with the target (tested without touching a file),
+- changed, new or ignored files in that folder are in the way, or something is staged there,
+- a merge, rebase or cherry-pick is under way there or in the card's worktree,
+- the target is checked out nowhere, or the card's worktree is locked by you,
+- git, or a hook of the project, refuses the merge or takes over a minute, or git is older than 2.38.
+
+It never forces a push. When origin refuses it, the merge stays here and the note has git's reason. It doesn't run
+the project's tests. The card says "Accepting" while it runs, which can take a minute or two.
+
 Claude locks the worktree it was started in while it runs. Accept removes merged work all the same, and the
-session closes with the card. One that is still working stays open, but its folder is gone. A worktree you locked yourself is kept: Accept says so, and
-the card stays in Review.
+session closes with the card. One that is still working stays open, but its folder is gone. A worktree you locked yourself is
+kept: Accept says so, and the card stays in Review when its work was merged already.
 
 A card in Executing with the merging note:
+- Its own session does it when that one runs in the main checkout. One that sits in a worktree can't: Claude Code
+  refuses it git outside its folder. Then a new session starts in the project folder, without a worktree, and
+  reads the card. The old one stays in the card's list of sessions and closes with the card.
 - The session merges the branch into its target with a merge commit (never rebase, squash or force-push),
   pushes only if origin already has the target, and asks before pushing when there were conflicts.
-- Caches (`__pycache__`, `.pytest_cache`, `node_modules` and so on) are deleted; anything else is asked
-  about. Uncommitted changes of someone else in the target's folder are not touched.
+- Caches (`__pycache__`, `.pytest_cache`, `node_modules`, the `gpui-kit.d.ts` that Herdr writes, and so on) are deleted; anything else is asked
+  about, also uncommitted work in the worktree. Uncommitted changes of someone else in the target's folder are not touched.
 - It cleans up (not for a branch that stays), then stops. When the session stops, the card goes to Done if git confirms the work is
   merged, pushed and cleaned up, otherwise to Stuck with its last message.
 - The note stays while the card is Stuck or the session goes on. Moving the card to another column takes
@@ -359,11 +373,11 @@ Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the m
 ## Tests
 
 `tests/kanban/board.test.cjs` (the logic), `tests/kanban/test_kanban.py` (the command),
-`tests/kanban/test_accept.py` (Accept and the hook's answer, in temporary git repositories with a bare
+`tests/kanban/test_accept.py` (Accept, what it merges by itself, and the hook's answer, in temporary git repositories with a bare
 folder as origin), `tests/kanban/test_sessions.py` (the sessions of a card and erasing them, in a temporary
 Claude folder, never the real one), `tests/kanban/test_helpers.py` (helpers, children and waiting for them), `tests/kanban/test_own_card.py` (parts of
 the description, steps and `--json`), `tests/kanban/test_needs.py` and `tests/kanban/needs.test.cjs` (cards that wait for others, in the command and on the board), `tests/kanban/test_quick.py` and `tests/kanban/quick.test.cjs` (model and effort by task, and "Just do it"), `tests/kanban/test_agent.py` (the Kanban agent and its requests),
-`tests/kanban/requests.test.cjs` (how the mod carries them out), `tests/kanban/chat.test.cjs` (its chat and
+`tests/kanban/requests.test.cjs` (how the mod carries them out), `tests/kanban/session.test.cjs` (which session a card gets, and its worktree), `tests/kanban/chat.test.cjs` (its chat and
 the narrow board) and `tests/kanban/install.test.cjs` (its installer).
 
 ## License
