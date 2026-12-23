@@ -17,9 +17,10 @@ export const setupFor = (card) => setupOf(canPlan(card) ? "plan" : "work");
 
 export const folderOf = (space, card) => card.project || space.folder || (space.machine ? null : home());
 
+// Whether a worktree can be made of a folder: a git repository that has a commit.
 export async function isRepository(space, folder) {
   try {
-    return (await exec("git", ["-C", folder, "rev-parse", "--is-inside-work-tree"], { on: space.machine })).stdout.trim() === "true";
+    return !!(await exec("git", ["-C", folder, "rev-parse", "--verify", "--quiet", "HEAD"], { on: space.machine })).stdout.trim();
   } catch { return false; }
 }
 
@@ -37,8 +38,8 @@ export async function firstFolder(space, folders) {
 }
 
 // Gives a card its session. `how`:
-//   { kind: "new", worktree }      a new conversation; `worktree` in one of its own
-//   { kind: "own", worktree }      the one it has: told to go on, or resumed if it is closed
+//   { kind: "new" }                a new conversation; work in a git repository gets a worktree of its own
+//   { kind: "own", worktree }      the one it has: told to go on (`worktree`: in one that it makes), or resumed if it is closed
 //   { kind: "link", agent, take }  a running one; `take` it from the card it has
 //   { kind: "helper", agent, take }  the same, but beside the main session; it isn't told
 // A card in Ideas or Tasks gets planned, one in Executing worked on, others only get the session.
@@ -50,8 +51,10 @@ export async function giveSession(space, card, how, cx, held = () => {}) {
     return kanban(space, args.link(card.id, { terminal: localTerminal(space, agent.address), cwd, take, helper: true }));
   }
   if (how.kind === "own" && !card.session) how = { ...how, kind: "new" }; // nothing to go on in
-  const name = how.worktree ? worktreeName(card, space) : null;
   const planning = canPlan(card), working = card.column === "executing";
+  // The command knows whether there is a repository, and makes the worktree when it starts from another card's branch.
+  const name = how.kind === "new" ? (working ? (await kanban(space, args.worktree(card.id))).worktree : null)
+    : how.worktree ? worktreeName(card, space) : null;
   const task = planning ? planTask(card) : working ? workTask(card, how.kind === "new" ? null : name) : null;
   if (how.kind === "new") return open(space, card, { task, worktree: name }, cx);
   if (how.kind === "link") {

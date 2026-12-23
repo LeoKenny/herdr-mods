@@ -3,9 +3,9 @@
 // serve`), carried out as the board's buttons do, and answered (`kanban board answer`).
 
 import { spaces, machines, agents, terminals, checking } from "herdr";
-import { args, localId, canPlan, keyOf, STATES, columnName, sessionState, sameFolder, startAs, refusal, placeOf, ticksAtFirst, setupText } from "./board.js";
+import { args, localId, canPlan, keyOf, STATES, columnName, sessionState, sameFolder, startAs, refusal, placeOf, ticksAtFirst, setupText, unmet, waitText } from "./board.js";
 import { kanban, runOn, change, acceptCard } from "./store.js";
-import { giveSession, isRepository, setupFor } from "./session.js";
+import { giveSession, isRepository, setupFor, setupOf } from "./session.js";
 import { loadSessions, rowState, eraseTicked } from "./sessions.js";
 
 const WAIT = 12;          // seconds the command waits for a request, on a machine with a Kanban agent
@@ -75,10 +75,15 @@ const ACTIONS = {
     if (!card) throw refusal("no-card", `there is no card #${id} on this board`);
     const busy = sameFolder(cards, card);
     const repo = !!(busy || options.worktree) && await isRepository(space, card.project);
-    const how = startAs(card, stateOf(space, card), busy, repo, options);
+    const how = !options.now && card.column !== "done" && card.column !== "executing" && unmet(cards, card).length ? null
+      : startAs(card, stateOf(space, card), busy, repo, options);
     const back = card.column === "executing" ? null : placeOf(cards, card);
     const move = (...a) => change(space, [...args.move(...a), "--by=agent"]);
-    const now = back ? await move(id, "executing", null, options.note ?? "") : card;
+    const queue = !options.now && unmet(cards, card).length > 0;
+    const now = back ? await move(id, "executing", null, options.note ?? "", false, { queue, now: !!options.now, setup: setupOf("work") }) : card;
+    if (now.queued) {
+      return `Card #${id} is in Executing. ${waitText(cards.map((c) => (c.id === id ? now : c)), now)}; its work starts by itself then. To start it anyway: kanban board start ${id} --now`;
+    }
     try {
       await giveSession(space, now, how, cx);
     } catch (e) {

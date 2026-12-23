@@ -18,6 +18,8 @@ For the agent working on a card:
   kanban edit [--title T] [--project DIR] [--desc D | --append TEXT | --replace OLD NEW]
                                 the description: all of it, a paragraph more, or one passage
   kanban edit [--branch B] [--target T] [--worktree DIR]   the work: its branch, the branch it merges into, its folder
+  kanban needs add N... [--review]   this card waits until card N is Done, or with --review already in Review
+  kanban needs rm N...          it doesn't wait for card N; `kanban needs` alone lists the open cards
   kanban idea TITLE [DESC] [--project DIR] [--session ID]
                                 file other work you found, in Ideas
   kanban ideas                  the titles on the board, to see what is filed already
@@ -64,7 +66,9 @@ AGENT_MOVES = {
 PLAN = """\
   kanban edit [--title T] [--project DIR] [--desc D | --append TEXT | --replace OLD NEW]
   kanban step add "TEXT" ["TEXT" ...]      also: step edit N "TEXT", step rm N, step move N TO,
-                                           step set "TEXT" ... (replaces the open steps)"""
+                                           step set "TEXT" ... (replaces the open steps)
+  kanban needs add N [--review]            it can only start once card N is Done, or already in Review;
+                                           needs rm N; needs alone lists the cards"""
 
 # The hook sees a dialog, but not a question in plain text.
 ASK = "Ask the user everything with the AskUserQuestion dialog, never in plain text."
@@ -134,8 +138,14 @@ You help with this card. Its main session leads the work, so do only what you we
 """
 
 
+QUEUED = """\
+It is queued: its work starts by itself, in a session of its own, once it waits for nothing. Don't start it."""
+
+
 def next_text(card, helper=False):
     """What the session of a card is told, for the column it is in."""
+    if card.get("queued"):
+        return QUEUED
     if helper:
         return HELPER + ASK
     if card["column"] == "executing" and card.get("merging"):
@@ -165,8 +175,10 @@ def boards_folder():
 
 
 class Store:
-    def __init__(self, folder):
+    def __init__(self, folder, launches=True):
         self.folder = folder
+        self.launches = launches  # False in `kanban launch` itself, which looks again when it is done
+        self.due = set()  # the spaces where a saved change lets a card start or catch up
 
     def path(self, space):
         if not re.fullmatch(r"[A-Za-z0-9_-]+", space):
@@ -177,9 +189,13 @@ class Store:
     def lock(self):
         """Every change happens inside this, so two writers never overwrite each other."""
         os.makedirs(self.folder, exist_ok=True)
-        with open(os.path.join(self.folder, ".lock"), "a") as f:
-            fcntl.flock(f, fcntl.LOCK_EX)
-            yield
+        try:
+            with open(os.path.join(self.folder, ".lock"), "a") as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                yield
+        finally:
+            while self.due:
+                start_launch(self.due.pop())
 
     def load(self, space):
         """The space's board, or an empty one that isn't saved yet."""
@@ -225,6 +241,7 @@ class Store:
         import tempfile
 
         path = self.path(board["space"]["id"])
+        settle_needs(board)
         fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=self.folder)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -237,6 +254,8 @@ class Store:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp)
             raise
+        if self.launches and is_due(board):
+            self.due.add(board["space"]["id"])
 
     @contextlib.contextmanager
     def edit(self, space):
@@ -334,6 +353,8 @@ def add_card(board, by, title, description="", column="ideas", project=None, fro
         "helpers": [],    # the other sessions that work on it
         "unlinked": [],   # what the user unlinked, so that it isn't linked again by itself
         "asks": [],       # what a card in Stuck waits for: { id, name, note }, `id` null for the main session
+        "needs": [],      # what it depends on: see "Cards that wait for others"
+        "queued": None,   # { at, setup, now, starting }: in Executing, but its work hasn't started
         "waiting": None,  # { said, at, helpers }: the main session stopped while helpers may still work
         "createdBy": by,
         "fromCard": from_card,
@@ -380,11 +401,13 @@ def edit_card(card, args):
         card["work"] = {k: work.get(k) for k in ("branch", "target", "worktree", "tip")} if any(work.values()) else None
 
 
-def move_card(board, card, column, by, note=None, before=None, top=False, undo=False):
+def move_card(board, card, column, by, note=None, before=None, top=False, undo=False, queue=None, build=True, setup=None):
     """Moves a card and places it: before another card, on top of the column, or at its end.
 
     The order of `cards` is the order inside each column. `undo` marks a move that takes back the one
     before it (an Undo, or a start that failed), so that the work doesn't count as started.
+    A card that enters Executing too early is queued; `queue` True queues it in any case, False never.
+    `build` False: the work isn't built on the branches of the cards it depends on. `setup` is how the session of a queued card starts.
     """
     origin = card["column"]
     target = find(board, before) if before is not None else None
@@ -410,6 +433,19 @@ def move_card(board, card, column, by, note=None, before=None, top=False, undo=F
     card["moved"] = at
     card["history"].append({"at": at, "by": by, "from": origin, "to": column, "note": note, **({"undo": True} if undo else {})})
     card["stuck"] = note if column == "stuck" else None
+    card["queued"] = None
+    if column == "executing" and by != "hook":
+        if queue or (queue is None and unmet(board, card)):
+            card["queued"] = {"at": at, "setup": read_setup(setup), "now": False, "starting": None}
+            card["history"][-1]["queued"] = True
+        else:
+            meet_needs(board, card, build)
+    elif undo and not worked_before(card):
+        for need in card.get("needs") or []:
+            need.update(NOT_MET)
+    elif column in ("review", "done"):
+        for need in card.get("needs") or []:
+            need["told"] = False  # it caught up
     if by != "hook" or column not in ("executing", "stuck"):
         card["asks"] = []
         card["waiting"] = None
@@ -640,6 +676,7 @@ def accept_card(board, card, mode=None, by="you"):
     """
     if card["column"] != "review":
         raise Refused("wrong-column", f"card #{card['id']} is in {card['column'].capitalize()}; Accept works from Review")
+    hold_accept(board, card)
     project = card.get("project")
     work = card.get("work") or {}
     if mode == "just" or not project or not is_repo(project):
@@ -657,12 +694,266 @@ def accept_card(board, card, mode=None, by="you"):
             card["work"] = work
         problems = work_problems(card, cleaned=False)
     if problems:
-        move_card(board, card, "executing", by)
+        move_card(board, card, "executing", by, queue=False, build=False)
         card["feedback"] = None
         card["merging"] = "; ".join(problems)
         return
     clean_up(project, work)
     move_card(board, card, "done", by)
+
+
+# --- Cards that wait for others ------------------------------------------------------------------
+#
+# `needs` of a card has one entry for each card it depends on: { id, when, met, base, back, due, told }.
+#   when   "done", or "review": whether that card counts as finished in Done only, or already in Review
+#   met    the work started, so this one isn't waited for again
+#   base   the work is built on that card's branch, which wasn't merged yet
+#   back   that card was sent back since; `due` once it is finished again: this one has to be told
+#   told   it was told to catch up, and hasn't finished since
+# A card that enters Executing too early is `queued` there; `kanban launch` starts it.
+
+NOT_MET = {"met": False, "base": False, "back": False, "due": False, "told": False}
+SETUP_FLAGS = {"model": "--model", "effort": "--effort", "mode": "--permission-mode"}
+START_LASTS = 180  # seconds; a start that takes longer was cut off
+
+
+def card_of(board, card_id):
+    return next((c for c in board["cards"] if c["id"] == card_id), None)
+
+
+def finished(other, need):
+    """Whether a card is as far as another one waits for. Accepted and still being merged is past Review."""
+    if other["column"] == "done":
+        return True
+    return need["when"] == "review" and (other["column"] == "review" or bool(other.get("merging")))
+
+
+def unmet(board, card):
+    """The cards that a card still waits for, in the order they were added."""
+    found = [(card_of(board, n["id"]), n) for n in card.get("needs") or [] if not n.get("met")]
+    return [other for other, need in found if other and not finished(other, need)]
+
+
+def worked_before(card):
+    """Whether the work was started before. The mod has the same rule: workedBefore() in board.js."""
+    moves = [h for h in card["history"] if h["from"] != h["to"]]
+    before = moves[:-1] if card["column"] == "executing" and moves and moves[-1]["to"] == "executing" else moves
+    return any(h["to"] == "executing" and not h.get("queued") and not (i + 1 < len(moves) and moves[i + 1].get("undo"))
+               for i, h in enumerate(before))
+
+
+def read_setup(text):
+    """How a session starts: what the board sent, else the work settings that Herdr keeps on this machine."""
+    try:
+        if text:
+            saved = json.loads(text)
+        else:
+            with open(os.path.join(os.path.dirname(boards_folder()), "..", "..", "shared.json"), encoding="utf-8") as f:
+                saved = json.load(f)["kanban.setup"]["work"]
+        return {k: saved[k] for k in SETUP_FLAGS if isinstance(saved.get(k), str) and saved[k]}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def folder_of(board, card):
+    return card.get("project") or board["space"].get("folder") or os.path.expanduser("~")
+
+
+def can_branch(folder):
+    """Whether a worktree can be made of a folder: it is in a git repository that has a commit."""
+    return is_repo(folder) and git_sha(folder, "HEAD") is not None
+
+
+def same_repo(a, b):
+    def common(folder):
+        r = git(folder, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        return os.path.realpath(r.stdout.strip()) if r.returncode == 0 else None
+
+    return a == b or (common(a) is not None and common(a) == common(b))
+
+
+def base_branch(board, card, other):
+    """The branch of a card that another one's work can start from: unmerged, and in the same repository."""
+    branch = (other.get("work") or {}).get("branch")
+    if other["column"] == "done" or not branch:
+        return None
+    folder = folder_of(board, card)
+    there = same_repo(folder, folder_of(board, other)) and git_sha(folder, f"refs/heads/{branch}")
+    return branch if there else None
+
+
+def meet_needs(board, card, build=True):
+    """The work starts: nothing is waited for again, and it is built on what is finished but not merged."""
+    for need in card.get("needs") or []:
+        other = card_of(board, need["id"])
+        if not need.get("met"):
+            ready = build and other and need["when"] == "review" and finished(other, need)
+            need.update({**NOT_MET, "met": True, "base": bool(ready and base_branch(board, card, other))})
+        elif need.get("due"):  # the message that starts the work sends the session to its card
+            need.update({"due": False, "told": True})
+
+
+def settle_needs(board):
+    """Follows the cards that others depend on. Runs with every save."""
+    ids = {c["id"] for c in board["cards"]}
+    for card in board["cards"]:
+        if not card.get("needs"):
+            continue
+        card["needs"] = [n for n in card["needs"] if n["id"] in ids]
+        for need in card["needs"]:
+            if not need.get("base") or card["column"] == "done":
+                continue
+            other = card_of(board, need["id"])
+            if other["column"] == "done" and not (need.get("back") or need.get("due") or need.get("told")):
+                need["base"] = False  # merged: nothing of it is only on its branch any more
+            elif not finished(other, need):
+                need.update({"back": True, "due": False, "told": False})
+            elif need.get("back"):
+                need.update({"back": False, "due": True})
+
+
+def in_the_way(board, card):
+    """The card being worked on in the same folder, when no worktree can keep the two apart."""
+    folder = folder_of(board, card)
+
+    def there(c):
+        if c is card or c.get("queued") or folder_of(board, c) != folder or (c.get("session") or {}).get("worktree"):
+            return False
+        return c["column"] == "executing" or (c["column"] == "stuck" and bool(c.get("session")))
+
+    other = next((c for c in board["cards"] if there(c)), None)
+    return other if other and not can_branch(folder) else None
+
+
+def cut_off(card):
+    at = (card.get("queued") or {}).get("starting")
+    return bool(at) and seconds_since(at) > START_LASTS
+
+
+def can_start(board, card):
+    queued = card.get("queued")
+    if not queued or queued.get("starting"):
+        return False
+    return bool(queued.get("now")) or (not unmet(board, card) and not in_the_way(board, card))
+
+
+def must_catch_up(card):
+    """In Stuck it waits for the user first, and in Ideas and Tasks for its work to start."""
+    return card["column"] in ("executing", "review") and not card.get("queued") and any(n.get("due") for n in card.get("needs") or [])
+
+
+def is_due(board):
+    return any(can_start(board, c) or cut_off(c) or must_catch_up(c) for c in board["cards"])
+
+
+def hold_accept(board, card):
+    """A card built on another one's branch waits for it: merging it would merge the other one, too."""
+    for need in card.get("needs") or []:
+        other = card_of(board, need["id"])
+        if need.get("base") and other and other["column"] != "done":
+            raise Refused("waits", f"card #{card['id']} is built on card #{other['id']} ({other['title']}), which isn't accepted yet: "
+                                   f"merging it would also merge the work of #{other['id']}. Accept #{other['id']} first")
+
+
+def change_needs(board, card, args):
+    needs = card.setdefault("needs", [])
+    if not args.needs:
+        return
+    if args.needs == "rm":
+        for n in args.n:
+            if not any(x["id"] == n for x in needs):
+                raise Refused("no-need", f"card #{card['id']} doesn't depend on #{n}")
+        needs[:] = [x for x in needs if x["id"] not in args.n]
+        return
+    if card["column"] == "done":
+        raise Refused("done", f"card #{card['id']} is Done; it waits for nothing")
+    when = "review" if args.review else "done"
+    for n in args.n:
+        other = find(board, n)
+        way = chain(board, n, card["id"])
+        if way:
+            raise Refused("circle", f"card #{card['id']} can't wait for " + (
+                "itself" if n == card["id"] else f"#{n}: that would be a circle, {' -> '.join(f'#{i}' for i in [card['id'], *way])}"))
+        there = next((x for x in needs if x["id"] == other["id"]), None)
+        if there:
+            there["when"] = when
+        else:
+            needs.append({"id": n, "when": when, **NOT_MET})
+
+
+def chain(board, start, end):
+    """The way from a card to another one along what they depend on, both included; None without one."""
+    ways, seen = [[start]], {start}
+    for way in ways:
+        if way[-1] == end:
+            return way
+        for need in (card_of(board, way[-1]) or {}).get("needs") or []:
+            if need["id"] not in seen:
+                seen.add(need["id"])
+                ways.append([*way, need["id"]])
+    return None
+
+
+def own_project(card, worktree, folder):
+    """Work in a worktree has to be found and merged at Accept, so its card needs a project."""
+    if worktree and folder and not card.get("project"):
+        card["project"] = folder
+
+
+def waits_text(board, card):
+    """What a queued card waits for, to put after its title; "" for any other card."""
+    if not card.get("queued"):
+        return ""
+    if card["queued"].get("starting"):
+        return " · starting"
+    others = unmet(board, card)
+    if others:
+        return f" · waits for {', '.join('#' + str(o['id']) for o in others)}"
+    busy = in_the_way(board, card)
+    return f" · waits for the folder, where #{busy['id']} is being worked on" if busy else " · starting"
+
+
+def needs_lines(board, card):
+    lines = []
+    for need in card.get("needs") or []:
+        other = card_of(board, need["id"])
+        if other:
+            lines.append(f"  #{other['id']} {other['title']} · {other['column'].capitalize()}"
+                         f"{' · Review is enough' if need['when'] == 'review' else ''}{' · was sent back' if need.get('back') else ''}")
+    after = [f"#{c['id']}" for c in board["cards"] if c["column"] != "done" and any(n["id"] == card["id"] and not n.get("met") for n in c.get("needs") or [])]
+    if lines:
+        lines = ["Depends on:", *lines]
+    if card.get("queued"):
+        lines.append(f"Queued{waits_text(board, card)}")
+    if after:
+        lines.append(f"Waiting for this card: {', '.join(after)}")
+    return lines
+
+
+def built_text(board, card):
+    """What the session is told about the unmerged work of other cards that its own is built on."""
+    lines = []
+    for need in card.get("needs") or []:
+        other = card_of(board, need["id"])
+        if not need.get("base") or not other:
+            continue
+        branch = base_branch(board, card, other)
+        name = f"#{other['id']} ({other['title']})"
+        if need.get("told"):
+            lines.append(f"Card {name} was sent back and is finished again. {catch_up_text(card, other, branch)}")
+        elif need.get("back"):
+            lines.append(f"Card {name}, which this work is built on, was sent back and is being changed. Go on; you are told when it is finished.")
+        elif branch:
+            lines.append(f"This work is built on card {name}, which isn't merged yet: your branch must contain its branch {branch}. "
+                         f"If it doesn't (`git merge-base --is-ancestor {branch} HEAD`), merge {branch} into yours first. "
+                         f"The target is the same as its target{': ' + other['work']['target'] if other['work'].get('target') else ''}.")
+    return "\n".join(lines)
+
+
+def catch_up_text(card, other, branch):
+    source = branch or (other.get("work") or {}).get("target") or "the branch it was merged into"
+    return (f"Merge its new commits into your branch (`git merge {source}`; no rebase), solve conflicts, and check that the work of "
+            f"card #{card['id']} still holds: run its tests again and change what doesn't fit any more.")
 
 
 # --- Which card belongs to this session ----------------------------------------------------------
@@ -1017,6 +1308,7 @@ def link_card(store, space, card_id, args):
             for h in [h for h in card.get("helpers") or [] if same_session(h, terminal, session_id)]:
                 drop_link(card, h)  # it becomes the main one
             card["session"] = link
+            own_project(card, args.worktree, args.cwd)
         keep_session(card)
         for b in changed:
             store.save(b)
@@ -1268,8 +1560,10 @@ You are the Kanban agent of this board: do with it what the user asks you in thi
   kanban board edit N [--title T] [--desc D | --append TEXT | --replace OLD NEW] [--project DIR]
   kanban board step N add TEXT... [--at M]     also: done|undo M..., edit M TEXT, move M TO, rm M, set TEXT...
   kanban board move N COLUMN [--before ID | --top] [--note WHY]     also to another place in its column
+  kanban board needs N add M... [--review]   N waits until M is Done, or with --review already in Review; also: rm M...
   kanban board plan N                     opens a session that plans it with the user
-  kanban board start N                    to Executing; opens the session that does the work
+  kanban board start N                    to Executing; opens the session that does the work. A card that still
+                                          waits for others is queued and starts by itself; --now starts it anyway
   kanban board resume N                   opens its closed session again
   kanban board accept N                   Review -> Done; permission to merge and push its work
   kanban board move N tasks --note WHY    sends a card in Review back: what is missing
@@ -1386,7 +1680,7 @@ def answer_request(name, data):
 # --- Text ----------------------------------------------------------------------------------------
 
 
-def render(card):
+def render(card, board=None):
     lines = [f"Card #{card['id']} · {card['column'].capitalize()}", card["title"]]
     if card["project"]:
         lines.append(f"Project: {card['project']}")
@@ -1398,6 +1692,8 @@ def render(card):
     origin += [f"session {card['fromSession']}"] if card.get("fromSession") else []
     if origin:
         lines.append(f"From: {', '.join(origin)}")
+    if board:
+        lines += needs_lines(board, card)
     if card["description"]:
         lines += ["", card["description"]]
     steps = card["checklist"]
@@ -1423,7 +1719,7 @@ def render_board(board):
         for c in cards:
             steps = c["checklist"]
             progress = f"  {sum(s['done'] for s in steps)}/{len(steps)}" if steps else ""
-            lines.append(f"  #{c['id']} {c['title']}{progress}")
+            lines.append(f"  #{c['id']} {c['title']}{progress}{waits_text(board, c)}")
     return "\n".join(lines)
 
 
@@ -1444,8 +1740,9 @@ def agent_command(store, args):
             "only the user accepts a card into Done",
         )
     if command == "show":
-        with my_card(store, change=False) as (_, card, helper):
-            return card, render(card) + "\n\n" + next_text(card, helper)
+        with my_card(store, change=False) as (board, card, helper):
+            built = built_text(board, card) if card["column"] == "executing" and not card.get("queued") else ""
+            return card, "\n\n".join(filter(None, [render(card, board), built, next_text(card, helper)]))
     if command == "idea":
         new = file_idea(store, args)
         return new, f"Filed #{new['id']} in Ideas: {new['title']}"
@@ -1464,6 +1761,11 @@ def agent_command(store, args):
         elif command == "step":
             change_steps(card, args)
             message = render(card)
+        elif command == "needs":
+            change_needs(board, card, args)
+            message = "\n".join(needs_lines(board, card)) or f"Card #{card['id']} depends on no card."
+            if not args.needs:
+                message += "\n\nThe open cards:\n" + render_filed(filed_cards(board, None))
         else:
             message = agent_move(board, card, command, args)
     return card, message
@@ -1641,6 +1943,8 @@ def agent_move(board, card, command, args):
             f"card #{card['id']} is in {card['column'].capitalize()}; `kanban {command}` works from "
             f"{' or '.join(c.capitalize() for c in origins)}.\n{next_text(card)}",
         )
+    if card.get("queued"):
+        raise Refused("queued", f"card #{card['id']} is queued.\n{QUEUED}")
     note = None
     if command == "stuck":
         note = required_text(" ".join(args.reason), "the reason")
@@ -1791,6 +2095,8 @@ def hook_event(board, card, link, event, facts):
             if said:
                 card["waiting"].setdefault("helpers", {})[who] = f"{name_of(facts.here()) or link.get('name') or 'A helper'}: {said}"
 
+    if card.get("queued"):  # its work hasn't started: what is linked now only planned it
+        return
     if column == "ideas":
         if main and used_tool and tool == "AskUserQuestion" and agreed(event):
             move_card(board, card, "tasks", "hook")
@@ -1934,7 +2240,7 @@ QUIET = 10  # seconds without anyone working, before the card moves
 
 
 def to_watch(card):
-    return card["column"] in ("executing", "stuck") and bool(
+    return card["column"] in ("executing", "stuck") and not card.get("queued") and bool(
         card.get("waiting") or any(a["id"] for a in card.get("asks") or []))
 
 
@@ -2017,6 +2323,315 @@ def run_watch(space, card_id):
         report(e)
 
 
+# --- Starting queued cards, and telling others to catch up ----------------------------------------
+#
+# A change that lets a card go on starts `kanban launch SPACE`, a detached process: a hook has ten
+# seconds, and Herdr may be closed. Each card is claimed under the lock (`starting`, `told`) before
+# anything is done for it, so two of these processes never start the same work twice.
+
+STARTED_IN = 45    # seconds until Claude reports a status in its new terminal
+SENT_IN = 90       # hc holds a message while the user types there
+
+
+def start_launch(space):
+    import subprocess
+
+    subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "launch", space],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, cwd="/")
+
+
+def run_launch(space):
+    try:
+        launch(Store(boards_folder(), launches=False), space)
+    except Exception as e:
+        report(e)
+
+
+def start_now(store, space, card_id):
+    """Starts a queued card without waiting any longer."""
+    with store.edit(space) as board:
+        card = find(board, card_id)
+        if not card.get("queued"):
+            raise Refused("not-queued", f"card #{card_id} isn't queued")
+        card["queued"]["now"] = True
+    return card, f"Card #{card_id} starts now."
+
+
+def launch(store, space):
+    """Does everything that is due on a board, one card after the other, until nothing new is."""
+    tried = set()
+    while True:
+        with store.edit(space) as board:
+            for card in [c for c in board["cards"] if cut_off(c)]:
+                start_failed(board, card, "it was cut off")
+            card = next((c for c in board["cards"] if can_start(board, c)), None)
+            if card:
+                card["queued"]["starting"] = claim = now()
+            else:
+                card = next((c for c in board["cards"] if must_catch_up(c) and c["id"] not in tried), None)
+                claim = None
+                if card:
+                    due = [n["id"] for n in card["needs"] if n.get("due")]
+                    for need in card["needs"]:
+                        if need["id"] in due:
+                            need.update({"due": False, "told": True})
+                    if card["column"] == "review":
+                        move_card(board, card, "executing", "hook")
+        if not card:
+            return
+        if claim:
+            start_queued(store, space, card["id"], claim)
+        else:
+            tried.add(card["id"])
+            catch_up(store, space, card["id"], due)
+
+
+def start_failed(board, card, why, undo=True):
+    """To Stuck. The work doesn't count as started, unless Claude is there and only waits for an answer."""
+    move_card(board, card, "stuck", "hook", f"The work couldn't be started: {why}", undo=undo)
+    card["asks"] = [{"id": None, "name": None, "note": card["stuck"]}]
+
+
+def start_queued(store, space, card_id, claim):
+    """Starts the work of a card that was claimed: in a new session, or in the one that worked on it before."""
+
+    def mine(board):
+        card = card_of(board, card_id)
+        return card if card and (card.get("queued") or {}).get("starting") == claim else None
+
+    def begin(link=None):
+        """The work starts: the card isn't queued any more. False when the user took it back meanwhile."""
+        with store.edit(space) as board:
+            card = mine(board)
+            if not card:
+                return False
+            setup, card["queued"] = card["queued"]["setup"], None
+            meet_needs(board, card)
+            card["history"][-1].pop("queued", None)
+            card["history"].append({"at": now(), "by": "hook", "from": "executing", "to": "executing", "note": None, "start": True})
+            if link:
+                keep_session(card)
+                card["session"] = {"terminal": None, "started": True, "setup": setup_text(setup), "linked": now(), **link}
+                own_project(card, link.get("worktree"), link.get("cwd"))
+                keep_session(card)
+        return True
+
+    old = None
+    try:
+        board = store.load(space)
+        card = mine(board)
+        if not card:
+            return
+        meet_needs(board, card)  # on this copy: it is saved once the work begins
+        old, setup = card.get("session"), card["queued"]["setup"]
+        if worked_before(card) and (old or {}).get("id"):
+            if begin():
+                go_on(store, space, card_id, work_task(card), setup)
+            return
+        worktree = prepare_worktree(board, card)
+        folder, session = folder_of(board, card), new_id()
+        if begin({"id": session, "cwd": folder, "worktree": worktree}):
+            open_session(store, space, card_id, session, folder, setup, work_task(card), worktree=worktree)
+    except (Refused, OSError) as e:
+        with store.edit(space) as board:
+            card = card_of(board, card_id)
+            if not card or card["column"] != "executing":
+                return
+            asks = getattr(e, "code", None) in ("asks", "blocked")
+            if not asks and card.get("session") is not None:
+                card["session"] = old
+            start_failed(board, card, str(e), undo=not asks)
+
+
+def new_id():
+    import uuid
+
+    return str(uuid.uuid4())
+
+
+SETUP_NAMES = {"xhigh": "Extra high", "manual": "Ask", "acceptEdits": "Accept edits"}
+
+
+def setup_text(setup):
+    """As the mod writes it: setupText() in board.js."""
+    return " · ".join(SETUP_NAMES.get(setup[k], setup[k].capitalize()) for k in SETUP_FLAGS if setup.get(k)) or "Default"
+
+
+def setup_of(link):
+    """How a linked session was started, from what is written on its card; the work settings when it isn't."""
+    parts = (link.get("setup") or "").split(" · ")
+    if parts == [""]:
+        return read_setup(None)
+    values = {SETUP_NAMES.get(v, v.capitalize()): (k, v) for k, options in {
+        "model": ("fable", "opus", "sonnet", "haiku"), "effort": ("low", "medium", "high", "xhigh", "max"),
+        "mode": ("manual", "acceptEdits", "auto")}.items() for v in options}
+    return dict(values[p] for p in parts if p in values)
+
+
+def work_task(card):
+    """The message that starts the work. The mod has the same one: workTask() in board.js."""
+    return (f"{'Go on with' if worked_before(card) else 'Do'} card #{card['id']} of my Kanban board, \"{card['title']}\". I moved it to Executing, so start now. "
+            "Run `kanban` to read it: what to do, the steps, and what I said if I sent it back. "
+            "Tick each step when it is finished. Ask me everything with the AskUserQuestion dialog, never in plain text. "
+            "When everything is finished and checked, say what you did and where to look.")
+
+
+def worktree_name(space, card_id):
+    """Other spaces have a card with the same number, maybe in the same repository. worktreeName() in board.js."""
+    return f"card-{card_id}-{space[-4:]}"
+
+
+def prepare_worktree(board, card):
+    """The name of the worktree for a new work session, None outside a git repository.
+
+    Claude makes the worktree itself (`claude --worktree=NAME`, .claude/worktrees/NAME on branch
+    worktree-NAME), and uses one that is there. Work that is built on another card's branch gets its
+    worktree here, since Claude can't be told where to branch from.
+    """
+    folder = folder_of(board, card)
+    if not can_branch(folder):
+        return None
+    name = worktree_name(board["space"]["id"], card["id"])
+    bases = [base_branch(board, card, card_of(board, n["id"])) for n in card.get("needs") or [] if n.get("base")]
+    base = next(filter(None, bases), None)
+    path = os.path.join(worktrees(folder)[0] or folder, ".claude", "worktrees", name)
+    if not base or os.path.exists(path):
+        return name
+    branch = f"worktree-{name}"
+    there = git_sha(folder, f"refs/heads/{branch}")  # from an earlier start, whose worktree is gone
+    r = git(folder, "worktree", "add", *([path, branch] if there else ["--no-track", "-b", branch, path, base]))
+    if r.returncode:
+        raise Refused("worktree-failed", f"git couldn't make a worktree from {base}: {r.stderr.strip()}")
+    return name
+
+
+def hc_do(*args, timeout=20):
+    """Has herdr-core do something; its answer as JSON. Refused with its reason when it doesn't."""
+    import subprocess
+
+    program = shutil.which("hc") or os.path.expanduser("~/.local/bin/hc")
+    try:
+        r = subprocess.run([program, *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise Refused("no-core", f"herdr-core didn't do it: {e}")
+    if r.returncode:
+        why = (r.stderr or r.stdout).strip().split("\n")[-1]
+        with contextlib.suppress(ValueError, KeyError, TypeError):
+            why = json.loads(why)["error"]["message"]
+        raise Refused("no-core", why or f"hc ended with code {r.returncode}")
+    with contextlib.suppress(ValueError):
+        return json.loads(r.stdout)
+    return {}
+
+
+def user_shell():
+    """The user's shell, when it reads the line below; it has the PATH that finds `claude`."""
+    import pwd
+
+    shell = pwd.getpwuid(os.getuid()).pw_shell
+    return shell if os.path.basename(shell) in ("bash", "zsh") and os.path.exists(shell) else "/bin/bash"
+
+
+def open_session(store, space, card_id, session, folder, setup, task, resume=False, worktree=None):
+    """Opens Claude in a terminal with the labels of a new tab, which Herdr shows, now or when it opens.
+    The shell stays when Claude ends, as in the tabs that Herdr makes."""
+    shell = user_shell()
+    claude = ["claude", "--resume" if resume else "--session-id", session, "--allowedTools=Bash(kanban),Bash(kanban *)",
+              *[f"{flag}={setup[k]}" for k, flag in SETUP_FLAGS.items() if setup.get(k)],
+              *([f"--worktree={worktree}"] if worktree and not resume else []), task]
+    made = hc_do("run", "--json", "--bg", "--keep", "--no-parent", "--cwd", folder, "--label", f"herdr.space={space}",
+                 "--label", f"herdr.tab=tb{new_id().replace('-', '')}", "--", shell, "-ic", '"$@"; exec "$0" -i', shell, *claude)
+    terminal = made.get("address")
+    if not terminal:
+        raise Refused("no-core", "herdr-core didn't say which terminal it made")
+    with store.edit(space) as board:
+        link = next((x for x in links(card_of(board, card_id) or {}) if x.get("id") == session), None)
+        if link:
+            link.update({"terminal": terminal, "cwd": folder, "setup": setup_text(setup)})
+            keep_session(card_of(board, card_id))
+    wait_for_claude(terminal)
+
+
+def wait_for_claude(terminal):
+    """Until Claude reports a status. Refused with what the terminal says when it ended instead."""
+    end = time.monotonic() + STARTED_IN
+    while time.monotonic() < end:
+        info = hc("get", terminal)
+        state = terminal_state(info)
+        if state == "blocked":
+            raise Refused("asks", "Claude asks something in its tab before it can start. Answer it there")
+        if state:
+            return
+        # The shell that is left when Claude has ended: see open_session().
+        if info.get("state") not in (None, "live") or ((info.get("foreground") or {}).get("argv") or [])[1:] == ["-i"]:
+            raise Refused("no-claude", last_words(terminal) or "Claude ended at once in its tab. The tab may say why")
+        time.sleep(0.5)
+
+
+def last_words(terminal):
+    """The last line that looks like an error in a terminal where Claude didn't start."""
+    import subprocess
+
+    program = shutil.which("hc") or os.path.expanduser("~/.local/bin/hc")
+    try:
+        text = subprocess.run([program, "read", "--lines", "0", terminal], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    lines = [x.strip() for x in text.splitlines() if re.search(r"error|not found|cannot|can't|failed|denied", x, re.I)]
+    return lines[-1][:400] if lines else None
+
+
+def go_on(store, space, card_id, text, setup):
+    """Tells the main session of a card something: where it runs, or resumed when it is closed."""
+    board = store.load(space)
+    card = find(board, card_id)
+    link = card.get("session") or {}
+    info = hc("get", link["terminal"]) if link.get("terminal") else {}
+    if not terminal_state(info):
+        if not link.get("id"):
+            raise Refused("no-session", "it has no session that can go on")
+        folder = next((f for f in (link.get("cwd"), folder_of(board, card)) if f and os.path.isdir(f)), os.path.expanduser("~"))
+        return open_session(store, space, card_id, link["id"], folder, setup, text, resume=True)
+    problem = "its session couldn't be told"
+    for _ in range(10):  # the status may change between the look and the typing
+        state = terminal_state(hc("get", link["terminal"]))
+        if state == "blocked":
+            raise Refused("blocked", "its session waits for an answer from you")
+        if state in ("idle", "working", "done"):
+            try:
+                return hc_do("send", *([] if state == "done" else ["--if", state]), link["terminal"], text, timeout=SENT_IN)
+            except Refused as e:
+                problem = str(e)
+        time.sleep(0.5)
+    raise Refused("not-told", problem)
+
+
+def catch_up(store, space, card_id, due):
+    """Tells the session of a card that what its work is built on has new commits."""
+    board = store.load(space)
+    card = find(board, card_id)
+    parts = []
+    for other in filter(None, (card_of(board, n) for n in due)):
+        parts.append(f"Card #{other['id']} ({other['title']}), which your work on card #{card_id} is built on, was sent back and is finished again. "
+                     + catch_up_text(card, other, base_branch(board, card, other)))
+    if not parts or not card.get("session"):
+        return  # the user does the work, and the card says it
+    try:
+        go_on(store, space, card_id, " ".join(parts) + " Then say what you changed.", setup_of(card["session"]))
+    except (Refused, OSError) as e:
+        with store.edit(space) as board:
+            card = card_of(board, card_id)
+            if not card or card["column"] != "executing":
+                return
+            for need in card.get("needs") or []:
+                if need["id"] in due and need.get("told"):
+                    need.update({"due": True, "told": False})  # once the session is out of Stuck
+            if getattr(e, "code", None) != "blocked":
+                add_ask(card, None, None, f"It must catch up with {', '.join(f'#{n}' for n in due)}, but its session wasn't told: {e}")
+                settle_asks(board, card)
+
+
 def report(e):
     with contextlib.suppress(OSError):
         with open(os.path.join(boards_folder(), ".hook-error"), "w", encoding="utf-8") as f:
@@ -2091,7 +2706,7 @@ def board_command(store, args):
 
 # What the Kanban agent uses; the rest of `kanban board` is for the user and for Herdr.
 AGENT_ACTIONS = ("ls", "show", "sessions", "add", "edit", "step", "move", "plan", "start", "resume", "accept",
-                 "unlink", "main", "rm")
+                 "needs", "unlink", "main", "rm")
 
 
 def kanban_agent_command(store, args, space):
@@ -2125,8 +2740,9 @@ def on_board(store, args, space, by):
         board = store.load(space)
         return board, render_board(board)
     if action == "show":
-        card = find(store.load(space), args.id)
-        return card, render(card)
+        board = store.load(space)
+        card = find(board, args.id)
+        return card, render(card, board)
     if action == "link":
         card = link_card(store, space, args.id, args)
         return card, f"Linked card #{card['id']}."
@@ -2135,11 +2751,22 @@ def on_board(store, args, space, by):
         rows = session_rows(store.load_all(), space, card)
         return rows, render_sessions(rows)
     if action in ("plan", "start", "resume"):
-        find(store.load(space), args.id)
-        options = {k: getattr(args, k) for k in ("fresh", "own", "worktree", "same", "note") if getattr(args, k, None)}
+        card = find(store.load(space), args.id)
+        if card.get("queued"):
+            if action == "start" and args.now:
+                return start_now(store, space, args.id)
+            raise Refused("queued", f"card #{card['id']} is queued and starts by itself{waits_text(store.load(space), card)}. "
+                                    f"To start it anyway: kanban board start {card['id']} --now")
+        options = {k: getattr(args, k) for k in ("fresh", "own", "worktree", "same", "now", "note") if getattr(args, k, None)}
         return ask_herdr(store, space, args.id, action, **options)
     if action == "agent":
         return set_agent(store, space, args)
+    if action == "worktree":
+        board = store.load(space)
+        found = prepare_worktree(board, find(board, args.id))
+        return {"worktree": found}, found or "No worktree: the work isn't in a git repository."
+    if action == "now":
+        return start_now(store, space, args.id)
     if action == "erase":
         result = erase_sessions(store, space, args.id, args.session)
         return result, render_erased(result)
@@ -2156,7 +2783,12 @@ def on_board(store, args, space, by):
             edit_card(card, args)
         elif action == "move":
             note = text_arg(args.note) or None
-            move_card(board, card, args.column, by, note, args.before, args.top, args.undo)
+            if args.column == "done" and card["column"] != "done":
+                hold_accept(board, card)
+            queue = True if args.queue else False if args.now or args.no_start else None
+            move_card(board, card, args.column, by, note, args.before, args.top, args.undo, queue, not args.no_start, args.setup)
+        elif action == "needs":
+            change_needs(board, card, args)
         elif action == "step":
             change_steps(card, args)
         elif action == "accept":
@@ -2168,7 +2800,7 @@ def on_board(store, args, space, by):
         elif action == "rm":
             board["cards"].remove(card)
             return card, f"Deleted #{card['id']}: {card['title']}"
-        return card, render(card)
+        return card, render(card, board)
 
 
 def render_sessions(rows):
@@ -2238,6 +2870,15 @@ def add_step_commands(p):
     json_after(steps)
 
 
+def add_needs_commands(p):
+    needs = p.add_subparsers(dest="needs", metavar="add|rm")
+    n = needs.add_parser("add", help="wait for these cards, or change when they count as finished")
+    n.add_argument("n", type=int, nargs="+")
+    n.add_argument("--review", action="store_true", help="already in Review counts as finished (default: only Done)")
+    needs.add_parser("rm", help="don't wait for these cards").add_argument("n", type=int, nargs="+")
+    json_after(needs)
+
+
 def parser():
     raw = argparse.RawDescriptionHelpFormatter
     top = argparse.ArgumentParser(prog="kanban", description=__doc__, formatter_class=raw,
@@ -2253,6 +2894,7 @@ def parser():
     commands.add_parser("review").add_argument("result", nargs="+")
     add_edit_options(commands.add_parser("edit"))
     add_step_commands(commands.add_parser("step"))
+    add_needs_commands(commands.add_parser("needs"))
     p = commands.add_parser("idea")
     p.add_argument("title")
     p.add_argument("desc", nargs="?", default="")
@@ -2298,9 +2940,15 @@ def parser():
     where.add_argument("--top", action="store_true")
     p.add_argument("--note", default="", help="why it's stuck, or what is missing when sending it back")
     p.add_argument("--no-start", action="store_true", help="to Executing without starting a session: the user does the work")
+    p.add_argument("--now", action="store_true", help="to Executing without waiting for the cards it depends on")
+    p.add_argument("--queue", action="store_true", help="to Executing, where this command starts the work once it can")
+    p.add_argument("--setup", metavar="JSON", help="for Herdr: the model, effort and permissions a queued card starts with")
     add_by(p)
     p.add_argument("--undo", action="store_true", help="it takes back the move before it: an Undo, or a start that failed")
     add_step_commands(on_card("step", "change the checklist"))
+    add_needs_commands(on_card("needs", "the cards it waits for"))
+    on_card("now", "start a queued card without waiting any longer")
+    on_card("worktree", "for Herdr: the git worktree of a new work session, made here when it starts from another card's branch")
     p = on_card("link", "link a session to a card")
     p.add_argument("--terminal", metavar="T")
     p.add_argument("--session", metavar="UUID", help="the Claude session")
@@ -2330,6 +2978,7 @@ def parser():
     where = p.add_mutually_exclusive_group()
     where.add_argument("--worktree", action="store_true", help="another card runs in the same folder: use a new git worktree")
     where.add_argument("--same-folder", dest="same", action="store_true", help="another card runs in the same folder: that's fine")
+    p.add_argument("--now", action="store_true", help="without waiting for the cards it depends on")
     p.add_argument("--note", default="", help="what is missing, for a card in Review")
     on_card("resume", "open the closed session of a card again")
 
@@ -2355,6 +3004,8 @@ def main():
         return run_hook()
     if sys.argv[1:2] == ["watch"] and len(sys.argv) == 4:  # started by the hook
         return run_watch(*sys.argv[2:])
+    if sys.argv[1:2] == ["launch"] and len(sys.argv) == 3:  # started by a change of a board
+        return run_launch(sys.argv[2])
     args = parser().parse_args()
     store = Store(boards_folder())
     as_json = args.json

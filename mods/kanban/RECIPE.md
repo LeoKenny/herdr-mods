@@ -34,7 +34,7 @@
   (`kanban.setup`: `plan` and `work`), so every board uses the same.
 - **Starting**: `go()` in `main.js` handles every move. Entering Executing either asks (`asksToStart()`
   in `board.js`) or waits in `soon` for the undo time, with how it starts (`startHow()`: a new session,
-  or its own if `workedBefore()`). `putBack()` moves with `--undo`, so a taken-back start doesn't count. `give()` runs it, and puts the card back when it
+  or its own if `workedBefore()`). A card that waits for others is only moved, with `--queue`. `putBack()` moves with `--undo`, so a taken-back start doesn't count. `give()` runs it, and puts the card back when it
   fails; closing the board puts waiting cards back too.
 - **`board.js`** has no imports, so the tests run it without Herdr. `place()` mirrors `move_card()` in
   the command; change both together.
@@ -60,6 +60,8 @@ order of `cards` is the order inside each column. A card has:
 | `asks` | `[{ id, name, note }]`: what a card in Stuck waits for, `id` null for the main session. `stuck` is its text. Empty when the user or the agent put the card in Stuck |
 | `waiting` | null, or `{ said, at, helpers }`: the main session stopped, with `said` as its last message, while helpers may still work; `helpers` has the last message of each one that stopped since |
 | `sessions` | every session the card has had, the current ones included: the same fields, `parent`, and `role` (`plan` while the card was in Ideas or Tasks, else `work`). Cards from before it have none: their `session` is the only one known. A session is known by its `id`, or by its `terminal` until it has one |
+| `needs` | what it depends on: `[{ id, when, met, base, back, due, told }]`, see "Cards that wait for others" |
+| `queued` | null, or `{ at, setup, now, starting }`: it is in Executing, but its work hasn't started. `setup` is the model, effort and mode it starts with, `now` that you didn't want to wait, `starting` when a process claimed it |
 | `work` | null, or `{ branch, target, worktree, tip }`: what the session wrote about its git work; `tip` is the branch's last commit as last seen, so a branch that is gone can still be judged |
 | `merging` | null, or why an accepted card is back in Executing (its work isn't merged, pushed and cleaned up yet) |
 | `createdBy`, `fromCard`, `fromSession`, `created`, `moved`, `history` | `createdBy` is `you` or `agent`; `fromCard` is the card whose agent filed it, `fromSession` the id of the Claude session it was filed from; both can be null |
@@ -67,6 +69,29 @@ order of `cards` is the order inside each column. A card has:
 Raise `VERSION` in the command and in `board.js` together when a change can't be read by the older one.
 A new field like `sessions` needs no new version: the old board is read as it is, and the command adds the field
 when it next changes the card.
+
+## Cards that wait for others
+
+- The rules are in the command, under the same heading; the comment there says what each field of `needs` means.
+  `board.js` has the ones the board shows (`unmet()`, `waitText()`, `acceptAfter()`, `canNeed()`).
+- **Queueing** is in `move_card()`: a move to Executing by the user or an agent, with something unmet. `--queue`
+  queues in any case (the board shows a wait, so it won't start the session itself), `--now` and `--no-start` never.
+- **Starting**: `Store.save()` runs `settle_needs()` and `is_due()`. When a card can go on, the lock's end starts
+  `kanban launch SPACE`, a detached process, because the hook has only ten seconds. It claims a card under the
+  lock (`starting`), so two of them never start the same one. A claim older than `START_LASTS` was cut off.
+- **`open_session()`** runs `hc run --keep --no-parent` with the labels `herdr.space` and a new `herdr.tab`: Herdr
+  shows such a terminal as a tab, at once or when it opens (checked with Herdr closed, hc 0.1.23). `--no-parent`
+  matters: the hook runs inside another card's session, and the new one would end with it and become its helper.
+  The tab has no name; `nameTabs()` in `main.js` gives it one. `wait_for_claude()` finds a start that failed.
+- **Worktrees**: `giveSession()` asks `kanban board worktree ID` for a new work session, and `start_queued()` uses
+  the same `prepare_worktree()`. Claude makes the worktree (`--worktree=NAME`), except when the work starts from
+  another card's branch: then the command makes it at the place where Claude looks, and Claude uses it (checked
+  with Claude Code 2.1.357).
+- **`base`** is set when the work starts while the other card's branch is unmerged. It holds Accept
+  (`hold_accept()`) and makes the card follow: `back`, then `due`, then `told`. It ends when the other one is Done.
+- `work_task()`, `setup_text()`, `worktree_name()` and `worked_before()` are also in `board.js`;
+  `tests/kanban/needs.test.cjs` compares them. Change both together.
+- A queued card ignores the hook: a session that is linked then only planned it.
 
 ## Helpers
 
@@ -165,6 +190,6 @@ when it next changes the card.
 
 ```sh
 node --test tests/kanban/*.test.cjs tests/smoke/*.test.cjs
-python3 -I -m unittest discover -s tests/kanban     # includes test_accept.py: real git repositories
+python3 -I -m unittest discover -s tests/kanban     # test_accept.py and test_needs.py: real git repositories
 herdr-app check mods/kanban
 ```

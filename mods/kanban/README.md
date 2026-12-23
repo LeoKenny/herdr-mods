@@ -25,9 +25,11 @@ started is kept first by the count in the sidebar (below), so without that block
   fails and puts the card back, doesn't count as started. While you type in a session that is told to go
   on, the message waits until you stop (hc's `draft_wait`, 60 seconds after your last key unless set
   lower), and the card says so. If there is something to choose, a dialog asks first: start a new
-  session, go on in its session, use one that is running, or do it yourself. It also warns when another card
-  is being worked on in the same project folder, and offers a new git worktree (the branch is shown on
-  the card, and Accept merges it, see below). Work sessions open behind the board.
+  session, go on in its session, use one that is running, or do it yourself. Work sessions open behind the board.
+- **Every new work session in a git repository gets its own worktree**, also when nobody else works in the
+  folder (the branch is shown on the card, and Accept merges it, see below). Without git, and for a session
+  that goes on in the folder it has, the board warns when another card is being worked on there.
+- **Cards can wait for other cards** and then start by themselves. See "Cards that wait for others" below.
 - **Sessions** (top right) sets the model, effort and permissions, separately for planning and for work.
   The same choices are in the start dialog. They are kept for the next time; Default is what your Claude
   Code settings say. A running session keeps the settings it was started with.
@@ -64,6 +66,30 @@ block to the sidebar in your layout (`layouts/<name>.json`):
 ```json
 { "id": "kanban-count", "type": "block", "content": { "mod": "kanban", "props": { "role": "side" } }, "size": { "px": 32 } }
 ```
+
+## Cards that wait for others
+
+Line up a chain of cards and walk away. In the open card, **Depends on** has the cards it waits for: Add searches
+the board, and each one counts as finished in **Done** (the default) or already in **Review**. A card can only
+wait for cards of its own board, and circles are refused. The card's own session can set them too (`kanban needs`).
+
+- **Queued.** A card you move to Executing before those are finished stays there and says "Waits for #3". Its
+  session starts by itself when all of them are finished, also while Herdr is closed: the tab is there when you
+  open it. It uses the work settings from the moment you moved it. Cards that become free together all start.
+- **Start now** starts it without waiting. Dragging it back to Tasks takes it out of the queue; that doesn't
+  count as started.
+- **Without git** a queued card also waits until no other card is being worked on in its folder.
+- **Review is enough:** the work starts from the other card's branch, so it has its code, when that card has a
+  branch written on it in the same repository. Otherwise it starts as usual.
+- **The other card is sent back** while this one works on top of it: this one goes on, and says "#3 was sent
+  back". When #3 is finished again, its session is told to merge the new commits and check its work. One that
+  was in Review goes back to Executing for that; one in Stuck hears it when it goes on.
+- **It can't be accepted first**, since merging it would also merge the other card's commits.
+- **Deleting a card** removes it from what others wait for, which can start them.
+- **A start that fails** puts the card in Stuck with the reason. A common one: Claude makes no worktree in a
+  folder that you never trusted; run `claude` there once.
+
+The open card also lists the cards that wait for it.
 
 ## Several sessions on a card
 
@@ -130,6 +156,7 @@ and how to write on it. Its session takes it as far as Review. Only you accept, 
 | `kanban step add TEXT --at N`, `step move N TO`, `step set TEXT...` | insert steps, move one, or replace all the open ones (the ticked ones stay) |
 | any of them with `--json` | get the card as data |
 | `kanban edit --branch B --target T --worktree DIR` | write its git work on the card: the branch, the branch it merges into, the folder of its worktree |
+| `kanban needs add N [--review]`, `kanban needs rm N` | make its card wait for card N until it is Done, or already in Review; `kanban needs` lists the numbers |
 | `kanban idea "TITLE"` | file other work it found in Ideas, also without a card: then on the board of its terminal's space. The /idea skill does this (see below) |
 | `kanban ideas` | see the titles of the open cards, so that nothing is filed twice |
 | `kanban session-text` | read its own conversation as text, for the /idea skill |
@@ -156,6 +183,8 @@ address, such as t7), `kanban board agent` shows it and `kanban board agent --cl
   sessions included, with your settings. Herdr carries them out, so it has to be open, with the count in the
   sidebar or the space's board opened once since it started. Otherwise the command says so after 25 seconds,
   and nothing changes.
+- `kanban board needs N add M` makes card N wait for M. `start N` on a card that still waits queues it, and
+  `start N --now` starts it anyway.
 - Where the board would ask you something (another card is worked on in the same folder, an accepted card has no
   branch), the command changes nothing and names the choices, for the agent to ask you.
 - Deleting a card in Done erases the sessions that the board would tick. In another column only the card goes.
@@ -220,6 +249,7 @@ doesn't move, `~/.config/herdr-app/data/kanban/boards/.hook-error` has the last 
 | `board.js` | the logic: columns, search, where a card lands, the arguments for each change |
 | `tabs.js` | finds, opens and leaves the board's tab, and keeps it first |
 | `waiting.js` | the count in the sidebar and its list |
+| `needs.js` | the "Depends on" part of the open card |
 | `store.js` | reads the board and runs the `kanban` command |
 | `requests.js` | carries out what the Kanban agent asks for: planning, starting, resuming, accepting, deleting |
 | `session.js` | starts, resumes, links and talks to the session of a card |
@@ -235,7 +265,7 @@ Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the m
 `tests/kanban/test_accept.py` (Accept and the hook's answer, in temporary git repositories with a bare
 folder as origin), `tests/kanban/test_sessions.py` (the sessions of a card and erasing them, in a temporary
 Claude folder, never the real one), `tests/kanban/test_helpers.py` (helpers, children and waiting for them), `tests/kanban/test_own_card.py` (parts of
-the description, steps and `--json`), `tests/kanban/test_agent.py` (the Kanban agent and its requests),
+the description, steps and `--json`), `tests/kanban/test_needs.py` and `tests/kanban/needs.test.cjs` (cards that wait for others, in the command and on the board), `tests/kanban/test_agent.py` (the Kanban agent and its requests),
 `tests/kanban/requests.test.cjs` (how the mod carries them out) and `tests/kanban/install.test.cjs` (its installer).
 
 ## License

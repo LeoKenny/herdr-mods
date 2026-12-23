@@ -107,11 +107,12 @@ export function startDialog(view, t) {
       .child(div().text_color(t.muted).truncate().child(`#${card.id} ${card.title}`)),
     ...(busy ? [v_flex().flex_none().p(10).gap(8).rounded(8).border_1().border_color(tint(t.working, "66")).bg(tint(t.working, "12"))
       .child(div().whitespace_normal().child(`#${busy.id} ${busy.title} is being worked on in the same folder, ${folderName(card.project)}.`))
-      .when(ask.repo, (el) => el.child(h_flex().id("kb-start-worktree").gap(9).items_center().cursor_pointer()
+      .when(ask.repo, (el) => el.child(small(t, "A new session gets a git worktree of its own.")))
+      .when(ask.repo && (!!own || ask.list), (el) => el.child(h_flex().id("kb-start-worktree").gap(9).items_center().cursor_pointer()
         .on_click((_e, cx) => { ask.worktree = !ask.worktree; cx.notify(); })
         .child(h_flex().size(17).flex_none().items_center().justify_center().rounded(5).border_1().border_color(ask.worktree ? t.working : t.input)
           .when(ask.worktree, (el) => el.bg(tint(t.working, "33")).child(icon("check", 12, t.working))))
-        .child(div().child("Use a new worktree"))
+        .child(div().child("Another session makes one, too"))
         .child(small(t, `branch ${branchOf(worktreeName(card, view.space))}`))))] : []),
     ...rows,
     h_flex().gap(8).items_center()
