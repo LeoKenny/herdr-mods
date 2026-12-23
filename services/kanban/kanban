@@ -2728,7 +2728,8 @@ def work_task(card):
     return (f"{'Go on with' if worked_before(card) else 'Do'} card #{card['id']} of my Kanban board, \"{card['title']}\". I moved it to Executing, so start now. "
             "Run `kanban` to read it: what to do, the steps, and what I said if I sent it back. "
             "Tick each step when it is finished. Ask me everything with the AskUserQuestion dialog, never in plain text. "
-            "When everything is finished and checked, say what you did and where to look.")
+            "When everything is finished and checked, say what you did and where to look."
+            + (' End that message with a part "What I decided": the small choices, those written on the card and your own.' if card.get("quick") else ""))
 
 
 def look_task(card):

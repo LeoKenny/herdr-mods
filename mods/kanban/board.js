@@ -521,7 +521,8 @@ export function workTask(card, worktree) {
     + "Run `kanban` to read it: what to do, the steps, and what I said if I sent it back. "
     + (worktree ? `Another card is being worked on in the same folder, so first create a git worktree named ${worktree} and work there. ` : "")
     + "Tick each step when it is finished. " + ASK
-    + "When everything is finished and checked, say what you did and where to look.";
+    + "When everything is finished and checked, say what you did and where to look."
+    + (card.quick ? " End that message with a part \"What I decided\": the small choices, those written on the card and your own." : "");
 }
 
 // The message for the first session of "Just do it". `kanban` tells it what to find out, and how to go on.
