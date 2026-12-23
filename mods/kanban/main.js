@@ -12,7 +12,7 @@ import { v_flex, h_flex, Input, InputState, Textarea, TextareaState } from "gpui
 import { spaces, panes, agents, terminals, home, theme, settings, props, run, closeOverlay, notify, watchFolder, nextCommand, checking } from "herdr";
 import {
   COLUMNS, DONE_DAYS, STATES, columnCards, columnName, progress, folderName, dropBefore, place, noteFor,
-  sessionState, setupText, sameFolder, asksToStart, address, args, acceptsNow, workLine, noteOf, ticksAtFirst, hasSessions, canDeleteSessions,
+  sessionState, setupText, sameFolder, asksToStart, startHow, address, args, acceptsNow, workLine, noteOf, ticksAtFirst, hasSessions, canDeleteSessions,
 } from "./board.js";
 import { BOARDS, loadBoard, change, acceptCard } from "./store.js";
 import { icon, iconButton, button, bar, field, tint, dialog } from "./ui.js";
@@ -253,8 +253,8 @@ export default class Kanban extends View {
     this.soon = this.soon.filter((s) => s.id !== id);
     if (!card || column !== "executing" || card.column === "executing") return this.moveNow(id, column, before, note, cx);
     const busy = sameFolder(this.board.cards, card);
-    if (asksToStart(card, this.sessionState(card), busy, setupText(setupOf("work")))) return this.askToStart(card, { before, note, busy }, cx);
-    this.soon.push({ id, back: this.placeOf(card), until: Date.now() + UNDO });
+    if (asksToStart(card, this.sessionState(card), busy)) return this.askToStart(card, { before, note, busy }, cx);
+    this.soon.push({ id, back: this.placeOf(card), until: Date.now() + UNDO, how: startHow(card) });
     this.moveNow(id, column, before, note, cx);
   }
 
@@ -287,17 +287,18 @@ export default class Kanban extends View {
     return { column: card.column, before: column[column.indexOf(card) + 1]?.id ?? null, note: card.stuck ?? card.feedback ?? "" };
   }
 
+  // Takes back a move into Executing (Undo, or a start that failed): the work doesn't count as started.
   putBack({ id, back }, cx) {
     if (this.card(id)?.column !== "executing") return;
     const before = this.card(back.before)?.column === back.column ? back.before : null;
-    this.moveNow(id, back.column, before, back.note, cx);
+    this.moveNow(id, back.column, before, back.note, cx, true);
   }
 
   startDue(cx) {
     const due = this.soon.filter((s) => s.until <= Date.now());
     if (!due.length) return;
     this.soon = this.soon.filter((s) => !due.includes(s));
-    for (const s of due) if (this.card(s.id)?.column === "executing") this.give(s.id, { kind: "own" }, cx, s.back);
+    for (const s of due) if (this.card(s.id)?.column === "executing") this.give(s.id, s.how, cx, s.back);
     cx.notify();
   }
 
@@ -322,11 +323,11 @@ export default class Kanban extends View {
     cx.notify();
   }
 
-  moveNow(id, column, before, note, cx) {
+  moveNow(id, column, before, note, cx, undo = false) {
     const cards = this.board.cards;
     const moved = place(cards, id, column, before);
     if (moved === cards) return cx.notify();
-    this.change(args.move(id, column, before, note), cx, () => moved);
+    this.change(args.move(id, column, before, note, undo), cx, () => moved);
   }
 
   finishNote(cx, go, text = this.note?.state.value()) {
@@ -789,6 +790,7 @@ export default class Kanban extends View {
       h_flex().id(`kb-soon-${s.id}`).pl(14).pr(8).h(42).gap(12).items_center().rounded(10).border_1().border_color(t.working).bg(t.popover).shadow_lg()
         .child(icon("executing", 15, t.working))
         .child(div().max_w(420).truncate().child(`Starting #${s.id} ${this.card(s.id)?.title ?? ""}`))
+        .child(div().flex_none().text_color(t.dim).child(s.how.kind === "new" ? "in a new session" : "in its session"))
         .child(button(t, { id: `kb-undo-${s.id}`, label: "Undo", name: "back", run: (cx) => this.undoStart(s, cx) }))));
   }
 }
