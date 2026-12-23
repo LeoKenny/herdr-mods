@@ -88,7 +88,8 @@ What is still not verified or not done:
   for real, on winkenny (WSL; linux-kenny on Tailscale) and duat.
 - **`kanban` with the real Claude.** Planning and working on a card were tried with it outside Herdr. In a separate
   test Herdr it ran a chain of cards that wait for each other, also with Herdr closed, and the Kanban agent with a
-  card that the agent started and accepted. A board of another machine was tried with a stand-in for Claude only,
+  card that the agent started and accepted. There, too: "Just do it" with simple cards, an ambiguous one and one that
+  reaches outside the project, and the work starting with the model and effort of its card. A board of another machine was tried with a stand-in for Claude only,
   and the Kanban agent's chat not at all there.
 - **`upstream/update.sh`** is tested against a local stand-in for upstream, not GitHub.
 - **Licences.** `filetree`, `file-icons` and the session-bar Claude plugin come from cybertron288's

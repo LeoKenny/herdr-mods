@@ -20,12 +20,16 @@ For the agent working on a card:
   kanban edit [--branch B] [--target T] [--worktree DIR]   the work: its branch, the branch it merges into, its folder
   kanban needs add N... [--review]   this card waits until card N is Done, or with --review already in Review
   kanban needs rm N...          it doesn't wait for card N; `kanban needs` alone lists the open cards
+  kanban edit [--model M] [--effort E] [--why REASON]      what the session that does the work starts with
   kanban idea TITLE [DESC] [--project DIR] [--session ID]
                                 file other work you found, in Ideas
   kanban ideas                  the titles on the board, to see what is filed already
   kanban session-text [PAGE]    this session's conversation as text, the newest page first (for /idea)
 `idea` and `ideas` also work in a session without a card: they use the board of its terminal's space.
 With --json each of them prints data: the card as it is then, or {"error": {"code", "message"}}.
+The first session of a card that the user started with "Just do it" looks into it, and ends with one of:
+  kanban simple                 another session does the work now
+  kanban not-simple REASON      back to Ideas, where the user is asked
 Where the hook isn't installed, an agent moves its card itself:
   kanban agree [NOTE]           Ideas -> Tasks, only once the user agreed to it
   kanban start                  -> Executing, before you start or go back to the work
@@ -70,6 +74,19 @@ PLAN = """\
   kanban needs add N [--review]            it can only start once card N is Done, or already in Review;
                                            needs rm N; needs alone lists the cards"""
 
+MODELS = ("haiku", "sonnet", "opus", "fable")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+# How a session chooses what the work runs on. The user changes it on the card.
+CHOOSE = """\
+Choose the model and the effort of the session that will do the work, by what this work needs, and write
+them on the card with a short reason:
+  kanban edit --model haiku|sonnet|opus --effort low|medium|high|xhigh|max --why "REASON"
+  Model:  haiku for mechanical edits; sonnet for a clear change with a known way to do it; opus for
+          unclear causes, design, or several parts at once. In doubt, the stronger one.
+  Effort: low when every edit is known already; medium for usual work; high or more when it is easy to
+          get wrong or hard to check."""
+
 # The hook sees a dialog, but not a question in plain text.
 ASK = "Ask the user everything with the AskUserQuestion dialog, never in plain text."
 
@@ -82,12 +99,14 @@ NEXT = {
 This is still an idea. Discuss it with the user and write on the card what you decide together.
 Don't start the work.
 {PLAN}
+{CHOOSE}
 {ASK}
-When the plan is complete, show it and ask with the dialog exactly "{AGREE_QUESTION}", with the options
+When the plan is complete, show it, with the model, the effort and the reason, and ask with the dialog exactly "{AGREE_QUESTION}", with the options
 "{AGREE_ANSWER}" and "Not yet".""",
     "tasks": f"""\
 Agreed, but not started. Don't work on it until the user starts it by moving the card to Executing.
 {PLAN}
+{CHOOSE}
 {ASK}""",
     "executing": f"""\
 Work on it now.
@@ -103,6 +122,46 @@ Waiting for what the reason says. Go on once you can.
     "review": "Waiting for the user to accept it.",
     "done": "The user accepted it. There is nothing left to do on this card.",
 }
+
+# "Just do it": what the first session is told, and what the one that does the work is told besides.
+LOOK = f"""\
+The user pressed "Just do it": the work should be done without asking them anything. You only look into it.
+Another session does the work after you, and it knows only what is on the card.
+Change no files, start none of the work, and run nothing that changes anything. Don't ask anything yet.
+1. Read the card and what it is about (the code, the files), and decide whether it is simple. Simple means
+   that no choice in it is really the user's. Size doesn't matter. It is not simple when
+   - the card can be read in ways that give clearly different results, or
+   - the work can't be undone, or reaches outside the project folder: installs, other machines, messages.
+   Small choices, which the user would leave to you, don't make it less simple. Make them yourself.
+2. Simple: write on the card what the other session needs. Keep what the user wrote; add to it what you
+   found and the small choices you made. The project folder and the steps have to be there, too. In a git
+   repository it works on a branch and in a worktree of its own and commits there, and the user's Accept
+   merges it: it knows that, so write nothing about it.
+{PLAN}
+   {CHOOSE.replace(chr(10), chr(10) + "   ")}
+   Then run `kanban simple` and stop. The work starts in its own session, and this one is closed.
+3. Not simple: run `kanban not-simple "REASON"`, with the reason in a sentence or two that the user
+   understands. The card goes back to Ideas, and only then you ask your questions. The answer says how."""
+
+QUICK_WORK = """\
+The user started this card with "Just do it" and wants to look at it once, when it is finished. So make small
+choices yourself. Ask only about a choice that is really the user's: one that gives a clearly different result,
+can't be undone, or reaches outside the project folder.
+In git, commit the work on your branch and write the branch on the card. Don't merge and don't push: the
+user's Accept does that.
+Your last message, with what you did and where to look, always ends with a part titled "What I decided": a list
+of the small choices, those written on the card and your own."""
+
+
+def looking(card):
+    """Whether the first session of "Just do it" is at work on the card, or is about to be."""
+    return (card.get("quick") or {}).get("phase") == "look"
+
+
+def quick_pending(card):
+    """Started with "Just do it", and the work itself hasn't begun."""
+    return bool(card.get("quick")) and not card["quick"].get("started")
+
 
 def merging_text(card):
     """What the session of an accepted card is told: how to merge, push and clean up its work."""
@@ -150,6 +209,10 @@ def next_text(card, helper=False):
         return HELPER + ASK
     if card["column"] == "executing" and card.get("merging"):
         return merging_text(card)
+    if card["column"] in ("executing", "stuck") and card.get("quick"):
+        if looking(card):
+            return LOOK
+        return NEXT[card["column"]] + "\n\n" + QUICK_WORK
     return NEXT[card["column"]]
 
 
@@ -354,6 +417,9 @@ def add_card(board, by, title, description="", column="ideas", project=None, fro
         "unlinked": [],   # what the user unlinked, so that it isn't linked again by itself
         "asks": [],       # what a card in Stuck waits for: { id, name, note }, `id` null for the main session
         "needs": [],      # what it depends on: see "Cards that wait for others"
+        "choice": None,   # { model, effort, why }: what the session that does the work starts with
+        "quick": None,    # "Just do it": see "Just do it" below
+        "unsure": None,   # why "Just do it" put the card back in Ideas
         "queued": None,   # { at, setup, now, starting }: in Executing, but its work hasn't started
         "waiting": None,  # { said, at, helpers }: the main session stopped while helpers may still work
         "createdBy": by,
@@ -385,6 +451,12 @@ def edit_card(card, args):
         card["description"] = change_description(card["description"], args)
     if args.project is not None:
         card["project"] = folder_arg(args.project)
+    if any(v is not None for v in (args.model, args.effort, args.why)):
+        old = card.get("choice") or {}
+        choice = {"model": old.get("model") if args.model is None else args.model or None,
+                  "effort": old.get("effort") if args.effort is None else args.effort or None,
+                  "why": text_arg(args.why) or None if args.why is not None else None}  # the old reason was for the old choice
+        card["choice"] = choice if choice["model"] or choice["effort"] else None
     if any(v is not None for v in (args.branch, args.target, args.worktree)):
         work = dict(card.get("work") or {})
         if args.branch is not None:
@@ -401,15 +473,18 @@ def edit_card(card, args):
         card["work"] = {k: work.get(k) for k in ("branch", "target", "worktree", "tip")} if any(work.values()) else None
 
 
-def move_card(board, card, column, by, note=None, before=None, top=False, undo=False, queue=None, build=True, setup=None):
+def move_card(board, card, column, by, note=None, before=None, top=False, undo=False, queue=None, build=True, setup=None, quick=None, hold=False):
     """Moves a card and places it: before another card, on top of the column, or at its end.
 
     The order of `cards` is the order inside each column. `undo` marks a move that takes back the one
     before it (an Undo, or a start that failed), so that the work doesn't count as started.
     A card that enters Executing too early is queued; `queue` True queues it in any case, False never.
     `build` False: the work isn't built on the branches of the cards it depends on. `setup` is how the session of a queued card starts.
+    `quick` starts "Just do it" with these setups; `hold` keeps it waiting until `release()`.
     """
     origin = card["column"]
+    if quick and (origin != "ideas" or column != "executing"):
+        raise Refused("wrong-column", f"card #{card['id']} is in {origin.capitalize()}; \"Just do it\" is for cards in Ideas")
     target = find(board, before) if before is not None else None
     if target is card:
         return
@@ -433,9 +508,20 @@ def move_card(board, card, column, by, note=None, before=None, top=False, undo=F
     card["moved"] = at
     card["history"].append({"at": at, "by": by, "from": origin, "to": column, "note": note, **({"undo": True} if undo else {})})
     card["stuck"] = note if column == "stuck" else None
-    card["queued"] = None
+    card["queued"] = card["unsure"] = None
+    if quick:
+        card["quick"] = {"phase": "look", **quick, "started": False, "now": False, "session": None, "looked": None}
+    elif card.get("quick") and (column in ("ideas", "done") or (quick_pending(card) and (column in ("tasks", "review") or not build))):
+        card["quick"] = None
+    if column == "executing" and quick_pending(card):
+        card["history"][-1]["queued"] = True  # the work begins later: start_queued()
     if column == "executing" and by != "hook":
-        if queue or (queue is None and unmet(board, card)):
+        if origin in ("ideas", "tasks") and card.get("session") and not worked_before(card):
+            card["session"]["before"] = at  # it may still end what it said about the plan: hook_event()
+        if quick_pending(card):
+            card["queued"] = {"at": at, "setup": card["quick"][card["quick"]["phase"]], "now": queue is False, "starting": None,
+                              **({"hold": True} if hold else {})}
+        elif queue or (queue is None and unmet(board, card)):
             card["queued"] = {"at": at, "setup": read_setup(setup), "now": False, "starting": None}
             card["history"][-1]["queued"] = True
         else:
@@ -742,17 +828,54 @@ def worked_before(card):
                for i, h in enumerate(before))
 
 
-def read_setup(text):
-    """How a session starts: what the board sent, else the work settings that Herdr keeps on this machine."""
+BY_TASK = "task"  # a model or effort in the work settings: the one that is written on the card
+QUICK_SETUP = {"model": "opus", "effort": "medium", "mode": "auto"}
+
+
+def saved_setup(kind):
+    """The settings that Herdr keeps on this machine. setupFrom() in board.js reads them in the same way."""
     try:
-        if text:
-            saved = json.loads(text)
-        else:
-            with open(os.path.join(os.path.dirname(boards_folder()), "..", "..", "shared.json"), encoding="utf-8") as f:
-                saved = json.load(f)["kanban.setup"]["work"]
-        return {k: saved[k] for k in SETUP_FLAGS if isinstance(saved.get(k), str) and saved[k]}
+        with open(os.path.normpath(os.path.join(boards_folder(), "..", "..", "..", "shared.json")), encoding="utf-8") as f:
+            saved = json.load(f)["kanban.setup"]
+        setup = saved.get(kind)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        return {}
+        saved, setup = {}, None
+    if kind == "quick" and not isinstance(setup, dict):
+        return QUICK_SETUP
+    if kind == "work" and not saved.get("byTask"):  # saved before there was a choice on each card
+        setup = {**(setup if isinstance(setup, dict) else {}), "model": BY_TASK, "effort": BY_TASK}
+    return setup
+
+
+def clean_setup(setup):
+    return {k: setup[k] for k in SETUP_FLAGS if isinstance(setup.get(k), str) and setup[k]} if isinstance(setup, dict) else {}
+
+
+def sent_setup(text):
+    try:
+        return json.loads(text) if text else None
+    except ValueError:
+        return None
+
+
+def read_setup(text):
+    """How a work session starts: what the board sent, else the saved settings."""
+    return clean_setup(sent_setup(text) or saved_setup("work"))
+
+
+def read_quick(text):
+    """How the two sessions of "Just do it" start: the second as any work, with the permissions of the first."""
+    sent = sent_setup(text)
+    if isinstance(sent, dict) and isinstance(sent.get("look"), dict) and isinstance(sent.get("work"), dict):
+        return {"look": clean_setup(sent["look"]), "work": clean_setup(sent["work"])}
+    look = saved_setup("quick")
+    return {"look": clean_setup(look), "work": clean_setup({**(saved_setup("work") or {}), "mode": look.get("mode")})}
+
+
+def for_card(setup, card):
+    """A setup with the card's own model and effort where it says "by task"; without one, Claude's settings count."""
+    choice = card.get("choice") or {}
+    return clean_setup({k: choice.get(k) if v == BY_TASK else v for k, v in setup.items()})
 
 
 def folder_of(board, card):
@@ -812,12 +935,75 @@ def settle_needs(board):
                 need.update({"back": False, "due": True})
 
 
+# --- "Just do it" --------------------------------------------------------------------------------
+#
+# A card in Ideas goes to Executing without being planned. A first session looks into it. It says
+# `kanban simple`, and a second one does the work, or `kanban not-simple`, and the card goes back to Ideas.
+# Both sessions are started by `kanban launch`, as those of queued cards. `quick` of such a card has:
+#   phase        "look", then "work"
+#   look, work   how the two sessions start
+#   started      the work has begun; until then, moving the card to Executing begins its phase again
+#   now          the user didn't want to wait for the cards it depends on
+#   session      the conversation that looks into it
+#   looked       { terminal, id } of the session to close once the work has begun
+
+
+def verdict(board, card, link, command, args):
+    """`kanban simple` and `kanban not-simple`, from the first session."""
+    if card["column"] not in ("executing", "stuck") or card.get("queued") or not looking(card):
+        raise Refused("not-looking", f"`kanban {command}` is for the first session of a card that was started with \"Just do it\".\n{next_text(card)}")
+    if command == "not-simple":
+        not_simple(board, card, required_text(" ".join(args.reason), "the reason"), "agent")
+        return (f"Card #{card['id']} is back in Ideas, with your reason. Now ask the user what has to be decided. It is a normal card "
+                f"from here on.\n{next_text(card)}")
+    choice = card.get("choice") or {}
+    missing = [name for name, there in (
+        ("a description", card["description"]), ("the project folder", card.get("project")), ("steps", card["checklist"]),
+        ("the model", choice.get("model")), ("the effort", choice.get("effort"))) if not there]
+    if missing:
+        raise Refused("incomplete", f"the other session knows only what is on the card, and this is missing: {', '.join(missing)}")
+    if card["column"] == "stuck":
+        move_card(board, card, "executing", "hook")
+    quick = card["quick"]
+    quick.update({"phase": "work", "looked": {"terminal": link.get("terminal"), "id": link.get("id")} if link.get("started") else None})
+    card["asks"], card["waiting"] = [], None
+    card["queued"] = {"at": now(), "setup": quick["work"], "now": bool(quick.get("now")), "starting": None}
+    return f"The work on card #{card['id']} starts in its own session, and this one is closed. Stop here."
+
+
+def not_simple(board, card, why, by):
+    move_card(board, card, "ideas", by, why, top=True)
+    card["unsure"] = why
+
+
+def close_look(quick):
+    """Ends the session that looked into a card, unless its terminal runs something else by now."""
+    link = quick.get("looked") or {}
+    if not link.get("terminal"):
+        return
+    with contextlib.suppress(Refused):
+        if session_in(link["terminal"]).get("id") == link.get("id"):
+            hc_do("kill", link["terminal"])
+
+
+def release(store, space, card_id):
+    """The time to undo is over."""
+    with store.edit(space) as board:
+        card = find(board, card_id)
+        if card.get("queued"):
+            card["queued"].pop("hold", None)
+    return card, f"Card #{card_id} goes on."
+
+
+# --- What a queued card waits for ----------------------------------------------------------------
+
+
 def in_the_way(board, card):
     """The card being worked on in the same folder, when no worktree can keep the two apart."""
     folder = folder_of(board, card)
 
     def there(c):
-        if c is card or c.get("queued") or folder_of(board, c) != folder or (c.get("session") or {}).get("worktree"):
+        if c is card or c.get("queued") or looking(c) or folder_of(board, c) != folder or (c.get("session") or {}).get("worktree"):
             return False
         return c["column"] == "executing" or (c["column"] == "stuck" and bool(c.get("session")))
 
@@ -832,9 +1018,9 @@ def cut_off(card):
 
 def can_start(board, card):
     queued = card.get("queued")
-    if not queued or queued.get("starting"):
+    if not queued or queued.get("starting") or queued.get("hold"):
         return False
-    return bool(queued.get("now")) or (not unmet(board, card) and not in_the_way(board, card))
+    return bool(queued.get("now")) or (not unmet(board, card) and (looking(card) or not in_the_way(board, card)))
 
 
 def must_catch_up(card):
@@ -904,12 +1090,12 @@ def waits_text(board, card):
     """What a queued card waits for, to put after its title; "" for any other card."""
     if not card.get("queued"):
         return ""
-    if card["queued"].get("starting"):
+    if card["queued"].get("starting") or card["queued"].get("hold"):
         return " · starting"
     others = unmet(board, card)
     if others:
         return f" · waits for {', '.join('#' + str(o['id']) for o in others)}"
-    busy = in_the_way(board, card)
+    busy = None if looking(card) else in_the_way(board, card)
     return f" · waits for the folder, where #{busy['id']} is being worked on" if busy else " · starting"
 
 
@@ -1042,8 +1228,8 @@ SESSION_FIELDS = ("id", "terminal", "cwd", "setup", "worktree", "linked", "paren
 
 
 def role_of(card):
-    """A session that starts while the card is in Ideas or Tasks plans it; otherwise it does the work."""
-    return "plan" if card["column"] in ("ideas", "tasks") else "work"
+    """A session that starts while the card is in Ideas or Tasks, or looks into it, plans it; otherwise it does the work."""
+    return "plan" if card["column"] in ("ideas", "tasks") or looking(card) else "work"
 
 
 def entry_of(card, link):
@@ -1561,18 +1747,21 @@ You are the Kanban agent of this board: do with it what the user asks you in thi
   kanban board show N                     one card: description, steps, notes
   kanban board add TITLE [--desc D] [--column ideas|tasks] [--project DIR]
   kanban board edit N [--title T] [--desc D | --append TEXT | --replace OLD NEW] [--project DIR]
+  kanban board edit N [--model M] [--effort E] [--why REASON]    what its work runs on
   kanban board step N add TEXT... [--at M]     also: done|undo M..., edit M TEXT, move M TO, rm M, set TEXT...
   kanban board move N COLUMN [--before ID | --top] [--note WHY]     also to another place in its column
   kanban board needs N add M... [--review]   N waits until M is Done, or with --review already in Review; also: rm M...
   kanban board plan N                     opens a session that plans it with the user
   kanban board start N                    to Executing; opens the session that does the work. A card that still
                                           waits for others is queued and starts by itself; --now starts it anyway
+  kanban board just-do N                  a card in Ideas, without planning it first: a session looks into it, and it is
+                                          done if no choice in it is the user's; else it comes back to Ideas
   kanban board resume N                   opens its closed session again
   kanban board accept N                   Review -> Done; permission to merge and push its work
   kanban board move N tasks --note WHY    sends a card in Review back: what is missing
   kanban board rm N                       deletes it; a card in Done with the sessions the board started for it
   kanban board sessions N                 the sessions it has had
-plan, start, resume, accept and deleting a card in Done need Herdr open, and can take a minute. When there
+plan, start, just-do, resume, accept and deleting a card in Done need Herdr open, and can take a minute. When there
 is something to choose they change nothing and name the choices: ask the user which one.
 Each command: kanban board COMMAND --help. Add --json for data.
 
@@ -1587,7 +1776,8 @@ clear which card or what they mean, ask first. Every question goes in the AskUse
   tests in the card's worktree. If the branch is in no folder, or nothing can be tested, say so. Then say for each step whether
   it is done, what is wrong (file and line), and whether you would accept it. Change no files, and don't accept or
   send the card back unless the user asks for it.
-- Plan or do a card ("plan 4", "do 4"): `kanban board plan N` or `start N`. That card's own session does it, not you."""
+- Plan or do a card ("plan 4", "do 4"): `kanban board plan N` or `start N`. That card's own session does it, not you.
+- "Just do 4", or an idea that the user wants done without planning: `kanban board just-do N`; a new one is added first."""
 
 
 # --- What Herdr is asked to do -------------------------------------------------------------------
@@ -1699,6 +1889,9 @@ def render(card, board=None):
     lines = [f"Card #{card['id']} · {card['column'].capitalize()}", card["title"]]
     if card["project"]:
         lines.append(f"Project: {card['project']}")
+    if card.get("choice"):
+        why = card["choice"].get("why")
+        lines.append(f"Model and effort: {setup_text(clean_setup(card['choice']))}{f' ({why})' if why else ''}")
     work = card.get("work")
     if work:
         lines.append(f"Git: branch {work.get('branch') or '-'} into {work.get('target') or '-'}, "
@@ -1715,6 +1908,8 @@ def render(card, board=None):
     if steps:
         lines += ["", f"Steps ({sum(s['done'] for s in steps)}/{len(steps)})"]
         lines += [f"  {i} [{'x' if s['done'] else ' '}] {s['text']}" for i, s in enumerate(steps, 1)]
+    if card.get("unsure"):
+        lines += ["", f"Not simple enough for \"Just do it\": {card['unsure']}"]
     if card["stuck"]:
         lines += ["", f"Stuck: {card['stuck']}"]
     if card.get("merging"):
@@ -1781,6 +1976,8 @@ def agent_command(store, args):
             message = "\n".join(needs_lines(board, card)) or f"Card #{card['id']} depends on no card."
             if not args.needs:
                 message += "\n\nThe open cards:\n" + render_filed(filed_cards(board, None))
+        elif command in ("simple", "not-simple"):
+            message = verdict(board, card, card["session"], command, args)
         else:
             message = agent_move(board, card, command, args)
     return card, message
@@ -1960,6 +2157,8 @@ def agent_move(board, card, command, args):
         )
     if card.get("queued"):
         raise Refused("queued", f"card #{card['id']} is queued.\n{QUEUED}")
+    if looking(card) and command in ("start", "review"):
+        raise Refused("looking", f"you only look into card #{card['id']}.\n{LOOK}")
     note = None
     if command == "stuck":
         note = required_text(" ".join(args.reason), "the reason")
@@ -1968,6 +2167,7 @@ def agent_move(board, card, command, args):
     elif command == "agree":
         note = text_arg(" ".join(args.note)) or None
     move_card(board, card, column, "agent", note)
+    (card.get("session") or {}).pop("before", None)
     message = f"Card #{card['id']} is in {column.capitalize()}."
     unticked = [str(i) for i, s in enumerate(card["checklist"], 1) if not s["done"]]
     if command == "review" and unticked:
@@ -2093,6 +2293,15 @@ def agreed(event):
     )
 
 
+# The time to undo a start and to open the new session, while the one that planned the card is still its main one.
+STILL_PLANNING = 15
+
+
+def questions_of(event):
+    questions = [q.get("question", "") for q in (event.get("tool_input") or {}).get("questions") or []]
+    return "\n".join(filter(None, questions)) or "Asks you something."
+
+
 def hook_event(board, card, link, event, facts):
     """Changes a card by an event of a session linked to it. This is the whole table of moves."""
     name, tool, column = event.get("hook_event_name"), event.get("tool_name"), card["column"]
@@ -2118,18 +2327,27 @@ def hook_event(board, card, link, event, facts):
         return
     if column not in ("executing", "stuck"):
         return
+    if main and link.get("before"):  # what ends now began before the card was moved here
+        if name != "UserPromptSubmit" and seconds_since(link["before"]) < STILL_PLANNING:
+            return
+        del link["before"]
     if column == "stuck" and not by_hook(card):
         if main and name == "UserPromptSubmit":
             move_card(board, card, "executing", "hook")
         return
 
+    if main and looking(card):  # a question, or an end without `kanban simple`, says that it isn't simple
+        if name == "PreToolUse" and tool == "AskUserQuestion":
+            return not_simple(board, card, questions_of(event), "hook")
+        if name == "Stop" and not event.get("background_tasks") and not event.get("session_crons"):
+            said = (event.get("last_assistant_message") or "").strip()
+            return not_simple(board, card, said or "It stopped without saying whether the work is simple.", "hook")
     if main and (used_tool or name in ("UserPromptSubmit", "PreToolUse")):
         card["waiting"] = None  # it goes on
     mine = next((a for a in asks_of(card) if a["id"] == who), None)
     asked = None
     if name == "PreToolUse" and tool == "AskUserQuestion":
-        questions = [q.get("question", "") for q in (event.get("tool_input") or {}).get("questions") or []]
-        asked = "\n".join(filter(None, questions)) or "Asks you something."
+        asked = questions_of(event)
     elif name == "Notification" and event.get("notification_type") == "permission_prompt":
         asked = facts.permission()
     # A question while its own reason to be stuck stands changes nothing: the user has to write first.
@@ -2370,6 +2588,7 @@ def start_now(store, space, card_id):
         if not card.get("queued"):
             raise Refused("not-queued", f"card #{card_id} isn't queued")
         card["queued"]["now"] = True
+        card["queued"].pop("hold", None)
     return card, f"Card #{card_id} starts now."
 
 
@@ -2404,6 +2623,8 @@ def launch(store, space):
 
 def start_failed(board, card, why, undo=True):
     """To Stuck. The work doesn't count as started, unless Claude is there and only waits for an answer."""
+    if undo and card.get("quick"):
+        card["quick"]["started"] = False
     move_card(board, card, "stuck", "hook", f"The work couldn't be started: {why}", undo=undo)
     card["asks"] = [{"id": None, "name": None, "note": card["stuck"]}]
 
@@ -2421,13 +2642,21 @@ def start_queued(store, space, card_id, claim):
             card = mine(board)
             if not card:
                 return False
-            setup, card["queued"] = card["queued"]["setup"], None
-            meet_needs(board, card)
-            card["history"][-1].pop("queued", None)
-            card["history"].append({"at": now(), "by": "hook", "from": "executing", "to": "executing", "note": None, "start": True})
+            quick, setup = card.get("quick"), for_card(card["queued"]["setup"], card)
+            if looking(card):
+                quick.update({"now": bool(card["queued"].get("now")), "session": link["id"] if link else quick["session"]})
+            else:
+                meet_needs(board, card)
+                next(h for h in reversed(card["history"]) if h["from"] != h["to"]).pop("queued", None)
+                if quick:
+                    quick["started"] = True
+            card["queued"] = None
+            card["history"].append({"at": now(), "by": "hook", "from": "executing", "to": "executing", "note": None, "start": True,
+                                    **({"look": True} if looking(card) else {})})
             if link:
                 keep_session(card)
-                card["session"] = {"terminal": None, "started": True, "setup": setup_text(setup), "linked": now(), **link}
+                card["session"] = {"terminal": None, "started": True, "setup": setup_text(setup), "linked": now(), **link,
+                                   **({"look": True} if looking(card) else {})}  # it can't edit files: it won't do the work
                 own_project(card, link.get("worktree"), link.get("cwd"))
                 keep_session(card)
         return True
@@ -2438,16 +2667,21 @@ def start_queued(store, space, card_id, claim):
         card = mine(board)
         if not card:
             return
-        meet_needs(board, card)  # on this copy: it is saved once the work begins
-        old, setup = card.get("session"), card["queued"]["setup"]
-        if worked_before(card) and (old or {}).get("id"):
+        old, setup, look = card.get("session"), for_card(card["queued"]["setup"], card), looking(card)
+        if not look:
+            meet_needs(board, card)  # on this copy: it is saved once the work begins
+        task, sid = look_task(card) if look else work_task(card), (old or {}).get("id")
+        # A first session that ended before anything was said in it, at the question about trust, can't go on.
+        if sid and (sid == card["quick"].get("session") and can_go_on(old) if look else worked_before(card) and not old.get("look")):
             if begin():
-                go_on(store, space, card_id, work_task(card), setup)
+                go_on(store, space, card_id, task, setup, look=look)
             return
-        worktree = prepare_worktree(board, card)
+        worktree = None if look else prepare_worktree(board, card)
         folder, session = folder_of(board, card), new_id()
         if begin({"id": session, "cwd": folder, "worktree": worktree}):
-            open_session(store, space, card_id, session, folder, setup, work_task(card), worktree=worktree)
+            open_session(store, space, card_id, session, folder, setup, task, worktree=worktree, look=look)
+            if not look and card.get("quick"):
+                close_look(card["quick"])
     except (Refused, OSError) as e:
         with store.edit(space) as board:
             card = card_of(board, card_id)
@@ -2457,6 +2691,11 @@ def start_queued(store, space, card_id, claim):
             if not asks and card.get("session") is not None:
                 card["session"] = old
             start_failed(board, card, str(e), undo=not asks)
+
+
+def can_go_on(link):
+    return bool(link.get("terminal") and terminal_state(hc("get", link["terminal"]))) or any(
+        p.endswith(f"/{link['id']}.jsonl") for p in session_files(link["id"]))
 
 
 def new_id():
@@ -2490,6 +2729,12 @@ def work_task(card):
             "Run `kanban` to read it: what to do, the steps, and what I said if I sent it back. "
             "Tick each step when it is finished. Ask me everything with the AskUserQuestion dialog, never in plain text. "
             "When everything is finished and checked, say what you did and where to look.")
+
+
+def look_task(card):
+    """The message for the session that looks into a card. The mod has the same one: lookTask() in board.js."""
+    return (f"Look into card #{card['id']} of my Kanban board, \"{card['title']}\", which I want done without planning it with you. Run `kanban` to read it "
+            "and to see what to find out. You only look into it: don't change any files and don't start the work.")
 
 
 def worktree_name(space, card_id):
@@ -2548,12 +2793,13 @@ def user_shell():
     return shell if os.path.basename(shell) in ("bash", "zsh") and os.path.exists(shell) else "/bin/bash"
 
 
-def open_session(store, space, card_id, session, folder, setup, task, resume=False, worktree=None):
+def open_session(store, space, card_id, session, folder, setup, task, resume=False, worktree=None, look=False):
     """Opens Claude in a terminal with the labels of a new tab, which Herdr shows, now or when it opens.
     The shell stays when Claude ends, as in the tabs that Herdr makes."""
     shell = user_shell()
     claude = ["claude", "--resume" if resume else "--session-id", session, "--allowedTools=Bash(kanban),Bash(kanban *)",
               *[f"{flag}={setup[k]}" for k, flag in SETUP_FLAGS.items() if setup.get(k)],
+              *(["--disallowedTools=Edit,Write,NotebookEdit"] if look else []),
               *([f"--worktree={worktree}"] if worktree and not resume else []), task]
     made = hc_do("run", "--json", "--bg", "--keep", "--no-parent", "--cwd", folder, "--label", f"herdr.space={space}",
                  "--label", f"herdr.tab=tb{new_id().replace('-', '')}", "--", shell, "-ic", '"$@"; exec "$0" -i', shell, *claude)
@@ -2597,7 +2843,7 @@ def last_words(terminal):
     return lines[-1][:400] if lines else None
 
 
-def go_on(store, space, card_id, text, setup):
+def go_on(store, space, card_id, text, setup, look=False):
     """Tells the main session of a card something: where it runs, or resumed when it is closed."""
     board = store.load(space)
     card = find(board, card_id)
@@ -2607,7 +2853,7 @@ def go_on(store, space, card_id, text, setup):
         if not link.get("id"):
             raise Refused("no-session", "it has no session that can go on")
         folder = next((f for f in (link.get("cwd"), folder_of(board, card)) if f and os.path.isdir(f)), os.path.expanduser("~"))
-        return open_session(store, space, card_id, link["id"], folder, setup, text, resume=True)
+        return open_session(store, space, card_id, link["id"], folder, setup, text, resume=True, look=look)
     problem = "its session couldn't be told"
     for _ in range(10):  # the status may change between the look and the typing
         state = terminal_state(hc("get", link["terminal"]))
@@ -2633,7 +2879,7 @@ def catch_up(store, space, card_id, due):
     if not parts or not card.get("session"):
         return  # the user does the work, and the card says it
     try:
-        go_on(store, space, card_id, " ".join(parts) + " Then say what you changed.", setup_of(card["session"]))
+        go_on(store, space, card_id, " ".join(parts) + " Then say what you changed.", for_card(setup_of(card["session"]), card))
     except (Refused, OSError) as e:
         with store.edit(space) as board:
             card = card_of(board, card_id)
@@ -2720,7 +2966,7 @@ def board_command(store, args):
 
 
 # What the Kanban agent uses; the rest of `kanban board` is for the user and for Herdr.
-AGENT_ACTIONS = ("ls", "show", "sessions", "add", "edit", "step", "move", "plan", "start", "resume", "accept",
+AGENT_ACTIONS = ("ls", "show", "sessions", "add", "edit", "step", "move", "plan", "start", "just-do", "resume", "accept",
                  "needs", "unlink", "main", "rm")
 
 
@@ -2765,7 +3011,7 @@ def on_board(store, args, space, by):
         card = find(store.load(space), args.id)
         rows = session_rows(store.load_all(), space, card)
         return rows, render_sessions(rows)
-    if action in ("plan", "start", "resume"):
+    if action in ("plan", "start", "resume", "just-do"):
         card = find(store.load(space), args.id)
         if card.get("queued"):
             if action == "start" and args.now:
@@ -2782,6 +3028,8 @@ def on_board(store, args, space, by):
         return {"worktree": found}, found or "No worktree: the work isn't in a git repository."
     if action == "now":
         return start_now(store, space, args.id)
+    if action == "release":
+        return release(store, space, args.id)
     if action == "erase":
         result = erase_sessions(store, space, args.id, args.session)
         return result, render_erased(result)
@@ -2801,7 +3049,8 @@ def on_board(store, args, space, by):
             if args.column == "done" and card["column"] != "done":
                 hold_accept(board, card)
             queue = True if args.queue else False if args.now or args.no_start else None
-            move_card(board, card, args.column, by, note, args.before, args.top, args.undo, queue, not args.no_start, args.setup)
+            move_card(board, card, args.column, by, note, args.before, args.top, args.undo, queue, not args.no_start, args.setup,
+                      read_quick(args.setup) if args.quick else None, args.hold)
         elif action == "needs":
             change_needs(board, card, args)
         elif action == "step":
@@ -2852,6 +3101,9 @@ def add_edit_options(p):
     text.add_argument("--replace", nargs=2, metavar=("OLD", "NEW"),
                       help="replace one passage of the description; OLD is there exactly once")
     p.add_argument("--project", metavar="DIR", help='the folder the work is in ("" clears it)')
+    p.add_argument("--model", choices=("", *MODELS), help='the model of the session that does the work ("" clears it)')
+    p.add_argument("--effort", choices=("", *EFFORTS), help="its effort")
+    p.add_argument("--why", metavar="REASON", help="why this model and effort, in a few words")
     p.add_argument("--branch", help="the git branch of the work")
     p.add_argument("--target", help="the branch the work is merged into")
     p.add_argument("--worktree", metavar="DIR", help="the folder of the worktree the work is in")
@@ -2907,6 +3159,8 @@ def parser():
     commands.add_parser("agree").add_argument("note", nargs="*")
     commands.add_parser("stuck").add_argument("reason", nargs="+")
     commands.add_parser("review").add_argument("result", nargs="+")
+    commands.add_parser("simple")
+    commands.add_parser("not-simple").add_argument("reason", nargs="+")
     add_edit_options(commands.add_parser("edit"))
     add_step_commands(commands.add_parser("step"))
     add_needs_commands(commands.add_parser("needs"))
@@ -2958,11 +3212,14 @@ def parser():
     p.add_argument("--now", action="store_true", help="to Executing without waiting for the cards it depends on")
     p.add_argument("--queue", action="store_true", help="to Executing, where this command starts the work once it can")
     p.add_argument("--setup", metavar="JSON", help="for Herdr: the model, effort and permissions a queued card starts with")
+    p.add_argument("--quick", action="store_true", help='for Herdr: "Just do it", from Ideas to Executing')
+    p.add_argument("--hold", action="store_true", help="for Herdr: it starts nothing before `release`")
     add_by(p)
     p.add_argument("--undo", action="store_true", help="it takes back the move before it: an Undo, or a start that failed")
     add_step_commands(on_card("step", "change the checklist"))
     add_needs_commands(on_card("needs", "the cards it waits for"))
     on_card("now", "start a queued card without waiting any longer")
+    on_card("release", "for Herdr: a card moved with --hold goes on")
     on_card("worktree", "for Herdr: the git worktree of a new work session, made here when it starts from another card's branch")
     p = on_card("link", "link a session to a card")
     p.add_argument("--terminal", metavar="T")
@@ -2995,6 +3252,7 @@ def parser():
     where.add_argument("--same-folder", dest="same", action="store_true", help="another card runs in the same folder: that's fine")
     p.add_argument("--now", action="store_true", help="without waiting for the cards it depends on")
     p.add_argument("--note", default="", help="what is missing, for a card in Review")
+    on_card("just-do", "a card in Ideas: a session looks into it, and another one does it if no choice in it is yours")
     on_card("resume", "open the closed session of a card again")
 
     p = actions.add_parser("agent", help="the board's Kanban agent: the session that may use all of the board")

@@ -3,9 +3,9 @@
 // serve`), carried out as the board's buttons do, and answered (`kanban board answer`).
 
 import { spaces, machines, agents, terminals, checking } from "herdr";
-import { args, localId, canPlan, keyOf, STATES, columnName, sessionState, sameFolder, startAs, refusal, placeOf, ticksAtFirst, setupText, unmet, waitText } from "./board.js";
+import { args, localId, canPlan, keyOf, STATES, columnName, sessionState, sameFolder, startAs, refusal, placeOf, ticksAtFirst, setupText, unmet, waitText, quickPending } from "./board.js";
 import { kanban, runOn, change, acceptCard } from "./store.js";
-import { giveSession, isRepository, setupFor, setupOf } from "./session.js";
+import { giveSession, isRepository, setupFor, setupOf, quickSetup } from "./session.js";
 import { loadSessions, rowState, eraseTicked } from "./sessions.js";
 
 const WAIT = 12;          // seconds the command waits for a request, on a machine with a Kanban agent
@@ -75,11 +75,12 @@ const ACTIONS = {
     if (!card) throw refusal("no-card", `there is no card #${id} on this board`);
     const busy = sameFolder(cards, card);
     const repo = !!(busy || options.worktree) && await isRepository(space, card.project);
-    const how = !options.now && card.column !== "done" && card.column !== "executing" && unmet(cards, card).length ? null
+    const pending = card.column !== "executing" && quickPending(card); // the command starts it again
+    const how = pending || !options.now && card.column !== "done" && card.column !== "executing" && unmet(cards, card).length ? null
       : startAs(card, stateOf(space, card), busy, repo, options);
     const back = card.column === "executing" ? null : placeOf(cards, card);
     const move = (...a) => change(space, [...args.move(...a), "--by=agent"]);
-    const queue = !options.now && unmet(cards, card).length > 0;
+    const queue = !pending && !options.now && unmet(cards, card).length > 0;
     const now = back ? await move(id, "executing", null, options.note ?? "", false, { queue, now: !!options.now, setup: setupOf("work") }) : card;
     if (now.queued) {
       return `Card #${id} is in Executing. ${waitText(cards.map((c) => (c.id === id ? now : c)), now)}; its work starts by itself then. To start it anyway: kanban board start ${id} --now`;
@@ -92,6 +93,17 @@ const ACTIONS = {
       throw refusal(e.code ?? "failed", `${e.message} Card #${id} is back in ${columnName(back.column)}.`);
     }
     return `Card #${id} is in Executing and being worked on ${opened(how, now)}.`;
+  },
+
+  // The command starts both sessions of it.
+  async "just-do"(space, id) {
+    const { cards } = await kanban(space, ["ls"]);
+    const card = cards.find((c) => c.id === id);
+    if (!card) throw refusal("no-card", `there is no card #${id} on this board`);
+    if (card.column !== "ideas") throw refusal("wrong-column", `Card #${id} is in ${columnName(card.column)}; "Just do it" is for cards in Ideas.`);
+    const now = await change(space, [...args.move(id, "executing", null, "", false, { quick: true, setup: quickSetup() }), "--by=agent"]);
+    return `Card #${id} is in Executing. ${waitText(cards.map((c) => (c.id === id ? now : c)), now)}: a session looks into it (${setupText(setupOf("quick"))}). `
+      + "If it is simple another one does the work, up to Review; if not, the card comes back to Ideas with the reason.";
   },
 
   async resume(space, id, _options, cx) {

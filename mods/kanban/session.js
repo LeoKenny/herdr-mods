@@ -3,17 +3,21 @@
 
 import { randomUUID } from "crypto";
 import { run, exec, home, agents, terminals, panes, shared, setShared } from "herdr";
-import { args, address, sessionState, sendCheck, hcError, awaitSend, canPlan, tabName, planTask, workTask, claudeArgv, readSetup, setupText, worktreeName } from "./board.js";
+import { args, address, sessionState, sendCheck, hcError, awaitSend, canPlan, tabName, planTask, workTask, lookTask, looking, claudeArgv, setupFrom, withSetup, forCard, quickSetups, setupText, worktreeName } from "./board.js";
 import { kanban } from "./store.js";
 
 const APPEAR = 15_000; // how long a new terminal, or the agent in it, may take on a slow machine
 const HELD = 3_000;    // a send that takes longer is held for the user's typing; one takes about a second
 const SETUPS = "kanban.setup";
 
-// The user's setups: `plan` for planning sessions, `work` for the work, `agent` for the Kanban agent.
-export const setupOf = (kind) => readSetup(shared(SETUPS)?.[kind]);
-export const saveSetup = (kind, setup) => setShared(SETUPS, { ...shared(SETUPS), [kind]: setup });
-export const setupFor = (card) => setupOf(canPlan(card) ? "plan" : "work");
+// The user's setups: `plan` for planning sessions, `work` for the work, `quick` for the first session of
+// "Just do it", `agent` for the Kanban agent.
+export const setupOf = (kind) => setupFrom(shared(SETUPS), kind);
+export const saveSetup = (kind, setup) => setShared(SETUPS, withSetup(shared(SETUPS), kind, setup));
+export const quickSetup = () => quickSetups(setupOf("quick"), setupOf("work"));
+// How the work of a card starts, and any session of it in the column it is in.
+export const workSetup = (card) => forCard(card.quick ? quickSetup().work : setupOf("work"), card);
+export const setupFor = (card) => (canPlan(card) ? setupOf("plan") : looking(card) ? setupOf("quick") : workSetup(card));
 
 export const folderOf = (space, card) => card.project || space.folder || (space.machine ? null : home());
 
@@ -51,11 +55,11 @@ export async function giveSession(space, card, how, cx, held = () => {}) {
     return kanban(space, args.link(card.id, { terminal: localTerminal(space, agent.address), cwd, take, helper: true }));
   }
   if (how.kind === "own" && !card.session) how = { ...how, kind: "new" }; // nothing to go on in
-  const planning = canPlan(card), working = card.column === "executing";
+  const planning = canPlan(card), working = card.column === "executing", look = working && looking(card);
   // The command knows whether there is a repository, and makes the worktree when it starts from another card's branch.
-  const name = how.kind === "new" ? (working ? (await kanban(space, args.worktree(card.id))).worktree : null)
-    : how.worktree ? worktreeName(card, space) : null;
-  const task = planning ? planTask(card) : working ? workTask(card, how.kind === "new" ? null : name) : null;
+  const name = how.kind === "new" ? (working && !look ? (await kanban(space, args.worktree(card.id))).worktree : null)
+    : how.worktree && !look ? worktreeName(card, space) : null;
+  const task = planning ? planTask(card) : look ? lookTask(card) : working ? workTask(card, how.kind === "new" ? null : name) : null;
   if (how.kind === "new") return open(space, card, { task, worktree: name }, cx);
   if (how.kind === "link") {
     const { agent, take } = how;
@@ -84,7 +88,7 @@ const known = (card) => {
 // Opens Claude in a tab. The conversation's id is chosen here and linked first: the agent may ask for
 // its card before the terminal is known.
 async function open(space, card, { resume = false, folder: where, task, worktree }, cx) {
-  const setup = setupFor(card);
+  const setup = setupFor(card), look = card.column === "executing" && looking(card);
   const link = resume
     ? { ...known(card), ...(where ? { cwd: where } : {}), setup: setupText(setup), ...(worktree ? { worktree } : {}) }
     : { session: randomUUID(), cwd: folderOf(space, card), setup: setupText(setup), worktree, started: true };
@@ -95,7 +99,7 @@ async function open(space, card, { resume = false, folder: where, task, worktree
   try {
     const before = new Set(terminals().map((t) => t.address));
     run("tab.new", {
-      space: space.id, name: tabName(card), argv: claudeArgv({ session: link.session, resume, setup, worktree }),
+      space: space.id, name: tabName(card), argv: claudeArgv({ session: link.session, resume, setup, worktree, look }),
       focus: canPlan(card), // planning is a talk; the work goes on behind the board
       ...(folder ? { folder } : {}), ...(task ? { task } : {}),
     });

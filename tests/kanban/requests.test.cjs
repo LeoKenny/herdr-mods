@@ -5,7 +5,7 @@ const { test } = require("node:test");
 const assert = require("node:assert");
 const { load, mod } = require("../support/load.cjs");
 
-const NAMES = ["args", "localId", "canPlan", "keyOf", "STATES", "columnName", "sessionState", "sameFolder", "startAs", "refusal", "placeOf", "ticksAtFirst", "setupText", "unmet", "waitText"];
+const NAMES = ["args", "localId", "canPlan", "keyOf", "STATES", "columnName", "sessionState", "sameFolder", "startAs", "refusal", "placeOf", "ticksAtFirst", "setupText", "unmet", "waitText", "quickPending"];
 const board = load(mod("kanban", "board.js"), NAMES);
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const at = "2026-12-22T12:00:00Z";
@@ -80,14 +80,14 @@ async function ask(request, cards, more = {}) {
         const c = find(a[1]);
         c.history.push({ from: c.column, to: a[2] });
         c.column = a[2];
-        if (a.includes("--queue")) c.queued = { now: false, starting: null };
+        if (a.includes("--queue") || a.includes("--quick") || c.quick) c.queued = { now: false, starting: null };
         return plain(c);
       }
       return {};
     },
     giveSession: async (_s, c, how) => { log.push(`session ${c.id} ${c.column} ${how.kind}${how.worktree ? " worktree" : ""}`); },
     acceptCard: async (_s, id, mode, by) => { log.push(`accept ${mode ?? ""} ${by}`); return plain(find(id)); },
-    isRepository: async () => true, setupFor: () => ({}), setupOf: () => ({ model: "opus" }), loadSessions: async () => more.rows ?? [], rowState: () => "closed",
+    isRepository: async () => true, setupFor: () => ({}), setupOf: () => ({ model: "opus" }), quickSetup: () => ({ look: {}, work: {} }), loadSessions: async () => more.rows ?? [], rowState: () => "closed",
     eraseTicked: async (_s, _c, _rows, ticked) => { log.push(`erase ${[...ticked].join()}`); return { erased: [...ticked], failed: more.failed ?? [] }; },
     ...more.globals,
   };
@@ -166,4 +166,13 @@ test("start: a card that waits for others is queued, and --now starts it", async
   assert.deepEqual(now.log, [`move 1 executing --now ${SETUP} --by=agent`, "session 1 executing new"]);
   const free = await ask({ action: "start", card: 1 }, [card(1, "tasks", { needs: [{ id: 2, when: "review" }] }), card(2, "review")]);
   assert.deepEqual(free.log, [`move 1 executing ${SETUP} --by=agent`, "session 1 executing new"]);
+});
+
+test("just-do moves an idea, and the command starts its sessions", async () => {
+  const { log, answer } = await ask({ action: "just-do", card: 1 }, [card(1, "ideas")]);
+  assert.deepEqual(log, ['move 1 executing --quick --setup={"look":{},"work":{}} --by=agent']);
+  assert.match(answer.text, /looks into it/);
+  assert.equal((await ask({ action: "just-do", card: 1 }, [card(1, "tasks")])).answer.error.code, "wrong-column");
+  const again = await ask({ action: "start", card: 1 }, [card(1, "stuck", { quick: { phase: "look", started: false } })], { globals: { giveSession: async () => assert.fail("the command starts it") } });
+  assert.deepEqual(again.log, [`move 1 executing ${SETUP} --by=agent`]);
 });

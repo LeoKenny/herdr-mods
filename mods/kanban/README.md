@@ -19,6 +19,8 @@ started is kept first by the count in the sidebar (below), so without that block
   session in a new tab, in the card's project folder. It asks you questions and writes what you decide
   on the card: title, description, project and steps. It doesn't start the work. The card then shows
   whether the session is working or waiting for you, takes you to it, and can resume it once closed.
+- **Just do it** (the lightning bolt on an idea, a button in its open card and in the field of a new idea)
+  has Claude do a simple card without planning it with you. See "Just do it" below.
 - **Executing starts the work.** Moving a card there starts a new session for the work, with the work
   settings; the session that planned it stays as it is. A card that was worked on before goes on in its
   session instead, resumed if it is closed. For 5 seconds you can undo; a move you undo, or a start that
@@ -32,9 +34,10 @@ started is kept first by the count in the sidebar (below), so without that block
 - **Cards can wait for other cards** and then start by themselves. See "Cards that wait for others" below.
 - **Agent** (top right) opens the Kanban agent, a Claude chat beside the board that does with the cards what
   you ask in plain words. See "The Kanban agent" below.
-- **Sessions** (top right) sets the model, effort and permissions, separately for planning, for work and for the
-  Kanban agent. The first two are also in the start dialog. They are kept for the next time; Default is what your Claude
-  Code settings say. A running session keeps the settings it was started with.
+- **Sessions** (top right) sets the model, effort and permissions, separately for planning, for work, for "Just do
+  it" and for the Kanban agent. The settings for work are also in the start dialog. They are kept for the next time;
+  Default is what your Claude Code settings say. A running session keeps the settings it was started with.
+- **Model and effort by task:** see below.
 - **Link a running session** in a card gives it to an agent that is already working in the space, and
   tells it to plan or do the card. A session has one unfinished card at a time. A board works only with
   the sessions of its own space, not with those of other spaces or machines.
@@ -70,6 +73,43 @@ block to the sidebar in your layout (`layouts/<name>.json`):
 ```json
 { "id": "kanban-count", "type": "block", "content": { "mod": "kanban", "props": { "role": "side" } }, "size": { "px": 32 } }
 ```
+
+## Model and effort by task
+
+Each card can have its own model and effort for the work, with the reason. Planning ends with Claude choosing them:
+Haiku for mechanical edits, Sonnet for a clear change with a known way to do it, Opus for unclear causes, design or
+several parts at once. You see them in the plan, and can change them in the open card (**Model and effort**).
+
+- In **Sessions > Work**, **By task** uses what is on the card. It is the default, and it replaced once what was chosen
+  there before it existed.
+- A fixed model or effort that you choose there is used for every card instead. The open card says so.
+- A card without a choice of its own uses your Claude Code settings.
+
+## Just do it
+
+For a card that needs nothing from you but a look at the result. It goes to Executing; for 5 seconds you can undo.
+
+1. A first session looks into the idea ("Looking into it"). It can't edit files. When the card is simple, it writes
+   the description, the project folder, the steps, the model and the effort on it.
+2. A second session does the work with that model and effort, on its own branch, and brings the card to Review. The
+   first one's tab closes; its conversation stays in the card's list of sessions.
+3. You accept, or send it back. Nothing is merged or pushed before that. The small choices that Claude made are in the
+   result, under "What I decided".
+
+**Simple** means that no choice in it is really yours; the size doesn't matter. It isn't simple when the card can be
+read in ways that give clearly different results, or when the work can't be undone or reaches outside the project
+folder (installs, other machines, messages). Then the card comes back to Ideas with the reason and "Needs you", and
+the first session asks its questions in its tab. After "I agree" it is a normal card: you start it from Tasks, and the
+work begins in a new session.
+
+- A choice that is yours halfway through the work puts the card in Stuck with the question, like any card.
+- **Sessions > Just do it** has the model and effort of the first session (Opus, Medium) and the permissions of both
+  (Auto). With Default permissions, a card stops at each command that you haven't allowed.
+- The second session follows Sessions > Work: By task, or the fixed choice you made there.
+- A card that depends on others waits for them first. It also works while Herdr is closed, once it has begun.
+- In a folder that you never trusted, Claude asks about that first, and the card goes to Stuck. Answer it in the tab;
+  if Claude ended there, move the card to Executing again.
+- You can ask the Kanban agent for it: "just do 4".
 
 ## Cards that wait for others
 
@@ -160,6 +200,8 @@ and how to write on it. Its session takes it as far as Review. Only you accept, 
 | `kanban step add TEXT --at N`, `step move N TO`, `step set TEXT...` | insert steps, move one, or replace all the open ones (the ticked ones stay) |
 | any of them with `--json` | get the card as data |
 | `kanban edit --branch B --target T --worktree DIR` | write its git work on the card: the branch, the branch it merges into, the folder of its worktree |
+| `kanban edit --model M --effort E --why REASON` | choose what the work runs on, at the end of the planning |
+| `kanban simple`, `kanban not-simple REASON` | end the first session of "Just do it": the work can start, or the card goes back to Ideas |
 | `kanban needs add N [--review]`, `kanban needs rm N` | make its card wait for card N until it is Done, or already in Review; `kanban needs` lists the numbers |
 | `kanban idea "TITLE"` | file other work it found in Ideas, also without a card: then on the board of its terminal's space. The /idea skill does this (see below) |
 | `kanban ideas` | see the titles of the open cards, so that nothing is filed twice |
@@ -188,7 +230,8 @@ want and watch the cards change.
   and you tick the ones to make.
 - **Review:** "is 4 good?" It looks at the diff of the card's branch and runs the project's tests, and says for each step whether
   it is done, what is wrong, and whether it would accept. It has no tools to edit files.
-- **Plan and do:** "plan 4" and "do 4" open that card's own session, as the board's buttons do.
+- **Plan and do:** "plan 4" and "do 4" open that card's own session, as the board's buttons do. "Just do 4" also works
+  with an idea that isn't on the board yet.
 - Claude asks for permission to run git and the tests as your Claude settings say, or as you choose in Sessions.
   `kanban` never asks.
 
@@ -233,6 +276,7 @@ nothing about the board, only to write its card, to tick steps and to ask you ev
 | Column | What happens | The card goes to |
 |---|---|---|
 | Ideas | you answer "I agree" to "Do you agree with this plan?" | Tasks |
+| Executing | the first session of "Just do it" asks you something, or stops without saying that the card is simple | Ideas, with the reason |
 | Executing | a dialog of the session or of a helper asks you something, or a permission prompt waits for about 6 seconds | Stuck |
 | Executing | the session stops, no helper works, and every step is ticked or there are none | Review, with its last message as the result |
 | Executing | the session stops with open steps and no helper works, or it stops by an error | Stuck, with its last message as the reason |
@@ -240,6 +284,8 @@ nothing about the board, only to write its card, to tick steps and to ask you ev
 
 A card accepted while its work isn't merged (see below) goes to Done by itself when git confirms the work
 is merged, pushed and cleaned up, and to Stuck when the session stops without that.
+
+A session that planned the card and is still ending its message when you move the card to Executing doesn't move it.
 
 Everything else is yours: starting the work, accepting it and sending it back. A card stays in Executing
 when you press Esc, and while the session has work running in the background: a server that it leaves
@@ -287,7 +333,7 @@ Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the m
 `tests/kanban/test_accept.py` (Accept and the hook's answer, in temporary git repositories with a bare
 folder as origin), `tests/kanban/test_sessions.py` (the sessions of a card and erasing them, in a temporary
 Claude folder, never the real one), `tests/kanban/test_helpers.py` (helpers, children and waiting for them), `tests/kanban/test_own_card.py` (parts of
-the description, steps and `--json`), `tests/kanban/test_needs.py` and `tests/kanban/needs.test.cjs` (cards that wait for others, in the command and on the board), `tests/kanban/test_agent.py` (the Kanban agent and its requests),
+the description, steps and `--json`), `tests/kanban/test_needs.py` and `tests/kanban/needs.test.cjs` (cards that wait for others, in the command and on the board), `tests/kanban/test_quick.py` and `tests/kanban/quick.test.cjs` (model and effort by task, and "Just do it"), `tests/kanban/test_agent.py` (the Kanban agent and its requests),
 `tests/kanban/requests.test.cjs` (how the mod carries them out), `tests/kanban/chat.test.cjs` (its chat and
 the narrow board) and `tests/kanban/install.test.cjs` (its installer).
 

@@ -71,7 +71,7 @@ export function place(cards, id, column, before, now = Date.now()) {
   const rest = cards.filter((c) => c !== card);
   const at = before == null ? -1 : rest.findIndex((c) => c.id === before);
   const top = before == null && card.column === "review" && column === "tasks";
-  const moved = card.column === column ? card : { ...card, column, queued: null, moved: new Date(now).toISOString() };
+  const moved = card.column === column ? card : { ...card, column, queued: null, unsure: null, moved: new Date(now).toISOString() };
   const out = [...rest];
   out.splice(top ? 0 : at < 0 ? rest.length : at, 0, moved);
   const order = (list) => list.filter((c) => c.column === column).map((c) => c.id).join();
@@ -105,6 +105,7 @@ export function noteOf(card) {
   if (card.column === "stuck") return card.stuck;
   if (card.column === "review") return card.result;
   if (card.column === "executing" && card.merging) return `Merging: ${card.merging}`;
+  if (card.column === "ideas" && card.unsure) return card.unsure;
   return card.feedback;
 }
 
@@ -113,14 +114,18 @@ const words = (text) => `${text} `;
 
 export const args = {
   add: (title, column) => ["add", words(title), `--column=${column}`],
-  // `start`: how a card enters Executing, { queue, now, mine, setup }.
+  // `start`: how a card enters Executing, { queue, now, mine, quick, hold, setup }.
   move: (id, column, before, note, undo = false, start = {}) =>
     ["move", String(id), column, ...(before != null ? [`--before=${before}`] : []), ...(note?.trim() ? [`--note=${words(note)}`] : []),
       ...(undo ? ["--undo"] : []), ...(start.queue ? ["--queue"] : []), ...(start.now ? ["--now"] : []), ...(start.mine ? ["--no-start"] : []),
+      ...(start.quick ? ["--quick"] : []), ...(start.hold ? ["--hold"] : []),
       ...(start.setup ? [`--setup=${JSON.stringify(start.setup)}`] : [])],
   need: (id, other, when) => ["needs", String(id), "add", String(other), ...(when === "review" ? ["--review"] : [])],
   dropNeed: (id, other) => ["needs", String(id), "rm", String(other)],
   now: (id) => ["now", String(id)],
+  release: (id) => ["release", String(id)],
+  // Without a reason: the one on the card was for the choice before it.
+  choose: (id, key, value) => ["edit", String(id), `--${key}=${value}`],
   worktree: (id) => ["worktree", String(id)],
   edit: (id, field, text) => ["edit", String(id), field === "project" ? `--project=${text}` : `--${field}=${words(text)}`],
   addStep: (id, text) => ["step", String(id), "add", words(text)],
@@ -275,18 +280,38 @@ export const SETUP = [
     options: [["", "Default"], ["manual", "Ask"], ["acceptEdits", "Accept edits"], ["auto", "Auto"]] },
 ];
 
-// What was saved, without values that aren't offered any more.
-export const readSetup = (saved) => Object.fromEntries(SETUP.map(({ key, options }) =>
-  [key, options.some(([value]) => value === saved?.[key]) ? saved[key] : ""]));
+// For the work, the model and the effort can be the ones that are written on each card.
+export const BY_TASK = "task";
+export const optionsOf = (kind, { key, options }) => (kind === "work" && key !== "mode" ? [[BY_TASK, "By task"], ...options] : options);
+
+// What was saved for a kind of session, without values that aren't offered any more.
+export const readSetup = (saved, kind) => Object.fromEntries(SETUP.map((part) =>
+  [part.key, optionsOf(kind, part).some(([value]) => value === saved?.[part.key]) ? saved[part.key] : ""]));
+
+// The setup of one kind from all that is saved. saved_setup() in the command reads it in the same way.
+// `byTask` is there once something was saved since the choice "By task" exists; before that it replaces
+// what was chosen for the work.
+const QUICK_SETUP = { model: "opus", effort: "medium", mode: "auto" };
+export function setupFrom(all, kind) {
+  if (kind === "quick" && !all?.quick) return QUICK_SETUP;
+  const saved = kind === "work" && !all?.byTask ? { ...all?.work, model: BY_TASK, effort: BY_TASK } : all?.[kind];
+  return readSetup(saved, kind);
+}
+export const withSetup = (all, kind, setup) => ({ ...all, work: setupFrom(all, "work"), byTask: true, [kind]: setup });
+
+// A setup with the card's own model and effort where it says "By task"; without one, Claude's settings count.
+export const forCard = (setup, card) => ({ ...setup,
+  ...Object.fromEntries(["model", "effort"].filter((k) => setup[k] === BY_TASK).map((k) => [k, card.choice?.[k] || ""])) });
 
 export const setupText = (setup) =>
-  SETUP.flatMap(({ key, options }) => (setup[key] ? [options.find(([value]) => value === setup[key])[1]] : [])).join(" · ") || "Default";
+  SETUP.flatMap((part) => [{ key: part.key, options: optionsOf("work", part) }]).flatMap(({ key, options }) => (setup[key] ? [options.find(([value]) => value === setup[key])[1]] : [])).join(" · ") || "Default";
 
 // `claude` for a card: a new conversation with a known id, or the one it had. Only the card's own
 // command is allowed without asking.
-export const claudeArgv = ({ session, resume, setup, worktree }) => [
+export const claudeArgv = ({ session, resume, setup, worktree, look }) => [
   "claude", resume ? "--resume" : "--session-id", session, "--allowedTools=Bash(kanban),Bash(kanban *)",
   ...SETUP.flatMap(({ key, flag }) => (setup[key] ? [`${flag}=${setup[key]}`] : [])),
+  ...(look ? ["--disallowedTools=Edit,Write,NotebookEdit"] : []),
   ...(worktree && !resume ? [`--worktree=${worktree}`] : []),
 ];
 
@@ -350,11 +375,36 @@ export function workedBefore(card) {
 
 // How the work of a card that enters Executing starts: in a new session with the work setup, unless it
 // was started before; then its session goes on (resumed if it is closed).
-export const startHow = (card) => ({ kind: workedBefore(card) ? "own" : "new" });
+// The first session of "Just do it" (`look`) has no tools to edit files, until it is resumed.
+export const startHow = (card) => ({ kind: workedBefore(card) && !card.session?.look ? "own" : "new" });
 
 // Another card being worked on in the same project folder, unless one of the two has a worktree.
 export const sameFolder = (cards, card) => (!card.project || card.session?.worktree ? null
-  : cards.find((c) => c.id !== card.id && c.column === "executing" && !c.queued && c.project === card.project && c.session && !c.session.worktree) ?? null);
+  : cards.find((c) => c.id !== card.id && c.column === "executing" && !c.queued && !looking(c) && c.project === card.project && c.session && !c.session.worktree) ?? null);
+
+// ------------------------------------------------------------------------------------ "Just do it"
+//
+// The command has the same rules under this heading, and says what `quick` of a card is.
+
+// Its first session is at work on it, or about to be.
+export const looking = (card) => card.quick?.phase === "look";
+
+// The work itself hasn't begun: the command starts what comes next, and not the board.
+export const quickPending = (card) => !!card.quick && !card.quick.started;
+
+// The setups of the two sessions: the second one starts as any work, with the permissions of the first.
+export const quickSetups = (quick, work) => ({ look: quick, work: { ...work, mode: quick.mode } });
+
+// Whether an idea offers the button on its tile: not while a session is at it, or once it was sent back.
+export const canQuick = (card, state) => card.column === "ideas" && !card.unsure && (!state || state === "closed");
+
+// What a session of the card is said to do now, for its tile. A card that came back to Ideas waits for the
+// user, whatever its session says, unless that one goes on.
+export function stateOn(card, state) {
+  if (card.column === "ideas" && card.unsure && !["working", "starting", "held"].includes(state)) return STATES.blocked;
+  if (card.column === "executing" && looking(card) && state === "working") return { ...STATES.working, text: "Looking into it" };
+  return STATES[state];
+}
 
 // ------------------------------------------------------------------------- cards that wait for others
 //
@@ -375,10 +425,10 @@ const list = (cards) => cards.map((c) => `#${c.id}`).join(", ");
 // What a queued card waits for; "" for one that isn't queued.
 export function waitText(cards, card) {
   if (!card.queued) return "";
-  if (card.queued.starting || card.queued.now) return "Starting";
+  if (card.queued.starting || card.queued.now || card.queued.hold) return "Starting";
   const others = unmet(cards, card);
   if (others.length) return `Waits for ${list(others)}`;
-  const busy = cards.find((c) => c.id !== card.id && ["executing", "stuck"].includes(c.column) && !c.queued && c.project === card.project && !c.session?.worktree);
+  const busy = !looking(card) && cards.find((c) => c.id !== card.id && ["executing", "stuck"].includes(c.column) && !c.queued && !looking(c) && c.project === card.project && !c.session?.worktree);
   return busy ? `Waits for the folder: #${busy.id} is being worked on in it` : "Starting";
 }
 
@@ -413,7 +463,7 @@ export function canNeed(cards, card, query = "") {
 // another card is in the same folder. Otherwise it starts as `startHow()` says.
 export function asksToStart(card, state, busy) {
   if (busy || state === null || state === "blocked") return true;
-  if (!workedBefore(card)) return false; // its session only planned it: a new one does the work
+  if (startHow(card).kind === "new") return false; // its session only planned it: a new one does the work
   return state === "closed" && !card.session.id; // nothing to resume
 }
 
@@ -433,7 +483,8 @@ export function startAs(card, state, busy, repo, { fresh, own, worktree, same } 
     throw refusal("choose", `The session of card #${id} is waiting for an answer from the user. Choose: the user answers it first, or --new (a new session does the work).`);
   }
   if (worktree && !repo) throw refusal("no-git", `The folder of card #${id} isn't in a git repository, so it can't have a worktree.`);
-  const goOn = !fresh && (own || card.column === "executing" || workedBefore(card)) && (state && state !== "closed" ? true : !!card.session?.id);
+  if (own && card.session?.look && state !== "closed") throw refusal("choose", `The session of card #${id} only looked into it and can't edit files. Without --own the card gets a new one.`);
+  const goOn = !fresh && !(card.session?.look && state !== "closed") && (own || card.column === "executing" || workedBefore(card)) && (state && state !== "closed" ? true : !!card.session?.id);
   if (busy && !worktree && !same && (goOn || !repo)) { // a new session in a repository has a worktree of its own
     throw refusal("choose", `Card #${busy.id} (${busy.title}) is being worked on in the same folder, ${card.project}. Choose: `
       + `${repo ? "--worktree (its session makes a git worktree), " : ""}--same-folder (both work there), or wait for #${busy.id}.`);
@@ -459,7 +510,7 @@ export function planTask(card) {
   return `Help me plan card #${card.id} of my Kanban board, "${card.title}". Run \`kanban\` to read it and to see how to write on it. `
     + "Look up what you need first, then ask me questions, one at a time and the most important first, until it is clear what "
     + "should be done, why, and how we will know it is finished. " + ASK + "As we decide things, write them on the card: a clear title, "
-    + "the description, the project folder and the steps. "
+    + "the description, the project folder and the steps, and at the end the model and the effort for the work, with a short reason. "
     + `${agreed}This is only planning: don't start the work and don't change any files.`;
 }
 
@@ -472,6 +523,11 @@ export function workTask(card, worktree) {
     + "Tick each step when it is finished. " + ASK
     + "When everything is finished and checked, say what you did and where to look.";
 }
+
+// The message for the first session of "Just do it". `kanban` tells it what to find out, and how to go on.
+export const lookTask = (card) =>
+  `Look into card #${card.id} of my Kanban board, "${card.title}", which I want done without planning it with you. Run \`kanban\` to read it `
+  + "and to see what to find out. You only look into it: don't change any files and don't start the work.";
 
 export function ago(iso, now = Date.now()) {
   const m = Math.floor((now - Date.parse(iso)) / 60_000);
