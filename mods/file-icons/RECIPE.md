@@ -2,7 +2,6 @@
 
 A Files panel for Herdr. It lists the folder of the terminal you are working in, as a tree you open one folder at a time. Every file and folder has a coloured icon from VS Code's Material Icon Theme: a TypeScript file, a `package.json`, a `.github` folder, a `src` folder all look different. Changed files carry a small git letter. Click a file and its text opens in place, with syntax colours. The same icons are the set that the `filetree` mod draws from.
 
-![file-icons](preview.png)
 
 ## What you see
 
@@ -35,7 +34,7 @@ Syntax colours come from the theme: keyword `ansi5`, string `ansi2`, comment `di
 - **Git marks.** After each load it runs git in the folder. In a repo, each changed or untracked file gets a letter: `A` for untracked (`??`) or any status with `A`; else `U` if the status has `U`; else `D` if it has `D`; else `M`. Only files get letters. Folders never do. Outside a repo, nothing is marked.
 - **Hover.** A row's background becomes `theme().hover` and the pointer becomes a hand. Nothing else reacts to hover.
 - **Keys.** None. The panel handles no keyboard input and has no commands.
-- **Refresh.** Every 10 seconds. For a folder on this computer it also refreshes when something under the root changes. For a space on another machine only the 10-second timer runs. A refresh reloads the root and every open folder, and the git marks. Only one refresh runs at a time. A failed load shows its error text under the rows; it clears on the next good refresh.
+- **Refresh.** Every 10 seconds. For a folder on this computer it also refreshes when something under the root changes. For a space on another machine only the 10-second timer runs. A refresh reloads the root and every open folder, and the git marks. Only one refresh runs at a time. An open folder that is gone from the disk is closed. A failed load of the root shows its error text under the rows; it clears on the next good refresh.
 - **Icons.** See Built from for the rules. The folder icon switches to its "open" variant while the folder is open.
 
 ## Built from
@@ -60,7 +59,7 @@ It does not appear anywhere until a layout shows it, for example `{ "id": "files
 **Herdr calls.**
 
 - `focused()`, `panes()`, `spaces()` find the folder: pane `cwd`, else focused `cwd`, else active space `folder`. The machine is `space.machine`, or the part before `/` in the focused terminal address when a terminal block is focused. `render` compares this against the last one and resets when it changed.
-- `exec` runs programs (below). `readTextFile(path, { on })` reads a file for the preview. `watchFolder(root)` loops: await a change, refresh. If it throws, watching stops until the next refresh.
+- `exec` runs programs (below). `readTextFile(path, { on })` reads a file for the preview. `watchFolder(root)` loops: await a change, refresh. It is cancelled when another folder is shown. If it throws, it is tried again after 5 minutes.
 - `theme()` for colours, `settings().font_family`, `settings().dark` (picks light or dark icons), `window().platform` (`"windows"` switches the folder listing).
 - `cx.timer.every(10000, …)` for the refresh. `cx.spawn` for async work. No `run` commands.
 - Always use the `cx` a callback receives; never keep one.
@@ -121,7 +120,7 @@ Keys are lowercase names; values are icon ids, meaning file names in `icons/` wi
 - **Stale guard.** Every async result checks that the folder and machine are still the same (`key()`), and that the folder is still open. Without this, a slow load of the old folder paints over the new one.
 - **Avoid refresh loops.** git runs with `--no-optional-locks` and `core.fsmonitor=false` so it does not write under `.git`; writing there would trigger the folder watch, which would refresh again.
 - **Watching is local only.** `watchFolder` is not used for remote machines, so changes there show up within 10 seconds. On Linux, `watchFolder` may reject a very large tree; the code then relies on the timer.
-- **Cleanup of watch.** If the watch throws, `this.watched` is cleared and the next refresh starts it again.
+- **Cleanup of watch.** If the watch throws, `this.watched` is cleared and the first refresh 5 minutes later starts it again.
 - **`show(null)` is called without `cx` from the "←" handler;** the code then calls `cx.notify()` itself. Keep that pairing.
 - **Preview is one file at a time,** has no search, no editing, no scroll memory.
 - **Light icons.** Only 216 light overrides exist (179 file names, 32 extensions, 5 folder names). Everything else uses the same icon in both appearances.
@@ -135,7 +134,7 @@ Keys are lowercase names; values are icon ids, meaning file names in `icons/` wi
 5. A `.ts` file, `package.json`, `.gitignore`, a `src` folder and a `node_modules` folder each get a different, correct Material icon. An unknown name gets the plain `file` icon; an unknown folder gets the plain `folder` icon.
 6. Clicking a folder opens it one level deeper (18px more left padding) and switches to the open icon and the down chevron. Clicking again closes it.
 7. `a.spec.ts` gets the spec icon (extension `spec.ts` beats `ts`); `.github/workflows` gets its own folder icon.
-8. In a git repo, a modified file shows `M`, a new untracked file `A`, a deleted one `D`. Outside a repo, no letters.
+8. In a git repo, a modified file shows `M`, a new untracked file `A`, one removed only from git's index `D` (a file deleted from the disk has no row). Outside a repo, no letters.
 9. Clicking a file replaces the tree with its highlighted text; a binary file shows "Binary file · no text preview"; "←" brings the tree back with the same folders open.
 10. Changing the focused terminal's folder (`cd` in another pane, or focusing another space) switches the tree to that folder and closes any preview.
 11. A folder of more than 500 entries shows 500 and the limit note.
@@ -152,4 +151,3 @@ Keys are lowercase names; values are icon ids, meaning file names in `icons/` wi
 - `mods/file-icons/icons/` (1,184 SVG files)
 - `mods/file-icons/LICENSE-material-icon-theme.txt`
 - `README.md`
-- `preview.png`

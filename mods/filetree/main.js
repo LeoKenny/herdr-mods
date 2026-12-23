@@ -122,7 +122,9 @@ function ago(ms) {
 const ICON_DIR = "mods/file-icons/icons";
 const bare = (name) => name.replace(/^__(.+)__$/, "$1").replace(/^[._-]/, "");
 const opened = (id) => (id.endsWith("_light") ? `${id.slice(0, -6)}-open_light` : `${id}-open`);
-const lookup = (table, key, dark) => (dark ? undefined : ICONS.light[table][key]) ?? ICONS[table][key];
+// Own keys only: a folder named "constructor" is not the table's own.
+const own = (table, key) => (Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined);
+const lookup = (table, key, dark) => (dark ? undefined : own(ICONS.light[table], key)) ?? own(ICONS[table], key);
 function fileIcon(path, dir, open, dark) {
   const parts = path.toLowerCase().split("/"), name = parts[parts.length - 1];
   const table = dir ? "folderNames" : "fileNames", find = (key) => lookup(table, key, dark) ?? (dir ? lookup(table, bare(key), dark) : undefined);
@@ -157,8 +159,10 @@ async function listDir(path, on) {
     const raw = JSON.parse(r.stdout || "[]"), list = Array.isArray(raw) ? raw : [raw];
     return { entries: sortEntries(list.slice(0, PER_FOLDER)), more: list.length > PER_FOLDER };
   }
-  // One stat call for the folder: GNU's -c, else BSD's -f. "/" can't be in a name, so it splits.
-  const script = `cd "$1" 2>/dev/null || exit 3; set --; for p in * .[!.]* ..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; [ "$p" = .git ] && continue; set -- "$@" "$p"; [ $# -gt ${PER_FOLDER} ] && break; done; [ $# -eq 0 ] && exit 0; if stat -c %s . >/dev/null 2>&1; then stat -c '%F/%s/%Y/%n' -- "$@"; else stat -f '%HT/%z/%m/%N' -- "$@"; fi; exit 0`;
+  // As few stat calls as fit: GNU's -c, else BSD's -f. "/" can't be in a name, so it splits.
+  // LC_ALL=C: GNU's %F is in the user's language. The names go through a pipe; adding each to
+  // "$@" would copy the whole list every time.
+  const script = `cd "$1" 2>/dev/null || exit 3; if stat -c %s . >/dev/null 2>&1; then o=-c f='%F/%s/%Y/%n'; else o=-f f='%HT/%z/%m/%N'; fi; n=0; for p in * .[!.]* ..?*; do [ -e "$p" ] || [ -L "$p" ] || continue; [ "$p" = .git ] && continue; printf '%s\\0' "$p"; n=$((n+1)); [ "$n" -gt ${PER_FOLDER} ] && break; done | LC_ALL=C xargs -0 stat "$o" "$f" -- 2>/dev/null; exit 0`;
   const r = await exec("sh", ["-c", script, NAME, path], { on });
   if (r.code === 3) throw new Error("Cannot open this folder");
   const list = [];
@@ -217,7 +221,8 @@ function parseStatus(stdout, git) {
     if (rec.startsWith("## ")) { git.branch = parseBranch(rec); continue; }
     if (rec.length < 4) continue;
     const xy = rec.slice(0, 2), raw = rec.slice(3), rel = map(raw);
-    if (!rel) continue;
+    // "" is the shown folder itself, untracked or ignored as a whole.
+    if (rel === null) continue;
     if (xy === "!!") { if (git.ignored.size < 5000) git.ignored.add(rel); continue; }
     const change = xy === "??" || (xy.includes("A") && !xy.includes("D")) ? 0 : xy.includes("D") && !xy.includes("U") ? 2 : 1;
     if (xy === "??" && raw.endsWith("/")) git.untracked.add(rel);
@@ -284,7 +289,7 @@ export default class FileTree extends View {
     let prefs = {};
     try { prefs = JSON.parse(localStorage.getItem("prefs") ?? "{}"); } catch {}
     this.showHidden = prefs.showHidden ?? true;
-    this.showSize = prefs.showSize ?? null;
+    this.showSize = prefs.showSize ?? null; this.sizeChosen = this.showSize !== null; // else config.json's column
     this.follow = true; this.pinned = null;
     this.view = VIEWS.some(([v]) => v === prefs.view) ? prefs.view : "tree";
     try { this.history = JSON.parse(localStorage.getItem("history") ?? "[]"); } catch { this.history = []; }
@@ -313,14 +318,14 @@ export default class FileTree extends View {
   }
 
   savePrefs() {
-    try { localStorage.setItem("prefs", JSON.stringify({ showHidden: this.showHidden, showSize: this.showSize, view: this.view })); } catch {}
+    try { localStorage.setItem("prefs", JSON.stringify({ showHidden: this.showHidden, showSize: this.sizeChosen ? this.showSize : undefined, view: this.view })); } catch {}
   }
 
   setView(view, cx) {
     if (view === this.view) return;
     this.view = view;
     this.savePrefs();
-    this.hits = null; this.searchSeq++;
+    this.endSearch();
     if (view === "tree" && this.query.trim()) this.search(this.query, cx);
     this.scrollTo = this.cursor || null;
     cx.notify();
@@ -338,9 +343,9 @@ export default class FileTree extends View {
     const key = JSON.stringify([root, on]), s = this.saved.get(key);
     this.ctx = { key, root, on }; this.root = root; this.on = on;
     this.entries = new Map(); this.folders = new Set(s?.folders); this.pending = new Set();
-    this.cursor = s?.cursor ?? ""; this.git = emptyGit(); this.index = null; this.hits = null;
+    this.cursor = s?.cursor ?? ""; this.git = emptyGit(); this.dropIndex(); this.hits = null; this.searching = false;
     this.sizes = new Map(); this.sizing = new Set(); this.error = null; this.limited = false;
-    this.loading = false; this.again = false; this.watched = null; this.scrollTo = this.cursor || null;
+    this.loading = false; this.again = false; this.watched = null; this.folderWatch?.cancel?.(); this.folderWatch = null; this.watchAgainAt = 0; this.scrollTo = this.cursor || null;
     if (this.query) { this.query = ""; this.input?.set_value(""); }
     this.closePreview();
   }
@@ -407,33 +412,51 @@ export default class FileTree extends View {
   }
 
   watch(cx) {
-    if (this.on || this.watched === this.root) return;
+    if (this.on || this.watched === this.root || Date.now() < this.watchAgainAt) return;
     const ctx = this.ctx, root = this.root;
     this.watched = root;
     cx.spawn(async (cx) => {
       try {
         while (this.current(ctx)) {
-          const paths = await watchFolder(root);
+          const paths = await (this.folderWatch = watchFolder(root));
           if (!this.current(ctx)) return;
           this.changed(paths, cx);
         }
-      } catch { if (this.current(ctx)) this.watched = null; }
+      } catch {
+        // Too many folders to watch, usually: the 10 s refresh goes on, and this is tried again
+        // in 5 minutes, not at each of them.
+        if (this.current(ctx)) { this.watched = null; this.watchAgainAt = Date.now() + 300000; }
+      }
     });
   }
 
   changed(paths, cx) {
     const now = Date.now();
-    this.recent = this.recent.filter((r) => now - r.at < 15000);
+    // Back to the start of the oldest Bash command still running (one that was denied never ends).
+    for (const [id, at] of this.bashStarts) if (now - at > RUNNING_MS) this.bashStarts.delete(id);
+    const since = Math.min(now - 15000, ...[...this.bashStarts.values()].map((at) => at - 300));
+    this.recent = this.recent.filter((r) => r.at >= since);
     this.recent.push({ at: now, paths });
     let structural = false;
     for (const abs of paths) {
       const rel = relTo(this.root, abs);
       if (rel === null || rel === ".git" || rel.startsWith(".git/")) continue;
       structural = true;
+      if (rel === "") this.sizes.clear(); // anything may have changed
       for (const d of [...ancestors(rel), ""]) this.sizes.delete(d);
     }
-    if (structural && !this.query) this.index = null;
+    // While a filter shows its hits they stay; the next one searches again.
+    if (structural) { if (this.query) this.stale = true; else this.dropIndex(); }
     this.refresh(cx);
+  }
+
+  dropIndex() { this.index = null; this.indexing = null; this.stale = false; }
+
+  // No filter any more: a search still running has no say, and an index that may be old goes (a
+  // remote folder has no watch to tell).
+  endSearch() {
+    this.hits = null; this.searchSeq++; this.searching = false;
+    if (this.stale || this.on) this.dropIndex();
   }
 
   toggle(path, cx) {
@@ -468,17 +491,20 @@ export default class FileTree extends View {
     this.query = query;
     const q = query.trim().toLowerCase();
     // Recent filters its own short list in rows(); only the tree searches disk.
-    if (!q || this.view !== "tree") { this.hits = null; cx.notify(); return; }
+    if (!q || this.view !== "tree") { this.endSearch(); cx.notify(); return; }
     const seq = ++this.searchSeq, ctx = this.ctx;
     this.searching = true;
     cx.spawn(async (cx) => {
       try {
         if (!this.index) {
-          const index = await buildIndex(ctx.root, ctx.on);
+          // One build, however many keys are pressed meanwhile.
+          const build = (this.indexing ??= buildIndex(ctx.root, ctx.on));
+          let index = null;
+          try { index = await build; }
+          finally { if (this.indexing === build) { this.indexing = null; this.index = index; } }
           if (!this.current(ctx)) return;
-          this.index = index;
         }
-        if (seq !== this.searchSeq) return;
+        if (seq !== this.searchSeq || !this.index) return;
         const matches = this.index.all.filter((rel) => rel.toLowerCase().includes(q) && (this.showHidden || !rel.split("/").some((s) => s.startsWith("."))));
         const named = matches.filter((rel) => baseOf(rel).toLowerCase().includes(q));
         this.hits = [...new Set([...named, ...matches])].slice(0, FIND_LIMIT);
@@ -490,7 +516,7 @@ export default class FileTree extends View {
   }
 
   clearSearch(cx) {
-    this.query = ""; this.hits = null; this.searchSeq++;
+    this.query = ""; this.endSearch();
     this.input.set_value("");
     cx.notify();
   }
@@ -501,7 +527,8 @@ export default class FileTree extends View {
       if (first) { this.cursor = first.rel; this.handle.focus(); this.openFile(first.rel, cx); }
       return;
     }
-    const target = this.hits?.includes(this.cursor) ? this.cursor : this.hits?.[0];
+    // The selected row: a hit, or a folder above one.
+    const target = this.hits && this.rows().some((r) => r.rel === this.cursor) ? this.cursor : this.hits?.[0];
     this.clearSearch(cx);
     if (!target) return;
     this.cursor = target;
@@ -553,12 +580,12 @@ export default class FileTree extends View {
   isIgnored(rel) {
     if (!this.git.ignored.size) return false;
     for (let r = rel; r; r = dirOf(r)) if (this.git.ignored.has(r)) return true;
-    return false;
+    return this.git.ignored.has("");
   }
   underUntracked(rel) {
     if (!this.git.untracked.size) return false;
     for (let r = rel; r; r = dirOf(r)) if (this.git.untracked.has(r)) return true;
-    return false;
+    return this.git.untracked.has("");
   }
 
   // ── Claude activity, from the hook bridge ────────────────────────────────────────────
@@ -750,7 +777,9 @@ export default class FileTree extends View {
 
   openMenu(rel, dir) {
     const abs = join(this.root, rel);
-    openOverlay({ mod: NAME, kind: "popup", width: 210, height: dir ? 5 * 28 + 10 : 7 * 28 + 10, props: { menu: { root: this.root, rel, abs, dir, local: !this.on } } });
+    // As many as renderMenu makes: two are for this computer's files, two for files only.
+    const items = 3 + (this.on ? 0 : 1) + (dir ? 0 : this.on ? 1 : 2);
+    openOverlay({ mod: NAME, kind: "popup", width: 210, height: items * 28 + 10, props: { menu: { root: this.root, rel, abs, dir, local: !this.on } } });
   }
 
   // A virtual list's rows can't hold handlers, so the list reports the row and
@@ -986,7 +1015,7 @@ export default class FileTree extends View {
       btn("ft-up", "↑", "Up a folder", false, () => { if (!this.root) return; this.follow = false; this.pinned = this.root.replace(/[\\/][^\\/]+[\\/]?$/, "") || "/"; this.pinnedOn = this.on; }),
       btn("ft-home", "⌂", this.follow ? "Following the focused pane" : "Back to the focused pane's folder", this.follow, () => { this.follow = true; this.pinned = null; }),
       btn("ft-hidden", this.showHidden ? "◉" : "○", this.showHidden ? "Hide dotfiles (.)" : "Show dotfiles (.)", this.showHidden, () => { this.showHidden = !this.showHidden; this.savePrefs(); }),
-      btn("ft-size", "Σ", this.showSize ? "Show dates" : "Show sizes", Boolean(this.showSize), () => { this.showSize = !this.showSize; this.savePrefs(); }),
+      btn("ft-size", "Σ", this.showSize ? "Show dates" : "Show sizes", Boolean(this.showSize), () => { this.showSize = !this.showSize; this.sizeChosen = true; this.savePrefs(); }),
       btn("ft-collapse", "⊟", "Collapse all", false, (cx) => this.collapseAll(cx)),
     ] : [
       btn("ft-forget", "⊘", "Clear the list", false, () => { this.history = []; try { localStorage.setItem("history", "[]"); } catch {} }),

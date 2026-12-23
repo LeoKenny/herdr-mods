@@ -3,7 +3,6 @@
 
 # filetree
 
-![filetree](../docs/screenshots/filetree.png)
 
 A file tree for the side panel of any Herdr layout. It follows the focused terminal's
 folder and shows git state and what Claude Code is reading and writing.
@@ -23,7 +22,7 @@ cp -R filetree/mods/* ~/.config/herdr-app/mods/
 herdr-app check ~/.config/herdr-app/mods/filetree
 ```
 
-This folder carries `file-icons` too: the tree draws its file and folder icons from
+It needs `mods/file-icons` installed too: the tree draws its file and folder icons from
 `mods/file-icons/icons/`.
 
 Put it in a block of your layout:
