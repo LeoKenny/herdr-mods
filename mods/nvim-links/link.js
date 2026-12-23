@@ -37,7 +37,9 @@ export async function handleLink({ link, source }) {
   } catch {
     return "pass";
   }
-  const target = line ? `${path}:${line}` : path;
+  // herdr-nvim takes up to two numbers off the end (line, column), so a name that itself ends in
+  // one ("log-12:30") gets both.
+  const target = /:\d+$/.test(path) ? `${path}:${line ?? 1}:1` : line ? `${path}:${line}` : path;
   const args = ["open", "--tab", source.tab];
   if (source.space) args.push("--space", source.space);
   args.push(target);

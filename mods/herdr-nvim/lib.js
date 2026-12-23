@@ -32,8 +32,14 @@ function qualify(machine, id) {
 // Runs the helper with `args` here, or on `machine` (its own install there,
 // under that machine's home).
 export function runBin(args, machine = null) {
-  if (!machine) return exec(bin(), args);
-  return exec("sh", ["-c", 'exec "$HOME/.config/herdr-app/mods/herdr-nvim/bin/herdr-nvim" "$@"', "herdr-nvim", ...args], { on: machine });
+  const [cmd, ...rest] = binArgv(args, machine);
+  return machine ? exec(cmd, rest, { on: machine }) : exec(cmd, rest);
+}
+
+// The command line runBin runs, for a terminal of that machine too (card.js).
+export function binArgv(args, machine = null) {
+  if (!machine) return [bin(), ...args];
+  return ["sh", "-c", 'exec "$HOME/.config/herdr-app/mods/herdr-nvim/bin/herdr-nvim" "$@"', "herdr-nvim", ...args];
 }
 
 // The ids in a remote answer (`toggle`, `app-preview`, `pick-file`), with
@@ -96,13 +102,15 @@ export async function nvim(command, args = [], tab = null, { quiet = false } = {
       let missing = null;
       try { missing = JSON.parse(r.stdout).nvim_missing; } catch {}
       if (missing) {
-        if (!quiet) openCard({ kind: "nvim", ...missing });
+        if (!quiet) openCard({ kind: "nvim", machine, ...missing });
         return null;
       }
     }
     notify({ title: `herdr-nvim ${command} failed`, body: (r.stderr || r.stdout).trim().slice(-400), level: "error" });
   } catch (e) {
-    notify({ title: "herdr-nvim is not installed here", body: `${bin()}: ${e}`, level: "error" });
+    notify(machine
+      ? { title: `herdr-nvim could not run on ${machine}`, body: String(e), level: "error" }
+      : { title: "herdr-nvim is not installed here", body: `${bin()}: ${e}`, level: "error" });
   }
   return null;
 }
