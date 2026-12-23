@@ -67,6 +67,7 @@ test("the command starts a session as the board does", () => {
   const ways = [[], [{ from: "tasks", to: "executing" }, { from: "executing", to: "tasks" }], [{ from: "tasks", to: "executing", queued: true }, { from: "executing", to: "tasks" }],
     [{ from: "tasks", to: "executing" }, { from: "executing", to: "stuck", undo: true }]];
   const cards = ways.map((h) => card(7, "tasks", { history: [{ from: null, to: "tasks" }, ...h] }));
+  cards.push(card(7, "executing", { quick: { phase: "work" } }));
   const setups = [{}, { model: "opus", effort: "xhigh", mode: "acceptEdits" }, { model: "haiku", effort: "", mode: "manual" }];
   const code = `
 import importlib.machinery, importlib.util, json, sys

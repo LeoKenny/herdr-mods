@@ -4,16 +4,16 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents } from "herdr";
-import { SETUP, STATES, setupText, folderName, address, worktreeName, branchOf, linksOf, workedBefore } from "./board.js";
-import { setupOf, saveSetup } from "./session.js";
+import { SETUP, STATES, optionsOf, setupText, folderName, address, worktreeName, branchOf, linksOf, workedBefore } from "./board.js";
+import { setupOf, saveSetup, setupFor, workSetup } from "./session.js";
 import { icon, button, dialog, tint } from "./ui.js";
 
 const small = (t, text) => div().text_size(11).text_color(t.dim).whitespace_normal().child(text);
 
-// The choices of one setup, `plan`, `work` or `agent`. A choice is saved at once and stays for the next time.
+// The choices of one setup, `plan`, `work`, `quick` or `agent`. A choice is saved at once and stays for the next time.
 export function setupPicker(t, kind) {
   const setup = setupOf(kind);
-  return v_flex().flex_none().gap(8).children(SETUP.map(({ key, name, options }) =>
+  return v_flex().flex_none().gap(8).children(SETUP.map((part) => ({ ...part, options: optionsOf(kind, part) })).map(({ key, name, options }) =>
     h_flex().gap(10).items_start()
       .child(div().w(82).flex_none().pt(5).text_size(12).text_color(t.muted).child(name))
       .child(h_flex().flex_1().min_w(0).flex_wrap().gap(5).children(options.map(([value, label]) => button(t, {
@@ -30,7 +30,9 @@ export function setupDialog(view, t) {
     div().text_size(15).font_semibold().child("Claude sessions"),
     part("plan", "Planning", "Plan with Claude, on cards in Ideas and Tasks."),
     div().h(1).flex_none().bg(t.border),
-    part("work", "Work", "Moving a card to Executing."),
+    part("work", "Work", "Moving a card to Executing. By task: the model and effort that are written on the card."),
+    div().h(1).flex_none().bg(t.border),
+    part("quick", "Just do it", "The first session, which looks into the idea. The one that does the work starts as set for Work, with the permissions chosen here."),
     div().h(1).flex_none().bg(t.border),
     part("agent", "Kanban agent", "The chat beside the board."),
     h_flex().gap(12).items_center()
@@ -39,9 +41,9 @@ export function setupDialog(view, t) {
   ]);
 }
 
-// "Opus · High": what a session of this kind starts with; a click changes it.
-export const setupChip = (view, t, kind) => button(t, {
-  id: `kb-setup-${kind}`, label: setupText(setupOf(kind)), name: "sliders", run: (cx) => view.openSetup(cx),
+// "Opus · High": what a session of this card starts with now; a click opens the settings.
+export const setupChip = (view, t, card) => button(t, {
+  id: "kb-setup-chip", label: setupText(setupFor(card)), name: "sliders", run: (cx) => view.openSetup(cx),
 });
 
 // The agents running in the board's space. One that has another unfinished card is asked about once.
@@ -86,7 +88,7 @@ export function startDialog(view, t) {
         .child(button(t, { id, label, solid, run })))
       .children(more ? [more] : []);
   const rows = [];
-  const own = session && (state !== "closed" || session.id);
+  const own = session && (state === "closed" ? session.id : !session.look || state === "blocked");
   // A session that only planned the card leaves the work to a new one; one that worked on it goes on.
   const goOn = own && workedBefore(card);
   let ownRow = null;
@@ -95,11 +97,11 @@ export function startDialog(view, t) {
       run: (cx) => { view.closeDialog(cx); view.goToSession(session); } });
   } else if (own) {
     ownRow = row({ id: "kb-start-own", name: "chat", title: "Go on in its session", solid: goOn,
-      text: state === "closed" ? `Resumed with the work settings: ${setupText(setupOf("work"))}`
+      text: state === "closed" ? `Resumed with the work settings: ${setupText(workSetup(card))}`
         : `It knows what you discussed. It keeps its settings${session.setup ? `: ${session.setup}` : ""}.`,
       run: (cx) => start({ kind: "own" }, cx) });
   }
-  const newRow = row({ id: "kb-start-new", name: "executing", title: "New session", solid: !goOn, text: own ? "Starts fresh with the work settings and reads the card." : "Reads the card and starts.",
+  const newRow = row({ id: "kb-start-new", name: "executing", title: "New session", solid: !goOn, text: `${own ? "Starts fresh and reads the card" : "Reads the card and starts"}, with ${setupText(workSetup(card))}.`,
     run: (cx) => start({ kind: "new" }, cx), more: setupPicker(t, "work") });
   rows.push(...(goOn ? [ownRow, newRow] : [newRow, ownRow]).filter(Boolean));
   rows.push(row({ id: "kb-start-link", name: "link", title: "A session that is running", text: "It is told to do this card.", label: ask.list ? "Hide" : "Choose",

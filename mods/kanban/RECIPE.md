@@ -32,7 +32,7 @@
 - **`chat.js`** is the pane of the Kanban agent beside the board.
 - **`requests.js`** takes and carries out what the Kanban agent asks for (see "The Kanban agent").
 - **`start.js`** draws what is asked about a session. The setups are in Herdr's shared values
-  (`kanban.setup`: `plan`, `work` and `agent`), so every board uses the same.
+  (`kanban.setup`: `plan`, `work`, `quick` and `agent`), so every board uses the same.
 - **Starting**: `go()` in `main.js` handles every move. Entering Executing either asks (`asksToStart()`
   in `board.js`) or waits in `soon` for the undo time, with how it starts (`startHow()`: a new session,
   or its own if `workedBefore()`). A card that waits for others is only moved, with `--queue`. `putBack()` moves with `--undo`, so a taken-back start doesn't count. `give()` runs it, and puts the card back when it
@@ -61,6 +61,9 @@ order of `cards` is the order inside each column. A card has:
 | `asks` | `[{ id, name, note }]`: what a card in Stuck waits for, `id` null for the main session. `stuck` is its text. Empty when the user or the agent put the card in Stuck |
 | `waiting` | null, or `{ said, at, helpers }`: the main session stopped, with `said` as its last message, while helpers may still work; `helpers` has the last message of each one that stopped since |
 | `sessions` | every session the card has had, the current ones included: the same fields, `parent`, and `role` (`plan` while the card was in Ideas or Tasks, else `work`). Cards from before it have none: their `session` is the only one known. A session is known by its `id`, or by its `terminal` until it has one |
+| `choice` | null, or `{ model, effort, why }`: what the session that does the work starts with |
+| `quick` | null, or `{ phase, look, work, started, now, session, looked }`: it was started with "Just do it", see there |
+| `unsure` | null, or why "Just do it" put it back in Ideas. It goes when the card leaves Ideas |
 | `needs` | what it depends on: `[{ id, when, met, base, back, due, told }]`, see "Cards that wait for others" |
 | `queued` | null, or `{ at, setup, now, starting }`: it is in Executing, but its work hasn't started. `setup` is the model, effort and mode it starts with, `now` that you didn't want to wait, `starting` when a process claimed it |
 | `work` | null, or `{ branch, target, worktree, tip }`: what the session wrote about its git work; `tip` is the branch's last commit as last seen, so a branch that is gone can still be judged |
@@ -70,6 +73,35 @@ order of `cards` is the order inside each column. A card has:
 Raise `VERSION` in the command and in `board.js` together when a change can't be read by the older one.
 A new field like `sessions` needs no new version: the old board is read as it is, and the command adds the field
 when it next changes the card.
+
+## Model and effort by task
+
+- `task` in the work settings means the card's own `choice`. `setupFrom()` in `board.js` and `saved_setup()` in the
+  command read the settings in the same way (a test compares them): without `byTask` in `kanban.setup`, the model
+  and effort for the work count as `task`, whatever was saved. `withSetup()` writes `byTask` with the first change of
+  any setting, so a choice made after that stays.
+- `forCard()` and `for_card()` put the card's choice in, as late as possible: a queued card keeps `task` in its
+  `queued.setup`, so a later change of the card counts. `task` must never reach `claude --model`.
+- A new model or effort without `--why` drops the reason, which was for the old choice.
+
+## "Just do it"
+
+- The rules are in the command, under the same heading; the comment there says what each field of `quick` means.
+- The board only moves the card, with `--quick --hold`, and after the time to undo runs `release`. The command
+  starts both sessions through the queue (`queued`, `kanban launch`), so the handover needs no Herdr.
+- **First session**: `next_text()` gives it `LOOK`. It is started with `--disallowedTools=Edit,Write,NotebookEdit`, in the
+  project folder without a worktree. In auto mode Claude Code then also refuses edits through the shell. So it can't do
+  the work later: its link has `look`, and `startHow()` and `start_queued()` give the work a new session.
+- **Handover**: `kanban simple` refuses while something is missing on the card, sets `phase` to `work` and queues the
+  card again. A queued card ignores the hook, so the end of the first session moves nothing. `close_look()` ends that
+  session once the second one runs, unless its terminal runs something else.
+- **Back to Ideas**: `not_simple()`, from the command, or from the hook when the session asks or stops without an
+  answer. `stateOn()` shows "Needs you" while `unsure` stands and the session isn't working.
+- **Not started**: `quick.started` is set when the work begins. Until then each move into Executing is marked
+  `queued` in the history, so `worked_before()` doesn't count it, and moving the card to Executing begins its phase again.
+- `look_task()` is also `lookTask()` in `board.js`; a test compares them.
+- The hook ignores the main session for `STILL_PLANNING` seconds after a card whose work never began is moved to
+  Executing, until a message comes: the end of what it said about the plan would move the card (`before` on the link).
 
 ## Cards that wait for others
 

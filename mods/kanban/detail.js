@@ -3,9 +3,10 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea, TextView } from "gpui-base";
 import { terminals, panes } from "herdr";
-import { COLUMNS, STATES, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, fromLine, hasSessions, canDeleteSessions, helperTree } from "./board.js";
+import { COLUMNS, STATES, SETUP, BY_TASK, setupText, stateOn, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, fromLine, hasSessions, canDeleteSessions, helperTree } from "./board.js";
 import { needsPart } from "./needs.js";
 import { setupChip, runningList } from "./start.js";
+import { setupOf } from "./session.js";
 import { icon, iconButton, button, bar, field, tint } from "./ui.js";
 
 const label = (t, text) => div().text_size(11).font_semibold().text_color(t.dim).child(text);
@@ -40,11 +41,13 @@ export function detail(view, t, card, width) {
         .children(sessions(view, t, card))
         .when(canDeleteSessions(card, view.board.cards), (el) => el.child(button(t, { id: `kb-sessions-${card.id}`, label: "Delete sessions", name: "trash",
           run: (cx) => view.openSessions(card, false, cx) })))
+        .when(!!card.unsure, (el) => el.child(box(t, t.blocked, "Not simple enough for \"Just do it\"", `kb-unsure-${card.id}`, card.unsure)))
         .when(!!card.stuck, (el) => el.child(box(t, t.blocked, "Why it is stuck", `kb-stuck-${card.id}`, card.stuck)))
         .when(!!card.feedback, (el) => el.child(box(t, t.working, "You sent it back", `kb-feedback-${card.id}`, card.feedback)))
         .when(!!card.merging, (el) => el.child(box(t, t.working, "Accepted, not merged yet", `kb-merging-${card.id}`, card.merging)))
         .when(!!card.result, (el) => el.child(box(t, t.ansi6, "Result", `kb-result-${card.id}`, card.result)))
         .children(needsPart(view, t, card))
+        .child(choice(view, t, card))
         .child(project(view, t, card))
         .when(!!fromLine(card), (el) => el.child(origin(t, card)))
         .when(!!card.work, (el) => el.child(git(t, card)))
@@ -118,25 +121,54 @@ function session(view, t, card) {
       .child(h_flex().flex_wrap().gap(8).items_center()
         .when(planning, (el) => el
           .child(button(t, { id: "kb-plan", label: "Plan with Claude", name: "chat", solid: true, run: (cx) => view.give(card.id, { kind: "new" }, cx) }))
-          .child(setupChip(view, t, "plan")))
+          .child(setupChip(view, t, card))
+          .when(card.column === "ideas", (el) => el.child(quickButton(view, t, card))))
         .when(card.column === "executing" && !card.queued, (el) => el
           .child(button(t, { id: "kb-work", label: "Start with Claude", name: "executing", solid: true, run: (cx) => view.askToStart(card, {}, cx) })))
       )
-      .when(planning, (el) => el.child(small("Asks you questions and fills in this card, in a tab of this space.")))
+      .when(planning, (el) => el.child(small(card.column === "ideas"
+        ? "Plan asks you questions and fills in this card, in a tab of this space. Just do it: Claude looks into it and does it, or asks you here if a choice is yours."
+        : "Asks you questions and fills in this card, in a tab of this space.")))
       .child(linkMore(view, t, card, "link", "Link a running session"))];
   }
-  const { text, color } = STATES[state], s = card.session;
+  const { text, color } = stateOn(card, state), s = card.session;
   const branch = s?.terminal && panes().find((p) => p.terminal === address(view.space, s.terminal))?.branch;
   const facts = [s?.setup, s?.worktree ? `branch ${branch || branchOf(s.worktree)}` : null].filter(Boolean).join(", ");
   return [v_flex().flex_none().gap(4)
     .child(h_flex().gap(8).items_center().child(label(t, card.helpers?.length ? "MAIN SESSION" : "SESSION"))
       .child(icon("chat", 13, color(t))).child(div().text_color(color(t)).child(text)).child(div().flex_1())
       .when(state !== "closed" && !!s?.terminal, (el) => el.child(button(t, { id: "kb-session-go", label: "Go to it", run: () => view.goToSession(card.session) })))
-      .when(state === "closed" && !!s.id, (el) => el.child(setupChip(view, t, planning ? "plan" : "work"))
+      .when(state === "closed" && !!s.id, (el) => el.child(setupChip(view, t, card))
         .child(button(t, { id: "kb-session-resume", label: "Resume", run: (cx) => view.give(card.id, { kind: "own" }, cx) })))
       .when(state !== "starting" && state !== "held", (el) => el.child(iconButton(t, { id: "kb-session-unlink", name: "close", size: 12, tip: "Unlink this session. It keeps running.", run: (cx) => view.unlink(card.id, card.session, cx) }))))
     .when(state === "held", (el) => el.child(small("You are typing in it: the message goes in once you stop.")))
-    .when(!!facts, (el) => el.child(small(facts)))];
+    .when(!!facts, (el) => el.child(small(facts)))
+    .when(card.column === "ideas" && !["working", "starting", "held", "blocked"].includes(state), (el) => el.child(h_flex().pt(4).child(quickButton(view, t, card))))];
+}
+
+const quickButton = (view, t, card) => button(t, { id: "kb-quick", label: "Just do it", name: "bolt", color: t.working,
+  tip: "Claude looks into it and does it, up to Review. It asks only if a choice is yours.", run: (cx) => view.justDo(card.id, cx) });
+
+// The model and the effort of the session that does the work, and why. A click shows the choices.
+function choice(view, t, card) {
+  const has = card.choice, parts = SETUP.filter((p) => p.key !== "mode"), work = setupOf("work");
+  const small = (text) => div().text_size(11).text_color(t.dim).whitespace_normal().child(text);
+  const fixed = parts.filter((p) => work[p.key] !== BY_TASK);
+  const pick = (key, value) => (cx) => view.change(args.choose(card.id, key, value), cx, (c) => {
+    const next = { model: null, effort: null, ...c.choice, why: null, [key]: value || null };
+    return { ...c, choice: next.model || next.effort ? next : null };
+  }, card.id);
+  return v_flex().flex_none().gap(6)
+    .child(h_flex().h(24).gap(8).items_center().child(label(t, "MODEL AND EFFORT"))
+      .child(button(t, { id: "kb-choice", label: has ? setupText(has) : "Your Claude settings", name: "sliders", on: view.choosing, color: view.choosing ? t.accent : t.muted,
+        run: (cx) => { view.choosing = !view.choosing; cx.notify(); } })))
+    .when(!!has?.why, (el) => el.child(small(has.why)))
+    .children(view.choosing ? parts.map(({ key, name, options }) => h_flex().gap(10).items_start()
+      .child(div().w(52).flex_none().pt(5).text_size(12).text_color(t.muted).child(name))
+      .child(h_flex().flex_1().min_w(0).flex_wrap().gap(5).children(options.map(([value, text]) => button(t, {
+        id: `kb-choice-${key}-${value || "default"}`, label: text, color: t.accent, on: (has?.[key] ?? "") === value, run: pick(key, value) }))))) : [])
+    .when(fixed.length > 0 && card.column !== "done", (el) => el.child(small(
+      `Sessions > Work has a fixed ${fixed.map((p) => p.name.toLowerCase()).join(" and ")}, which is used instead.`)));
 }
 
 function project(view, t, card) {
@@ -233,7 +265,7 @@ function steps(view, t, card, color) {
 function history(t, card) {
   const who = (by) => ({ you: "by you", hook: "by itself" })[by] ?? "by the agent";
   const line = (h) => {
-    if (h.start) return div().text_size(11).text_color(t.dim).child(`Started by itself, ${ago(h.at)}`);
+    if (h.start) return div().text_size(11).text_color(t.dim).child(`${h.look ? "Claude looked into it" : "Started by itself"}, ${ago(h.at)}`);
     const what = h.from ? `${columnName(h.from)} to ${columnName(h.to)}` : `Created in ${columnName(h.to)}`;
     return div().text_size(11).text_color(t.dim).whitespace_normal().child(`${what} ${h.undo ? (h.to === "stuck" ? "(it couldn't start)" : "(start taken back)") : who(h.by)}, ${ago(h.at)}`);
   };

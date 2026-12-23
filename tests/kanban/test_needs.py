@@ -332,6 +332,11 @@ class Queue(Needs):
         self.cards("tasks", "tasks")
         self.needs(2, 1)
         self.board("move", 2, "executing")
+        self.assertEqual(self.card(2)["queued"]["setup"], {"model": "task", "effort": "task", "mode": "auto"}, "a choice from before By task")
+        with open(os.path.join(self.home, "app", "shared.json"), "w", encoding="utf-8") as f:
+            json.dump({"kanban.setup": {"byTask": True, "work": {"model": "opus", "effort": "", "mode": "auto"}}}, f)
+        self.board("move", 2, "tasks")
+        self.board("move", 2, "executing")
         self.assertEqual(self.card(2)["queued"]["setup"], {"model": "opus", "mode": "auto"})
 
     def test_setup_text_and_back(self):

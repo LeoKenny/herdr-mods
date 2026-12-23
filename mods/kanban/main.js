@@ -12,13 +12,13 @@ import { v_flex, h_flex, Input, InputState, Textarea, TextareaState } from "gpui
 import { spaces, panes, agents, terminals, home, theme, settings, props, run, closeOverlay, notify, watchFolder, nextCommand, checking } from "herdr";
 import {
   COLUMNS, DONE_DAYS, STATES, columnCards, columnName, progress, folderName, dropBefore, place, noteFor,
-  sessionState, linkState, helpersNow, keyOf, setupText, sameFolder, placeOf, asksToStart, startHow, address, args, acceptsNow, workLine, noteOf, unmet, needsLine, acceptAfter, workedBefore, tabName, ticksAtFirst, hasSessions, canDeleteSessions,
+  sessionState, linkState, helpersNow, keyOf, setupText, sameFolder, placeOf, asksToStart, startHow, address, args, acceptsNow, workLine, noteOf, unmet, needsLine, acceptAfter, workedBefore, quickPending, canQuick, stateOn, tabName, ticksAtFirst, hasSessions, canDeleteSessions,
   COLUMN_MIN, GAP, fit,
 } from "./board.js";
 import { BOARDS, kanban, loadBoard, change, acceptCard } from "./store.js";
 import { icon, iconButton, button, bar, field, tint, dialog } from "./ui.js";
 import { detail } from "./detail.js";
-import { giveSession, isRepository, setupOf } from "./session.js";
+import { giveSession, isRepository, setupOf, quickSetup } from "./session.js";
 import { setupDialog, startDialog } from "./start.js";
 import { sessionsDialog, loadSessions, rowState, eraseTicked } from "./sessions.js";
 import { activeSpace, activeTab, boardPane, cameFrom, wanted, keepFirst, toggleBoard } from "./tabs.js";
@@ -73,6 +73,7 @@ export default class Kanban extends View {
     this.accepting = null; // { id }: an accepted card with no branch written; the user says what to do
     this.taking = null;   // the running session that was clicked although it has a card
     this.linking = false; // the open card shows the running sessions
+    this.choosing = false; // the open card shows the models and efforts
     this.needing = false; // the open card shows the search for a card to wait for
     this.named = new Set(); // tabs that got their name here: the command can't name the ones it makes
     this.setup = false;   // the settings of sessions are shown
@@ -210,8 +211,9 @@ export default class Kanban extends View {
   }
 
   // Runs a change, one after the other. `edit` shows it at once: it gets the card with `id` and
-  // returns the changed one, or without an `id` all the cards. `failed` runs if it wasn't saved.
-  change(command, cx, edit, id, failed) {
+  // returns the changed one, or without an `id` all the cards. `failed` runs if it wasn't saved, `saved`
+  // gets the command's answer.
+  change(command, cx, edit, id, failed, saved) {
     const space = this.space;
     if (!space || !this.board) return;
     if (edit) {
@@ -222,15 +224,17 @@ export default class Kanban extends View {
     const before = this.queue;
     this.queue = (async () => {
       await before;
-      try { await change(space, command); } catch (e) {
+      let answer = null;
+      try { answer = await change(space, command); } catch (e) {
         notify({ title: "Kanban", body: e?.message ?? String(e), level: "error" });
         failed?.();
       }
       this.pending--;
       recount(space.machine);
+      return answer;
     })();
     const done = this.queue;
-    cx.spawn(async (cx) => { await done; if (!this.pending) this.load(cx); });
+    cx.spawn(async (cx) => { const answer = await done; if (answer && this.space?.id === space.id) saved?.(answer, cx); if (!this.pending) this.load(cx); });
     cx.notify();
   }
 
@@ -280,6 +284,7 @@ export default class Kanban extends View {
     const card = this.card(id);
     this.soon = this.soon.filter((s) => s.id !== id);
     if (!card || column !== "executing" || card.column === "executing") return this.moveNow(id, column, before, note, cx);
+    if (quickPending(card)) return this.moveNow(id, column, before, note, cx); // the command begins its phase again
     if (unmet(this.board.cards, card).length) return this.moveNow(id, column, before, note, cx, false, { queue: true });
     const busy = sameFolder(this.board.cards, card);
     if (!busy || workedBefore(card)) return this.goOn(card, before, note, busy, cx);
@@ -288,6 +293,17 @@ export default class Kanban extends View {
       const repo = await isRepository(space, card.project);
       if (this.space?.id === space.id && this.card(id)?.column === card.column) this.goOn(this.card(id), before, note, repo ? null : busy, cx);
     });
+  }
+
+  // "Just do it": the command starts a session that looks into the idea, and one that does it. It holds
+  // the card until the time to undo is over.
+  justDo(id, cx) {
+    const card = this.card(id);
+    if (card?.column !== "ideas") return;
+    this.finishEdit(cx);
+    this.soon = this.soon.filter((s) => s.id !== id);
+    this.soon.push({ id, back: placeOf(this.board.cards, card), until: Date.now() + UNDO, how: { kind: "quick" } });
+    this.moveNow(id, "executing", null, "", cx, false, { quick: true, hold: true, setup: quickSetup() });
   }
 
   goOn(card, before, note, busy, cx) {
@@ -331,7 +347,11 @@ export default class Kanban extends View {
     const due = this.soon.filter((s) => s.until <= Date.now());
     if (!due.length) return;
     this.soon = this.soon.filter((s) => !due.includes(s));
-    for (const s of due) if (this.card(s.id)?.column === "executing") this.give(s.id, s.how, cx, s.back);
+    for (const s of due) {
+      if (this.card(s.id)?.column !== "executing") continue;
+      if (s.how.kind === "quick") this.change(args.release(s.id), cx, (c) => (c.queued ? { ...c, queued: { ...c.queued, hold: false } } : c), s.id);
+      else this.give(s.id, s.how, cx, s.back);
+    }
     cx.notify();
   }
 
@@ -362,11 +382,13 @@ export default class Kanban extends View {
     let moved = place(cards, id, column, before);
     if (moved === cards) return cx.notify();
     if (enters && start.queue) moved = moved.map((c) => (c.id === id ? { ...c, queued: { now: false, starting: null } } : c));
-    this.change(args.move(id, column, before, note, undo, enters ? { ...start, setup: setupOf("work") } : {}), cx, () => moved);
+    if (enters && start.quick) moved = moved.map((c) => (c.id === id ? { ...c, quick: { phase: "look" }, queued: { now: false, starting: null, hold: true } } : c));
+    this.change(args.move(id, column, before, note, undo, enters ? { setup: setupOf("work"), ...start } : {}), cx, () => moved);
   }
 
   // A queued card starts although it still waits for something.
   startNow(id, cx) {
+    this.soon = this.soon.filter((s) => s.id !== id);
     this.change(args.now(id), cx, (c) => ({ ...c, queued: { ...c.queued, now: true } }), id);
   }
 
@@ -539,7 +561,20 @@ export default class Kanban extends View {
         if (this.adding?.state === state && !state.value()) state.set_value(title);
       });
     });
-    this.adding = { column, state };
+    // The button in the field of a new idea: the card is made and started at once.
+    const quick = (cx) => {
+      const title = state.value().trim();
+      if (!title) return state.focus();
+      state.set_value("");
+      this.change(args.add(title, "ideas"), cx, null, null, () => {
+        if (this.adding?.state === state && !state.value()) state.set_value(title);
+      }, (card, cx) => {
+        if (!this.card(card.id)) this.board = { ...this.board, cards: [...this.board.cards, card] };
+        this.justDo(card.id, cx);
+      });
+      state.focus();
+    };
+    this.adding = { column, state, quick };
     state.focus();
     cx.notify();
   }
@@ -552,7 +587,7 @@ export default class Kanban extends View {
   openCard(id, cx, focus = true) {
     this.finishEdit(cx);
     this.newStep.set_value("");
-    this.deleting = this.linking = this.needing = false;
+    this.deleting = this.linking = this.needing = this.choosing = false;
     this.taking = null;
     this.openId = id;
     if (focus) this.handle.focus();
@@ -767,7 +802,10 @@ export default class Kanban extends View {
       .child(
         v_flex().id(`kb-list-${column.id}`).flex_1().min_h(0).overflow_y_scroll().p(8)
           .when(adding, (el) => el.child(
-            field(t).h(34).mb(8).flex_none().border_color(t.accent).child(Input.new(this.adding.state).flex_1().h_full())))
+            v_flex().mb(8).gap(6).flex_none()
+              .child(field(t).h(34).border_color(t.accent).child(Input.new(this.adding.state).flex_1().h_full()))
+              .when(column.id === "ideas", (el) => el.child(h_flex().justify_end().child(button(t, { id: "kb-add-quick", label: "Just do it", name: "bolt", color: t.working,
+                tip: "Add it, and let Claude do it at once, up to Review", run: (cx) => this.adding?.quick(cx) }))))))
           .children(cards.map((c) => this.slot(t, c, cards, color, over)))
           .when(!!over && over.before == null, (el) => el.child(div().h(2).flex_none().rounded(1).bg(color)))
           .when(!cards.length && !adding && !over, (el) => el.child(
@@ -792,7 +830,7 @@ export default class Kanban extends View {
     const open = this.openId === card.id;
     const session = card.column === "done" ? null : this.sessionState(card);
     const note = noteOf(card), needs = needsLine(this.board.cards, card);
-    const noteColor = card.column === "stuck" ? t.blocked : card.column === "review" ? t.muted : t.working;
+    const noteColor = card.column === "stuck" || card.unsure ? t.blocked : card.column === "review" ? t.muted : t.working;
     return v_flex().id(`kb-card-${card.id}`).p(10).gap(7).rounded(8).border_1().cursor_pointer()
       .border_color(open ? t.accent : t.border).bg(open ? t.selected : t.background).hover((s) => s.bg(open ? t.selected : t.hover))
       .when(this.drag?.live && this.drag.id === card.id, (el) => el.opacity(0.35))
@@ -807,7 +845,9 @@ export default class Kanban extends View {
           .child(div().flex_none().font_semibold().child(`#${card.id}`))
           .when(!!card.project, (el) => el.child(div().flex_1().min_w(0).truncate().child(folderName(card.project))))
           .when(card.createdBy !== "you", (el) => el.child(div().flex_none().child("by an agent")))
-          .when(card.column === "ideas" && !session, (el) => el.child(div().flex_1()).child(
+          .when(canQuick(card, session), (el) => el.child(div().flex_1()).child(
+            iconButton(t, { id: `kb-quick-${card.id}`, name: "bolt", size: 13, tip: "Just do it: Claude looks into it and does it, up to Review", run: (cx) => this.justDo(card.id, cx) })))
+          .when(card.column === "ideas" && !session, (el) => el.when(!canQuick(card, session), (el) => el.child(div().flex_1())).child(
             iconButton(t, { id: `kb-plan-${card.id}`, name: "chat", size: 13, tip: `Plan with Claude (${setupText(setupOf("plan"))})`, run: (cx) => this.give(card.id, { kind: "new" }, cx) }))),
       )
       .child(div().whitespace_normal().child(card.title))
@@ -835,7 +875,7 @@ export default class Kanban extends View {
   // helper that needs the user is named instead of the number, and a click goes to it.
   sessionChips(t, card, state) {
     const { count, blocked } = helpersNow(card, (link) => this.linkState(link));
-    const main = !!state && state !== "closed";
+    const main = !!state && (state !== "closed" || (card.column === "ideas" && !!card.unsure));
     if (!main && !count) return [];
     const chip = (id, tip, color, link, children) =>
       h_flex().id(`kb-${id}-${card.id}`).gap(6).items_center().text_color(color).hover((s) => s.opacity(0.75)).tooltip(tip)
@@ -844,7 +884,7 @@ export default class Kanban extends View {
         .children(children);
     const chips = [], many = `${count} ${count === 1 ? "helper" : "helpers"}`, short = main ? `+${count}` : many;
     if (main) {
-      const { text, color } = STATES[state];
+      const { text, color } = stateOn(card, state);
       chips.push(chip("session", "Go to its main session", color(t), card.session, [icon("chat", 12, color(t)), text]));
     }
     if (blocked) chips.push(chip("helper", `${blocked.name ?? "A helper"} needs you. Go to it`, t.blocked, blocked, [`${short} · Needs you`]));
@@ -908,7 +948,7 @@ export default class Kanban extends View {
       h_flex().id(`kb-soon-${s.id}`).pl(14).pr(8).h(42).gap(12).items_center().rounded(10).border_1().border_color(t.working).bg(t.popover).shadow_lg()
         .child(icon("executing", 15, t.working))
         .child(div().max_w(420).truncate().child(`Starting #${s.id} ${this.card(s.id)?.title ?? ""}`))
-        .child(div().flex_none().text_color(t.dim).child(s.how.kind === "new" ? "in a new session" : "in its session"))
+        .child(div().flex_none().text_color(t.dim).child(s.how.kind === "quick" ? "Claude looks into it first" : s.how.kind === "new" ? "in a new session" : "in its session"))
         .child(button(t, { id: `kb-undo-${s.id}`, label: "Undo", name: "back", run: (cx) => this.undoStart(s, cx) }))));
   }
 }
