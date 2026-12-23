@@ -78,7 +78,7 @@ open card lists them all: go to one, unlink it, or make it the main one (the sta
 - A helper that runs `kanban` sees the card. It can tick steps and add them; the rest is refused.
 - **The card waits for its helpers.** When the main session stops while a helper works, the card stays in
   Executing. It goes to Review or Stuck about 10 seconds after the last one stopped, unless the main session
-  goes on by then.
+  goes on by then. The last messages of the helpers that stopped meanwhile are added to the main session's.
 - **A helper that asks something** puts the card in Stuck, with its name and the question. The card goes back
   to Executing when everyone who asked is answered, or soon after a question is dismissed.
 - Unlinking the main session keeps the helpers. Nothing moves the card then, until you make one of them the

@@ -295,7 +295,7 @@ def add_card(board, by, title, description="", column="ideas", project=None, fro
         "helpers": [],    # the other sessions that work on it
         "unlinked": [],   # what the user unlinked, so that it isn't linked again by itself
         "asks": [],       # what a card in Stuck waits for: { id, name, note }, `id` null for the main session
-        "waiting": None,  # { said, at }: the main session stopped while helpers may still work
+        "waiting": None,  # { said, at, helpers }: the main session stopped while helpers may still work
         "createdBy": by,
         "fromCard": from_card,
         "created": at,
@@ -1355,6 +1355,10 @@ def hook_event(board, card, link, event, facts):
             keep_session(card)
         if name in ("Stop", "UserPromptSubmit"):
             link["background"] = name == "Stop" and bool(event.get("background_tasks") or event.get("session_crons"))
+        if name == "Stop" and card.get("waiting"):  # the main session may not hear of it
+            said = (event.get("last_assistant_message") or "").strip()
+            if said:
+                card["waiting"].setdefault("helpers", {})[who] = f"{name_of(facts.here()) or link.get('name') or 'A helper'}: {said}"
 
     if column == "ideas":
         if main and used_tool and tool == "AskUserQuestion" and agreed(event):
@@ -1552,7 +1556,7 @@ class Watch:
                 forget_ask(card, who)
             settle_asks(board, card)
             if settled and card.get("waiting") == waiting and not card.get("asks"):
-                finish(board, card, waiting["said"], facts)
+                finish(board, card, "\n\n".join(filter(None, [waiting["said"], *waiting.get("helpers", {}).values()])), facts)
 
 
 def watch(store, space, card_id):

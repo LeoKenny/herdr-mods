@@ -52,7 +52,7 @@ order of `cards` is the order inside each column. A card has:
 | `helpers` | the other linked sessions: the same fields, `parent` (the terminal of the linked session it comes from; null when linked by hand), `name`, and `background` (it stopped with work in the background) |
 | `unlinked` | `[{ terminal, id }]`: what the user took off the card, so that it isn't linked again by itself |
 | `asks` | `[{ id, name, note }]`: what a card in Stuck waits for, `id` null for the main session. `stuck` is its text. Empty when the user or the agent put the card in Stuck |
-| `waiting` | null, or `{ said, at }`: the main session stopped, with `said` as its last message, while helpers may still work |
+| `waiting` | null, or `{ said, at, helpers }`: the main session stopped, with `said` as its last message, while helpers may still work; `helpers` has the last message of each one that stopped since |
 | `sessions` | every session the card has had, the current ones included: the same fields, `parent`, and `role` (`plan` while the card was in Ideas or Tasks, else `work`). Cards from before it have none: their `session` is the only one known. A session is known by its `id`, or by its `terminal` until it has one |
 | `work` | null, or `{ branch, target, worktree, tip }`: what the session wrote about its git work; `tip` is the branch's last commit as last seen, so a branch that is gone can still be judged |
 | `merging` | null, or why an accepted card is back in Executing (its work isn't merged, pushed and cleaned up yet) |

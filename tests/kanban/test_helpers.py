@@ -318,6 +318,16 @@ class Waiting(Helpers):
                 self.assertEqual(self.card()["result" if ticked else "stuck"], "Started the docs worker.")
                 self.assertIsNone(self.card()["waiting"])
 
+    def test_what_helpers_said_last_is_added(self):
+        self.with_helper()
+        self.hook(stop("The docs worker still works."))
+        self.hook(stop("Half way."), "t2", B)
+        self.hook(stop("The docs are done."), "t2", B)
+        self.status("t2", "idle")
+        look = self.watch()
+        self.assertEqual([look(0), look(15)], ["executing", "review"])
+        self.assertEqual(self.card()["result"], "The docs worker still works.\n\ndocs worker: The docs are done.")
+
     def test_a_main_session_that_goes_on_is_not_waited_for_any_more(self):
         self.with_helper()
         self.hook(stop())
