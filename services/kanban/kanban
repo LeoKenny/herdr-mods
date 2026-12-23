@@ -227,7 +227,7 @@ Accept is the user's permission to merge and to push. Do it like this:
   - Changed or new files in the worktree that aren't committed: the merge would leave them out. Look at them
     (`git -C {folder} status` and `diff`), say what they are and ask what to do with them.
   - Files git doesn't track in the worktree: delete caches (__pycache__, .pytest_cache, .mypy_cache,
-    .ruff_cache, .cache, node_modules); ask about anything else.
+    .ruff_cache, .cache, node_modules, gpui-kit.d.ts); ask about anything else.
   - Clean up: run `kanban edit --branch {branch}` again (it records the branch's last commit), remove
     the worktree (`git worktree remove {folder}`; if only a "claude session" lock is in the way,
     `git worktree unlock {folder}` first), delete the branch here (`git branch -D {branch}`) and
@@ -644,8 +644,9 @@ def change_steps(card, args):
 # Reading uses local git only: the hook runs it after a session stops, with ten seconds to answer.
 # Accept is the only one that merges (merge_work()), pushes and deletes (clean_up()).
 
-# Files that git doesn't track and that can be rebuilt: deleted without asking.
-CACHES = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", "node_modules"}
+# Files that git doesn't track and that can be rebuilt: deleted without asking. gpui-kit.d.ts is written
+# into a mod's folder by every run of `herdr-app check`.
+CACHES = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", "node_modules", "gpui-kit.d.ts"}
 GIT_TIMEOUT = 8
 MERGE_TIMEOUT = 60  # seconds, for a merge and for a push, with the project's own hooks; the board's lock isn't held then
 CLAUDE_LOCK = "claude session "  # how the reason of Claude Code's own lock starts (2.1.355)

@@ -644,6 +644,18 @@ class Merging(Repo):
         self.goes_back("files git doesn't track")
         self.assertNotIn("by itself", self.card()["merging"], "nothing was tried")
 
+    def test_the_types_that_herdr_writes_into_a_mod_count_as_a_cache_and_others_do_not(self):
+        with open(os.path.join(self.project, ".git", "info", "exclude"), "a") as f:
+            f.write("*.d.ts\n")
+        os.makedirs(os.path.join(self.worktree, "mods", "kanban"))
+        self.commit(self.worktree, "mods/kanban/main.js")
+        self.write(os.path.join(self.worktree, "mods", "kanban", "mine.d.ts"), "")
+        self.goes_back("mine.d.ts")
+        os.unlink(os.path.join(self.worktree, "mods", "kanban", "mine.d.ts"))
+        self.board("move", 1, "review")
+        self.write(os.path.join(self.worktree, "mods", "kanban", "gpui-kit.d.ts"), "// Auto-generated")
+        self.merges()
+
     def test_a_locked_worktree_is_not_merged_unless_the_lock_is_claudes(self):
         git(self.project, "worktree", "lock", "--reason", "keep this", self.worktree)
         self.goes_back(f"its worktree {self.worktree} is locked (keep this)")

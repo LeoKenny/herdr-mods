@@ -200,7 +200,7 @@ A card in Executing with the merging note:
   reads the card. The old one stays in the card's list of sessions and closes with the card.
 - The session merges the branch into its target with a merge commit (never rebase, squash or force-push),
   pushes only if origin already has the target, and asks before pushing when there were conflicts.
-- Caches (`__pycache__`, `.pytest_cache`, `node_modules` and so on) are deleted; anything else is asked
+- Caches (`__pycache__`, `.pytest_cache`, `node_modules`, the `gpui-kit.d.ts` that Herdr writes, and so on) are deleted; anything else is asked
   about, also uncommitted work in the worktree. Uncommitted changes of someone else in the target's folder are not touched.
 - It cleans up (not for a branch that stays), then stops. When the session stops, the card goes to Done if git confirms the work is
   merged, pushed and cleaned up, otherwise to Stuck with its last message.
