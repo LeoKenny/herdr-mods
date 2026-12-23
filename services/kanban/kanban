@@ -4,29 +4,35 @@
 A board has six columns: Ideas, Tasks, Executing, Stuck, Review, Done. The user sees all of it in
 Herdr. An agent sees one card: the one linked to its session. It writes the card; a Claude Code hook
 (`kanban hook`) moves it. A card has one main session, and helpers: other sessions that work on it. A
-helper sees the card, ticks steps, adds them and files ideas.
+helper sees the card, ticks steps, adds them and files ideas. One session can be the board's Kanban
+agent: it has no card, and changes the board when the user asks it to.
 
 For the agent working on a card:
   kanban                        your card, and what you can do with it now
-  kanban step add TEXT...       add steps to the checklist
+  kanban step add TEXT... [--at N]   add steps to the checklist, at the end or from place N
   kanban step done|undo N...    tick or untick steps
   kanban step edit N TEXT       reword a step
   kanban step rm N              remove a step
-  kanban edit [--title T] [--desc D] [--project DIR]
-              [--branch B] [--target T] [--worktree DIR]   the work: its branch, the branch it merges into, its folder
+  kanban step move N TO         give a step another place
+  kanban step set TEXT...       replace all open steps; the ticked ones stay
+  kanban edit [--title T] [--project DIR] [--desc D | --append TEXT | --replace OLD NEW]
+                                the description: all of it, a paragraph more, or one passage
+  kanban edit [--branch B] [--target T] [--worktree DIR]   the work: its branch, the branch it merges into, its folder
   kanban idea TITLE [DESC] [--project DIR] [--session ID]
                                 file other work you found, in Ideas
   kanban ideas                  the titles on the board, to see what is filed already
   kanban session-text [PAGE]    this session's conversation as text, the newest page first (for /idea)
 `idea` and `ideas` also work in a session without a card: they use the board of its terminal's space.
+With --json each of them prints data: the card as it is then, or {"error": {"code", "message"}}.
 Where the hook isn't installed, an agent moves its card itself:
   kanban agree [NOTE]           Ideas -> Tasks, only once the user agreed to it
   kanban start                  -> Executing, before you start or go back to the work
   kanban stuck REASON           Executing -> Stuck
   kanban review RESULT          Executing -> Review: what you did and where to look
-Only the user accepts a card into Done, sends it back, or deletes it.
+Only the user accepts a card into Done, sends it back, or deletes it, on the board or by asking the
+Kanban agent.
 
-For the user and the Herdr board: kanban board --help
+For the user, the Herdr board and the Kanban agent: kanban board --help
 A text argument that is just "-" is read from standard input.
 """
 
@@ -56,8 +62,9 @@ AGENT_MOVES = {
 }
 
 PLAN = """\
-  kanban edit [--title T] [--desc D] [--project DIR]
-  kanban step add "TEXT" ["TEXT" ...]      also: step edit N "TEXT", step rm N"""
+  kanban edit [--title T] [--project DIR] [--desc D | --append TEXT | --replace OLD NEW]
+  kanban step add "TEXT" ["TEXT" ...]      also: step edit N "TEXT", step rm N, step move N TO,
+                                           step set "TEXT" ... (replaces the open steps)"""
 
 # The hook sees a dialog, but not a question in plain text.
 ASK = "Ask the user everything with the AskUserQuestion dialog, never in plain text."
@@ -2256,7 +2263,8 @@ def parser():
     p.add_argument("page", nargs="?", type=int, default=1)
     p.add_argument("--session", metavar="ID", help="default: this session")
 
-    board = commands.add_parser("board", description="A space's whole board. For the user, not for agents.")
+    board = commands.add_parser("board", description="A space's whole board. For the user and "
+                                  "the board's Kanban agent; other agents are refused.")
     board.add_argument("--space", metavar="ID", help="default: this terminal's space")
     board.add_argument("--name", help="remember the space's name (with a command that changes the board)")
     board.add_argument("--folder", help="remember the space's folder (the same)")

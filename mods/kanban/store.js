@@ -42,7 +42,7 @@ export async function loadBoard(space) {
 // Accept of a card in Review: the command's answer is the card as it is then. `mode` answers a card
 // with no branch: "check" or "just". It rejects with code "no-branch" when it needs that answer.
 export const acceptCard = (space, id, mode, by = "you") =>
-  kanban(space, [`--name=${space.name ?? ""}`, `--folder=${space.folder ?? ""}`, "accept", String(id), `--by=${by}`, ...(mode ? [`--${mode}`] : [])]);
+  kanban(space, [`--name=${space.name ?? ""}`, `--folder=${space.folder ?? ""}`, "accept", String(id), ...(by === "you" ? [] : [`--by=${by}`]), ...(mode ? [`--${mode}`] : [])]);
 
 // Every change also keeps the space's name and folder in its board.
 export const change = (space, args) =>
