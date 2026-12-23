@@ -35,7 +35,7 @@
   ctx). What the right side is about is `infoKey`, the terminal or `board:<machine>`, so a change
   of pane or machine drops the old numbers and a late read. The board is polled here as well as on
   a remote machine: a file written within 20 seconds of the last look is only seen by a later read.
-  A machine that doesn't answer keeps its last lookup.
+  A machine that doesn't answer shows no limits, from the next lookup on.
 - Reset times: a limit's `resetsAt` (ISO 8601) is optional in the file. The countdown is worked out
   while drawing (`timeLeft`, `resetClock`, `withResets`), never stored; `tick` looks every 5 seconds
   and redraws only when the text changed. `withKnownResets` fills a missing one from the newest file

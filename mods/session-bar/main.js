@@ -287,8 +287,6 @@ export default class SessionBar extends View {
     const k = machine ?? "", c = this.newest[k];
     if (c && Date.now() - c.t < NEWEST_MS) return c.value;
     const r = await exec("sh", ["-c", NEWEST_SH, "sh", infoDir(h)], { on: machine }).catch(() => null);
-    // A machine that didn't answer keeps what it said last; the board has nothing else to show.
-    if (r?.code !== 0 && c) { c.t = Date.now(); return c.value; }
     const [newest, resets] = (r?.code === 0 ? r.stdout : "").split("\x1e").map((text) => { try { return JSON.parse(text); } catch { return null; } });
     const value = { newest: newest ?? null, resets: resets ?? null };
     this.newest[k] = { t: Date.now(), value };

@@ -167,7 +167,7 @@ test("the poll leaves a local mod pane alone", async () => {
   assert.deepEqual(h.lookups, []);
 });
 
-test("a machine that stops answering keeps its last limits", async () => {
+test("a machine that stops answering shows no limits, until it answers again", async () => {
   const h = harness({ duat: { newest: file(limits(56, 78)) } });
   h.at.machine = "duat";
   h.bar.watchInfo(h.cx);
@@ -177,6 +177,10 @@ test("a machine that stops answering keeps its last limits", async () => {
   h.age();
   await h.poll();
   assert.equal(h.lookups.length, looked + 1);
+  assert.doesNotMatch(h.texts().join(" "), /5h|7d|%/);
+  h.down.delete("duat");
+  h.age();
+  await h.poll();
   assert.match(h.texts().join(" "), /5h 56% 7d 78%$/);
 });
 
