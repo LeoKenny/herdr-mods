@@ -12,7 +12,7 @@ import { v_flex, h_flex, Input, InputState, Textarea, TextareaState } from "gpui
 import { spaces, panes, agents, terminals, home, theme, settings, props, run, closeOverlay, notify, watchFolder, nextCommand, checking } from "herdr";
 import {
   COLUMNS, DONE_DAYS, STATES, columnCards, columnName, progress, folderName, dropBefore, place, noteFor,
-  sessionState, setupText, sameFolder, asksToStart, address, args, acceptsNow, workLine, noteOf, ticksAtFirst, hasSessions, canDeleteSessions,
+  sessionState, linkState, helpersNow, keyOf, setupText, sameFolder, asksToStart, address, args, acceptsNow, workLine, noteOf, ticksAtFirst, hasSessions, canDeleteSessions,
 } from "./board.js";
 import { BOARDS, loadBoard, change, acceptCard } from "./store.js";
 import { icon, iconButton, button, bar, field, tint, dialog } from "./ui.js";
@@ -145,7 +145,7 @@ export default class Kanban extends View {
     this.startDue(cx);
     if (this.board && wanted.has(space?.id)) this.openWanted(space, cx);
     // "Starting" ends with time, not with something Herdr would redraw for.
-    const states = shown && this.board ? this.board.cards.map((c) => this.sessionState(c)).join() : this.states;
+    const states = shown && this.board ? this.board.cards.map((c) => [this.sessionState(c), ...(c.helpers ?? []).map((h) => this.linkState(h))]).join() : this.states;
     if (states !== this.states) cx.notify();
     this.states = states;
     if (space?.machine && shown && (appeared || Date.now() - this.readAt > POLL_REMOTE)) this.load(cx);
@@ -396,8 +396,12 @@ export default class Kanban extends View {
     return sessionState(card, this.space, agents(), terminals());
   }
 
-  goToSession(card) {
-    if (card.session?.terminal) run("agent.focus", { terminal: address(this.space, card.session.terminal) });
+  linkState(link) {
+    return linkState(link, this.space, agents(), terminals());
+  }
+
+  goToSession(link) {
+    if (link?.terminal) run("agent.focus", { terminal: address(this.space, link.terminal) });
   }
 
   // Gives a card a session (`how`: see giveSession). If that fails the card goes `back`.
@@ -423,8 +427,15 @@ export default class Kanban extends View {
     cx.notify();
   }
 
-  unlink(id, cx) {
-    this.change(args.unlink(id), cx, (c) => ({ ...c, session: null }), id);
+  // Takes a session off a card: a helper, or the main one.
+  unlink(id, link, cx) {
+    this.change(args.unlink(id, link), cx, (c) => (c.session && keyOf(c.session) === keyOf(link) ? { ...c, session: null }
+      : { ...c, helpers: (c.helpers ?? []).filter((h) => keyOf(h) !== keyOf(link)) }), id);
+  }
+
+  makeMain(id, link, cx) {
+    this.change(args.main(id, link), cx, (c) => ({ ...c, session: link,
+      helpers: [...(c.session ? [{ ...c.session, parent: null }] : []), ...c.helpers.filter((h) => keyOf(h) !== keyOf(link))] }), id);
   }
 
   addStep(cx) {
@@ -707,7 +718,7 @@ export default class Kanban extends View {
       .when(p.total > 0, (el) => el.child(
         h_flex().gap(8).items_center().child(bar(t, p, color)).child(div().text_size(11).text_color(t.dim).child(`${p.done}/${p.total}`))))
       .when(!!note && card.column !== "done", (el) => el.child(div().text_size(12).truncate().text_color(noteColor).child(note.split("\n")[0])))
-      .when(!!session && session !== "closed", (el) => el.child(this.sessionChip(t, card, session)))
+      .children(card.column === "done" ? [] : this.sessionChips(t, card, session))
       .when(card.column === "review", (el) => el.child(h_flex().gap(6).children(this.verdict(t, card, "card"))))
       .when(card.column === "done", (el) => el.child(h_flex().gap(6).flex_wrap()
         .when(canDeleteSessions(card, this.board.cards), (el) => el.child(button(t, {
@@ -720,14 +731,25 @@ export default class Kanban extends View {
         }))));
   }
 
-  // How the card's session is doing; a click goes to it.
-  sessionChip(t, card, state) {
-    const { text, color } = STATES[state];
-    return h_flex().id(`kb-session-${card.id}`).gap(6).items_center().text_size(11).text_color(color(t)).hover((s) => s.opacity(0.75))
-      .tooltip("Go to its session")
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click((_e, cx) => { cx.stop_propagation(); this.goToSession(card); })
-      .child(icon("chat", 12, color(t))).child(text);
+  // How the card's main session is doing, and how many helpers it has; a click goes to the session. A
+  // helper that needs the user is named instead of the number, and a click goes to it.
+  sessionChips(t, card, state) {
+    const { count, blocked } = helpersNow(card, (link) => this.linkState(link));
+    const main = !!state && state !== "closed";
+    if (!main && !count) return [];
+    const chip = (id, tip, color, link, children) =>
+      h_flex().id(`kb-${id}-${card.id}`).gap(6).items_center().text_color(color).hover((s) => s.opacity(0.75)).tooltip(tip)
+        .when(!!link, (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { cx.stop_propagation(); this.goToSession(link); }))
+        .children(children);
+    const chips = [], many = `${count} ${count === 1 ? "helper" : "helpers"}`, short = main ? `+${count}` : many;
+    if (main) {
+      const { text, color } = STATES[state];
+      chips.push(chip("session", "Go to its main session", color(t), card.session, [icon("chat", 12, color(t)), text]));
+    }
+    if (blocked) chips.push(chip("helper", `${blocked.name ?? "A helper"} needs you. Go to it`, t.blocked, blocked, [`${short} · Needs you`]));
+    else if (count) chips.push(chip("helpers", many, t.dim, null, [short]));
+    return [h_flex().gap(8).items_center().text_size(11).children(chips)];
   }
 
   // The two answers to a card in Review.

@@ -39,8 +39,14 @@ export async function firstFolder(space, folders) {
 //   { kind: "new", worktree }      a new conversation; `worktree` in one of its own
 //   { kind: "own", worktree }      the one it has: told to go on, or resumed if it is closed
 //   { kind: "link", agent, take }  a running one; `take` it from the card it has
+//   { kind: "helper", agent, take }  the same, but beside the main session; it isn't told
 // A card in Ideas or Tasks gets planned, one in Executing worked on, others only get the session.
 export async function giveSession(space, card, how, cx) {
+  if (how.kind === "helper") {
+    const { agent, take } = how;
+    const cwd = panes().find((p) => p.terminal === agent.address)?.cwd;
+    return kanban(space, args.link(card.id, { terminal: localTerminal(space, agent.address), cwd, take, helper: true }));
+  }
   if (how.kind === "own" && !card.session) how = { ...how, kind: "new" }; // nothing to go on in
   const name = how.worktree ? worktreeName(card, space) : null;
   const planning = canPlan(card), working = card.column === "executing";

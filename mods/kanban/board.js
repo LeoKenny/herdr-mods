@@ -115,10 +115,11 @@ export const args = {
   editStep: (id, n, text) => ["step", String(id), "edit", String(n), words(text)],
   removeStep: (id, n) => ["step", String(id), "rm", String(n)],
   remove: (id) => ["rm", String(id)],
-  link: (id, { take, started, ...link }) => ["link", String(id), ...(take ? ["--take"] : []),
+  link: (id, { take, started, helper, ...link }) => ["link", String(id), ...(take ? ["--take"] : []), ...(helper ? ["--helper"] : []),
     ...(started ? ["--started"] : []),
     ...["terminal", "session", "cwd", "setup", "worktree"].filter((k) => link[k]).map((k) => `--${k}=${link[k]}`)],
-  unlink: (id) => ["unlink", String(id)],
+  unlink: (id, link) => ["unlink", String(id), ...(link ? [`--session=${link.id || link.terminal}`] : [])],
+  main: (id, link) => ["main", String(id), `--session=${link.id || link.terminal}`],
   sessions: (id) => ["sessions", String(id)],
   erase: (id, sessions) => ["erase", String(id), ...sessions.flatMap((s) => ["--session", s])],
 };
@@ -150,7 +151,38 @@ export function backTo(tabs, board, from) {
   return (near.find((x) => !x.settled) ?? near[0])?.id ?? null;
 }
 
-// ---------------------------------------------------------------------------- the card's session
+// ---------------------------------------------------------------------------- the card's sessions
+
+// The sessions linked to a card: the main one, which moves it, and the helpers.
+export const linksOf = (card) => [card.session, ...(card.helpers ?? [])].filter(Boolean);
+
+// The helpers in the order they are listed, with how deep each is: under the linked session that
+// started it. One whose parent isn't linked any more, or that was linked by hand, isn't under any.
+export function helperTree(card) {
+  const all = card.helpers ?? [], out = [];
+  const add = (parent, depth) => {
+    for (const link of all) {
+      if (out.some((x) => x.link === link) || link.parent !== parent) continue;
+      out.push({ link, depth });
+      if (link.terminal) add(link.terminal, depth + 1);
+    }
+  };
+  if (card.session?.terminal) add(card.session.terminal, 1);
+  const known = new Set(all.map((l) => l.terminal).filter(Boolean));
+  for (const link of all) {
+    if (out.some((x) => x.link === link) || (link.parent && link.parent !== link.terminal && known.has(link.parent))) continue;
+    out.push({ link, depth: 0 });
+    if (link.terminal) add(link.terminal, 1);
+  }
+  for (const link of all) if (!out.some((x) => x.link === link)) out.push({ link, depth: 0 }); // none gets lost
+  return out;
+}
+
+// The helpers on a card's tile: how many aren't closed, and the first that needs the user.
+export function helpersNow(card, stateOf) {
+  const open = (card.helpers ?? []).map((link) => ({ link, state: stateOf(link) })).filter((h) => h.state !== "closed");
+  return { count: open.length, blocked: open.find((h) => h.state === "blocked")?.link ?? null };
+}
 
 // A new terminal needs a moment before its agent reports a status.
 const STARTING = 20_000;
@@ -163,12 +195,15 @@ export const address = (space, terminal) => (space.machine ? `${space.machine}/$
 
 // How the session of a card is doing: null without one, else "starting", "closed" or its agent's
 // status. `agents` and `terminals` are Herdr's lists.
-export function sessionState(card, space, agents, terminals, now = Date.now()) {
-  const s = card.session;
-  if (!s) return null;
+export const sessionState = (card, space, agents, terminals, now) =>
+  (card.session ? linkState(card.session, space, agents, terminals, now) : null);
+
+export function linkState(s, space, agents, terminals, now = Date.now()) {
   const at = s.terminal ? address(space, s.terminal) : null;
   const agent = at && agents.find((a) => a.address === at);
   if (agent) return agent.status;
+  const hidden = at && terminals.find((x) => x.address === at)?.status; // it runs in no tab
+  if (STATES[hidden]) return hidden;
   const fresh = now - Date.parse(s.linked) < STARTING;
   return fresh && (!at || terminals.some((x) => x.address === at)) ? "starting" : "closed";
 }
@@ -293,7 +328,7 @@ export const hasSessions = (card) => !!(card.session?.id || card.session?.termin
 // unfinished card of this board is linked to. The command also looks at the machine's other boards.
 export function canDeleteSessions(card, cards) {
   if (card.column !== "done") return false;
-  const held = new Set(cards.filter((c) => c.id !== card.id && c.column !== "done" && c.session?.id).map((c) => c.session.id));
+  const held = new Set(cards.filter((c) => c.id !== card.id && c.column !== "done").flatMap(linksOf).map((s) => s.id).filter(Boolean));
   return [card.session, ...(card.sessions ?? [])].some((s) => s && (s.id ? !held.has(s.id) : !!s.terminal));
 }
 

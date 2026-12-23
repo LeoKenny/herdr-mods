@@ -43,7 +43,7 @@ async function endSession(space, row) {
     if ((await foregroundPid(space, row.terminal)) !== row.pid) return;
     if (pane) run("pane.close", { pane: pane.pane });
     else run("terminal.kill", { terminal: at });
-  } else if (row.current && pane) {
+  } else if ((row.current || row.helper) && pane) {
     run("pane.close", { pane: pane.pane });  // Claude has ended; its shell would stay in the tab
   }
 }
@@ -67,8 +67,8 @@ const box = (t, on, blocked) => h_flex().size(17).flex_none().items_center().jus
 function row(view, t, r) {
   const d = view.sessionsDlg, key = keyOf(r), held = !!r.holder, on = d.ticked.has(key);
   const { text, color } = STATES[rowState(view, r)];
-  const who = [r.role === "plan" ? "Planning" : "Work", r.started ? "started by the board" : "linked by hand",
-    r.current ? "current" : null].filter(Boolean).join(" · ");
+  const who = [r.role === "plan" ? "Planning" : "Work", r.child ? "started by a session" : r.started ? "started by the board" : "linked by hand",
+    r.current ? "main" : r.helper ? "helper" : null].filter(Boolean).join(" · ");
   const detail = held ? `Card #${r.holder} isn't finished, so this session stays.`
     : [r.cwd ? folderName(r.cwd) : null, r.linked ? `linked ${ago(r.linked)}` : null].filter(Boolean).join(" · ");
   return h_flex().id(`kb-session-${key}`).flex_none().min_h(48).px(10).py(6).gap(10).items_center().rounded(8).border_1()

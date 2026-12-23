@@ -7,7 +7,7 @@
   `kanban ...` is an agent's side and works on the card linked to its session; `kanban board ...` is
   the user's side and is refused when `CLAUDECODE` is set.
 - **The hook** (`kanban hook`, in the same file) gets the events of every Claude session on standard input.
-  `hook_move()` is the whole table of moves. `install.sh` adds it to `~/.claude/settings.json`; the events
+  `hook_event()` is the whole table of moves. `install.sh` adds it to `~/.claude/settings.json`; the events
   and their matchers are listed there.
 - **`tabs.js`** finds the board's tab in a space, opens it, and goes back from it.
 - **`store.js`** reads the board (the file here, `kanban board ls` on another machine) and runs
@@ -33,7 +33,7 @@
 - **`board.js`** has no imports, so the tests run it without Herdr. `place()` mirrors `move_card()` in
   the command; change both together.
 - **Accept** is in the command: `accept_card()` decides, `work_problems()` says what still stands between
-  a card's work and Done, and `clean_up()` deletes the branch and worktree. The hook (`hook_move()`) and
+  a card's work and Done, and `clean_up()` deletes the branch and worktree. The hook (`finish()`) and
   Accept both use `work_problems()`, so the rule is in one place. `main.js` `accept()` calls
   `board accept` through `store.js` `acceptCard()`, starts or resumes the session, and asks about a card
   with no branch (`acceptDialog()`).
@@ -49,7 +49,11 @@ order of `cards` is the order inside each column. A card has:
 | `checklist` | `[{ text, done }]` |
 | `stuck`, `result`, `feedback` | why it is stuck, what the agent handed over, what you said when you sent it back |
 | `session` | null, or `{ terminal, id, cwd, setup, worktree, linked, started }`: `id` is Claude's conversation, `cwd` the folder it was started in; `setup` and `worktree` are only shown; `started` is true when the board started it |
-| `sessions` | every session the card has had, the current one included: the same fields, and `role` (`plan` while the card was in Ideas or Tasks, else `work`). Cards from before it have none: their `session` is the only one known. A session is known by its `id`, or by its `terminal` until it has one |
+| `helpers` | the other linked sessions: the same fields, `parent` (the terminal of the linked session it comes from; null when linked by hand), `name`, and `background` (it stopped with work in the background) |
+| `unlinked` | `[{ terminal, id }]`: what the user took off the card, so that it isn't linked again by itself |
+| `asks` | `[{ id, name, note }]`: what a card in Stuck waits for, `id` null for the main session. `stuck` is its text. Empty when the user or the agent put the card in Stuck |
+| `waiting` | null, or `{ said, at }`: the main session stopped, with `said` as its last message, while helpers may still work |
+| `sessions` | every session the card has had, the current ones included: the same fields, `parent`, and `role` (`plan` while the card was in Ideas or Tasks, else `work`). Cards from before it have none: their `session` is the only one known. A session is known by its `id`, or by its `terminal` until it has one |
 | `work` | null, or `{ branch, target, worktree, tip }`: what the session wrote about its git work; `tip` is the branch's last commit as last seen, so a branch that is gone can still be judged |
 | `merging` | null, or why an accepted card is back in Executing (its work isn't merged, pushed and cleaned up yet) |
 | `createdBy`, `fromCard`, `created`, `moved`, `history` | `createdBy` is `you` or `agent`; `fromCard` is the card whose agent filed it |
@@ -58,9 +62,25 @@ Raise `VERSION` in the command and in `board.js` together when a change can't be
 A new field like `sessions` needs no new version: the old board is read as it is, and the command adds the field
 when it next changes the card.
 
+## Helpers
+
+- A session's place is a *link*: `session` or one of `helpers`; `links()` gives them all. `own_card()` finds
+  the link of the session that runs `kanban`, `hook_card()` the one of an event.
+- **Children**: herdr-core keeps the `parent` of each terminal. `linked_above()` walks up from a terminal to the
+  nearest linked one. `session_started()` asks it when a Claude starts, `adopt_children()` for those that run
+  already: after a link, and when the main session stops (one started a moment before isn't linked yet).
+- **A helper's conversation** is looked up through the terminal's foreground pid in `~/.claude/sessions`, since
+  a helper isn't told anything and might not be heard of for long.
+- **Waiting**: a hook hears of a session that stops, but not of one that is killed, and herdr-core types a note
+  into the parent of a child that stopped, which wakes it a moment later. So the hook only writes `waiting`, and
+  starts `kanban watch SPACE CARD`: one detached process for a card (a lock on `.watch-<space>-<card>`), which
+  looks at the terminals every 3 s and moves the card once nobody has worked for `QUIET` seconds. It also drops
+  the question of a helper that isn't blocked any more. It ends when there is nothing to wait for.
+- Without herdr-core every helper counts as closed, and the card moves as if it had none.
+
 ## Sessions and erasing them
 
-- `keep_session()` in the command records the current session in `sessions` wherever `session` changes: a
+- `keep_session()` in the command records the linked sessions in `sessions` wherever a link changes: a
   link, a new conversation after `/clear`, unlinking, taking a session from another card. Nothing else writes
   `sessions`.
 - `kanban board erase` removes from the card and from every card the sessions it erased. It checks each one
