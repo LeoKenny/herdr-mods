@@ -32,6 +32,10 @@ class Case(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.home = self.tmp.name
         self.boards = os.path.join(self.home, "app", "data", "kanban", "boards")
+        self.closes = []  # what a card that entered Done asked for: test_close.py carries it out
+        patch = mock.patch.object(kanban, "start_close", lambda *a: self.closes.append(a))
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
