@@ -6,11 +6,11 @@ const { load, mod } = require("../support/load.cjs");
 
 const { COLUMNS, STATES, readBoard, localId, matches, columnCards, dropBefore, place, noteFor, progress, folderName, ago, args,
   canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart, waitingGroups, acceptsNow, workLine, noteOf,
-  keyOf, hasSessions, canDeleteSessions, ticksAtFirst, sendCheck, hcError, linksOf, helperTree, helpersNow, linkState } = load(
+  keyOf, hasSessions, canDeleteSessions, ticksAtFirst, sendCheck, hcError, awaitSend, linksOf, helperTree, helpersNow, linkState } = load(
   mod("kanban", "board.js"),
   ["COLUMNS", "STATES", "readBoard", "localId", "matches", "columnCards", "dropBefore", "place", "noteFor", "progress", "folderName", "ago", "args",
     "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart", "waitingGroups", "acceptsNow", "workLine", "noteOf",
-    "keyOf", "hasSessions", "canDeleteSessions", "ticksAtFirst", "sendCheck", "hcError", "linksOf", "helperTree", "helpersNow", "linkState"],
+    "keyOf", "hasSessions", "canDeleteSessions", "ticksAtFirst", "sendCheck", "hcError", "awaitSend", "linksOf", "helperTree", "helpersNow", "linkState"],
 );
 
 const NOW = Date.parse("2026-12-22T12:00:00Z");
@@ -343,4 +343,22 @@ test("a session that an unfinished card has as a helper can't be deleted from a 
 test("children of a session the board started are ticked, unless they work or wait for an answer", () => {
   const rows = [["idle", true], ["working", true], ["blocked", true], ["hand", false]].map(([id, started]) => ({ id, started, child: true, holder: null }));
   assert.deepEqual([...ticksAtFirst(card(1, "done"), rows, (r) => (r.id === "hand" ? "idle" : r.id))], ["idle"]);
+});
+
+test("a send that takes longer than the wait is shown as held until it ends", async () => {
+  const seen = [];
+  const later = (value) => new Promise((ok) => setTimeout(() => ok(value), 30));
+  const never = () => new Promise(() => {});
+  const soon = () => new Promise((ok) => setTimeout(ok, 5));
+  assert.equal(await awaitSend(Promise.resolve({ code: 0 }), never, (on) => seen.push(on)).then((r) => r.code), 0);
+  assert.deepEqual(seen, [], "a quick send is never held");
+  assert.equal((await awaitSend(later({ code: 0 }), soon, (on) => seen.push(on))).code, 0);
+  assert.deepEqual(seen, [true, false]);
+  seen.length = 0;
+  await assert.rejects(awaitSend(new Promise((_ok, no) => setTimeout(() => no(new Error("gone")), 30)), soon, (on) => seen.push(on)), /gone/);
+  assert.deepEqual(seen, [true, false], "held ends also when the send fails");
+});
+
+test("a held message has its own words on the card", () => {
+  assert.equal(STATES.held.text, "Waits until you stop typing");
 });

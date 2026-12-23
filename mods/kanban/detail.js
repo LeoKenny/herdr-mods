@@ -131,7 +131,8 @@ function session(view, t, card) {
       .when(state !== "closed" && !!s?.terminal, (el) => el.child(button(t, { id: "kb-session-go", label: "Go to it", run: () => view.goToSession(card.session) })))
       .when(state === "closed" && !!s.id, (el) => el.child(setupChip(view, t, planning ? "plan" : "work"))
         .child(button(t, { id: "kb-session-resume", label: "Resume", run: (cx) => view.give(card.id, { kind: "own" }, cx) })))
-      .when(state !== "starting", (el) => el.child(iconButton(t, { id: "kb-session-unlink", name: "close", size: 12, tip: "Unlink this session. It keeps running.", run: (cx) => view.unlink(card.id, card.session, cx) }))))
+      .when(state !== "starting" && state !== "held", (el) => el.child(iconButton(t, { id: "kb-session-unlink", name: "close", size: 12, tip: "Unlink this session. It keeps running.", run: (cx) => view.unlink(card.id, card.session, cx) }))))
+    .when(state === "held", (el) => el.child(small("You are typing in it: the message goes in once you stop.")))
     .when(!!facts, (el) => el.child(small(facts)))];
 }
 

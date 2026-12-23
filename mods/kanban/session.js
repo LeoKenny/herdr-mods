@@ -3,10 +3,11 @@
 
 import { randomUUID } from "crypto";
 import { run, exec, home, agents, terminals, panes, shared, setShared } from "herdr";
-import { args, address, sessionState, sendCheck, hcError, canPlan, tabName, planTask, workTask, claudeArgv, readSetup, setupText, worktreeName } from "./board.js";
+import { args, address, sessionState, sendCheck, hcError, awaitSend, canPlan, tabName, planTask, workTask, claudeArgv, readSetup, setupText, worktreeName } from "./board.js";
 import { kanban } from "./store.js";
 
 const APPEAR = 15_000; // how long a new terminal, or the agent in it, may take on a slow machine
+const HELD = 3_000;    // a send that takes longer is held for the user's typing; one takes about a second
 const SETUPS = "kanban.setup";
 
 // The user's setups: `plan` for planning sessions, `work` for the work.
@@ -41,7 +42,8 @@ export async function firstFolder(space, folders) {
 //   { kind: "link", agent, take }  a running one; `take` it from the card it has
 //   { kind: "helper", agent, take }  the same, but beside the main session; it isn't told
 // A card in Ideas or Tasks gets planned, one in Executing worked on, others only get the session.
-export async function giveSession(space, card, how, cx) {
+// `held(on)` hears when hc holds the message to a running session while the user types there.
+export async function giveSession(space, card, how, cx, held = () => {}) {
   if (how.kind === "helper") {
     const { agent, take } = how;
     const cwd = panes().find((p) => p.terminal === agent.address)?.cwd;
@@ -56,7 +58,7 @@ export async function giveSession(space, card, how, cx) {
     const { agent, take } = how;
     const cwd = panes().find((p) => p.terminal === agent.address)?.cwd;
     await kanban(space, args.link(card.id, { terminal: localTerminal(space, agent.address), cwd, worktree: name, take }));
-    if (task) await tell(agent.address, task, cx);
+    if (task) await tell(agent.address, task, cx, held);
     return;
   }
   if (sessionState(card, space, agents(), terminals()) === "closed") {
@@ -67,7 +69,7 @@ export async function giveSession(space, card, how, cx) {
     return open(space, card, { resume, folder, task: resume && !working ? null : task, worktree: name }, cx);
   }
   if (name) await kanban(space, args.link(card.id, { ...known(card), worktree: name }));
-  if (working) await tell(address(space, card.session.terminal), task, cx);
+  if (working) await tell(address(space, card.session.terminal), task, cx, held);
 }
 
 const localTerminal = (space, at) => (space.machine ? at.slice(space.machine.length + 1) : at);
@@ -114,7 +116,7 @@ async function appeared(space, session, before, cx) {
 
 // Sends a message to a running agent. Only while it reports a status: what is typed after it ended
 // would run in the shell it leaves, and while it asks something would answer that.
-async function tell(terminal, text, cx) {
+async function tell(terminal, text, cx, held) {
   let problem = "The session isn't running.";
   for (const until = Date.now() + APPEAR; Date.now() < until;) {
     const status = agents().find((a) => a.address === terminal)?.status;
@@ -123,7 +125,8 @@ async function tell(terminal, text, cx) {
     const check = sendCheck(core);
     if (check) {
       // `--if` checks again at the moment of typing. The wait is for a draft of the user's there.
-      const r = await exec("hc", ["send", ...check, terminal, text], { timeout: 90_000 });
+      const send = exec("hc", ["send", ...check, terminal, text], { timeout: 90_000 });
+      const r = await awaitSend(send, () => cx.sleep(HELD), held);
       if (r.code === 0) return;
       problem = hcError(r.stderr) || "The message could not be sent.";
     } else if (core) {
