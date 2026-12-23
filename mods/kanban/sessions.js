@@ -65,11 +65,11 @@ const box = (t, on, blocked) => h_flex().size(17).flex_none().items_center().jus
   .when(on && !blocked, (el) => el.bg(tint(t.working, "33")).child(icon("check", 12, t.working)));
 
 function row(view, t, r) {
-  const d = view.sessionsDlg, key = keyOf(r), held = !!r.holder, on = d.ticked.has(key);
+  const d = view.sessionsDlg, key = keyOf(r), held = !!r.holder || r.agent, on = d.ticked.has(key);
   const { text, color } = STATES[rowState(view, r)];
   const who = [r.role === "plan" ? "Planning" : "Work", r.child ? "started by a session" : r.started ? "started by the board" : "linked by hand",
     r.current ? "main" : r.helper ? "helper" : null].filter(Boolean).join(" · ");
-  const detail = held ? `Card #${r.holder} isn't finished, so this session stays.`
+  const detail = r.agent ? "This is the board's Kanban agent, so it stays." : held ? `Card #${r.holder} isn't finished, so this session stays.`
     : [r.cwd ? folderName(r.cwd) : null, r.linked ? `linked ${ago(r.linked)}` : null].filter(Boolean).join(" · ");
   return h_flex().id(`kb-session-${key}`).flex_none().min_h(48).px(10).py(6).gap(10).items_center().rounded(8).border_1()
     .border_color(on && !held ? tint(t.working, "66") : t.border)

@@ -5,7 +5,7 @@
 - **The `kanban` command** (`services/kanban/kanban`) owns the boards. Every change, from an agent or
   from the mod, goes through it: it holds the rules, takes a lock and replaces the file in one step.
   `kanban ...` is an agent's side and works on the card linked to its session; `kanban board ...` is
-  the user's side and is refused when `CLAUDECODE` is set.
+  the user's side: when `CLAUDECODE` is set only the board's Kanban agent may use it (see below).
 - **The hook** (`kanban hook`, in the same file) gets the events of every Claude session on standard input.
   `hook_event()` is the whole table of moves. `install.sh` adds it to `~/.claude/settings.json`; the events
   and their matchers are listed there.
@@ -29,6 +29,7 @@
   folder is kept with the link. `claude --resume <id>` finds a conversation from any folder (checked
   with Claude Code 2.1.355, after its worktree was removed), so `giveSession()` resumes in the card's
   project folder when the session's own folder is gone.
+- **`requests.js`** takes and carries out what the Kanban agent asks for (see "The Kanban agent").
 - **`start.js`** draws what is asked about a session. The setups are in Herdr's shared values
   (`kanban.setup`: `plan` and `work`), so every board uses the same.
 - **Starting**: `go()` in `main.js` handles every move. Entering Executing either asks (`asksToStart()`
@@ -99,7 +100,27 @@ when it next changes the card.
 - Herdr: `pane.close` ends the program in the pane and closes the pane, and closes the tab when it was the last
   one (checked with a throwaway tab). A Claude that ends leaves its shell in the tab, so a Claude that has ended
   still needs its pane closed.
-- Agents can't erase: `board` is refused when `CLAUDECODE` is set.
+- Agents can't erase: `board` is refused to them, and `erase` also to the Kanban agent. It deletes a card in Done,
+  and the mod then erases what `ticksAtFirst()` ticks.
+
+## The Kanban agent
+
+- `agent` in the board's file is null, missing, or `{ terminal, id, cwd, setup, linked }`, like a card's link.
+  `is_agent()` goes by the conversation, and by the terminal only while there is no `id`: a `claude -p` that the
+  agent runs has its terminal. `agent_started()` (SessionStart) moves the record after `/clear` and on a resume.
+- `agent_command()` and `board_command()` ask `agent_board()` first. `kanban_agent_command()` has what is different
+  from the user's side: `AGENT_ACTIONS`, and what is asked of Herdr instead of done. The mod itself runs the plain
+  commands, with `--by=agent` for the history.
+- It can't have a card, and a session with an unfinished card can't become it. `link_child()` skips it.
+- **Requests**: `ask_herdr()` writes `data/kanban/requests/<id>.new` and waits. `kanban board serve` takes it by
+  renaming it to `.taken`, so two Herdrs can't both do it; `kanban board answer` writes `<id>.done`. A request
+  that nobody took in `TAKEN_IN` seconds is taken back by unlinking it, so it can't be carried out after the
+  agent was told that nothing happened. Both waits together stay below the 2 minutes that Claude Code gives a command.
+- `serveRequests()` is called by the count in the sidebar and by every board that runs; `looks` lets one of them ask
+  at a time. `serve` waits on the machine of the board, so a request starts at once there too. On a machine
+  without a Kanban agent it returns at once and is asked again after `WITHOUT` ms, which must stay below `TAKEN_IN`.
+- `startAs()` in `board.js` decides how a start goes, or refuses with the choices. It mirrors `asksToStart()` and
+  `startHow()`, except that a card without a session just gets a new one.
 
 ## Rules that are easy to break
 

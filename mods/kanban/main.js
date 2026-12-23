@@ -12,7 +12,7 @@ import { v_flex, h_flex, Input, InputState, Textarea, TextareaState } from "gpui
 import { spaces, panes, agents, terminals, home, theme, settings, props, run, closeOverlay, notify, watchFolder, nextCommand, checking } from "herdr";
 import {
   COLUMNS, DONE_DAYS, STATES, columnCards, columnName, progress, folderName, dropBefore, place, noteFor,
-  sessionState, linkState, helpersNow, keyOf, setupText, sameFolder, asksToStart, startHow, address, args, acceptsNow, workLine, noteOf, ticksAtFirst, hasSessions, canDeleteSessions,
+  sessionState, linkState, helpersNow, keyOf, setupText, sameFolder, placeOf, asksToStart, startHow, address, args, acceptsNow, workLine, noteOf, ticksAtFirst, hasSessions, canDeleteSessions,
 } from "./board.js";
 import { BOARDS, loadBoard, change, acceptCard } from "./store.js";
 import { icon, iconButton, button, bar, field, tint, dialog } from "./ui.js";
@@ -21,6 +21,7 @@ import { giveSession, isRepository, setupOf } from "./session.js";
 import { setupDialog, startDialog } from "./start.js";
 import { sessionsDialog, loadSessions, rowState, eraseTicked } from "./sessions.js";
 import { activeSpace, activeTab, boardPane, cameFrom, wanted, keepFirst, toggleBoard } from "./tabs.js";
+import { serveRequests, lookAgain } from "./requests.js";
 import { Counter, WaitingList, recount } from "./waiting.js";
 
 const POLL_REMOTE = 5_000; // another machine's folder can't be watched
@@ -106,6 +107,7 @@ export default class Kanban extends View {
       for (;;) {
         // The folder is missing until the first card of this machine is made.
         try { await watchFolder(BOARDS()); } catch { await cx.sleep(3_000); }
+        lookAgain(null);
         if (this.space && !this.space.machine) this.load(cx);
       }
     });
@@ -128,6 +130,7 @@ export default class Kanban extends View {
     const appeared = shown && !this.shown;
     this.shown = shown;
     if (space) keepFirst([space]);
+    serveRequests(cx);
     // A tab with only a mod gets no keyboard when it is selected.
     if (appeared && !this.typing() && boardPane(space)?.focused) this.handle.focus();
     if (space?.active && !shown) cameFrom.set(space.id, tab);
@@ -254,7 +257,7 @@ export default class Kanban extends View {
     if (!card || column !== "executing" || card.column === "executing") return this.moveNow(id, column, before, note, cx);
     const busy = sameFolder(this.board.cards, card);
     if (asksToStart(card, this.sessionState(card), busy)) return this.askToStart(card, { before, note, busy }, cx);
-    this.soon.push({ id, back: this.placeOf(card), until: Date.now() + UNDO, how: startHow(card) });
+    this.soon.push({ id, back: placeOf(this.board.cards, card), until: Date.now() + UNDO, how: startHow(card) });
     this.moveNow(id, column, before, note, cx);
   }
 
@@ -276,15 +279,9 @@ export default class Kanban extends View {
     const card = this.card(id);
     this.closeDialog(cx);
     if (!card) return;
-    const back = moved ? null : this.placeOf(card);
+    const back = moved ? null : placeOf(this.board.cards, card);
     if (!moved) this.moveNow(id, "executing", before, note, cx);
     if (how) this.give(id, { ...how, worktree }, cx, back);
-  }
-
-  // Where a card is, to put it back there.
-  placeOf(card) {
-    const column = this.board.cards.filter((c) => c.column === card.column);
-    return { column: card.column, before: column[column.indexOf(card) + 1]?.id ?? null, note: card.stuck ?? card.feedback ?? "" };
   }
 
   // Takes back a move into Executing (Undo, or a start that failed): the work doesn't count as started.

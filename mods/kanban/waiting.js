@@ -6,6 +6,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { spaces, machines, layout, theme, props, window, openOverlay, closeOverlay, watchFolder, checking } from "herdr";
 import { waitingGroups, columnName, COLUMNS } from "./board.js";
 import { BOARDS, loadWaiting } from "./store.js";
+import { serveRequests, lookAgain } from "./requests.js";
 import { keepFirst, showBoard } from "./tabs.js";
 import { icon } from "./ui.js";
 
@@ -67,6 +68,7 @@ export class Counter {
     tick(cx);
     cx.timer.every(1_000, (cx) => {
       keepFirst(spaces());
+      serveRequests(cx);
       tick(cx);
       if (state.version !== this.seen) cx.notify();
     });
@@ -74,6 +76,7 @@ export class Counter {
       for (;;) {
         try { await watchFolder(BOARDS()); } catch { await cx.sleep(5_000); continue; }
         recount(null);
+        lookAgain(null);
       }
     });
   }

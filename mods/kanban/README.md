@@ -126,6 +126,9 @@ and how to write on it. Its session takes it as far as Review. Only you accept, 
 |---|---|
 | `kanban` | see its card |
 | `kanban edit`, `kanban step add\|done\|undo\|edit\|rm` | keep the title, description, project and steps up to date |
+| `kanban edit --append TEXT`, `kanban edit --replace OLD NEW` | add a paragraph to the description, or change one passage, without writing it all again |
+| `kanban step add TEXT --at N`, `step move N TO`, `step set TEXT...` | insert steps, move one, or replace all the open ones (the ticked ones stay) |
+| any of them with `--json` | get the card as data |
 | `kanban edit --branch B --target T --worktree DIR` | write its git work on the card: the branch, the branch it merges into, the folder of its worktree |
 | `kanban idea "TITLE"` | file other work it found in Ideas, also without a card: then on the board of its terminal's space. The /idea skill does this (see below) |
 | `kanban ideas` | see the titles of the open cards, so that nothing is filed twice |
@@ -137,7 +140,27 @@ your Claude Code settings. An agent you link while it runs asks for permission a
 `kanban board` is your side, for scripts: `kanban board ls` in a terminal of the space lists its board,
 `kanban board waiting` the cards in Review and Stuck of the whole machine. `kanban board sessions ID` lists
 a card's sessions and whether each can be erased; `kanban board erase ID --session S...` erases the chosen
-ones (their files only: the board ends them first). Agents are refused both.
+ones (their files only: the board ends them first). Agents are refused all of it, but for one:
+
+### The Kanban agent
+
+A board can have one session that may use all of it, so that you can say what you want in plain words. There is
+no button for it yet: `kanban board agent --terminal T` in a terminal of the space sets it (T is the terminal's
+address, such as t7), `kanban board agent` shows it and `kanban board agent --clear` takes it away.
+
+- It uses `kanban board` on the board of its own space only. It has no card; `kanban` shows it the board and what
+  it can do. Every other agent, also one that it starts, still sees only its own card.
+- It can add, edit, reorder and move cards, change steps, plan, start, accept, send back and delete. What you ask
+  in its chat is enough: nothing asks you again.
+- `kanban board plan N`, `start N`, `resume N`, `accept N` and deleting a card in Done do what the buttons do,
+  sessions included, with your settings. Herdr carries them out, so it has to be open, with the count in the
+  sidebar or the space's board opened once since it started. Otherwise the command says so after 25 seconds,
+  and nothing changes.
+- Where the board would ask you something (another card is worked on in the same folder, an accepted card has no
+  branch), the command changes nothing and names the choices, for the agent to ask you.
+- Deleting a card in Done erases the sessions that the board would tick. In another column only the card goes.
+- It stays the Kanban agent after `/clear`, and when it is resumed in another terminal. Its own conversation is
+  never erased with a card.
 
 ### Postponed ideas: `/idea`
 
@@ -198,6 +221,7 @@ doesn't move, `~/.config/herdr-app/data/kanban/boards/.hook-error` has the last 
 | `tabs.js` | finds, opens and leaves the board's tab, and keeps it first |
 | `waiting.js` | the count in the sidebar and its list |
 | `store.js` | reads the board and runs the `kanban` command |
+| `requests.js` | carries out what the Kanban agent asks for: planning, starting, resuming, accepting, deleting |
 | `session.js` | starts, resumes, links and talks to the session of a card |
 | `sessions.js` | the list of a card's sessions, and ending and erasing the chosen ones |
 | `start.js` | the session settings, the start dialog and the list of running sessions |
@@ -210,7 +234,9 @@ Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the m
 `tests/kanban/board.test.cjs` (the logic), `tests/kanban/test_kanban.py` (the command),
 `tests/kanban/test_accept.py` (Accept and the hook's answer, in temporary git repositories with a bare
 folder as origin), `tests/kanban/test_sessions.py` (the sessions of a card and erasing them, in a temporary
-Claude folder, never the real one), `tests/kanban/test_helpers.py` (helpers, children and waiting for them) and `tests/kanban/install.test.cjs` (its installer).
+Claude folder, never the real one), `tests/kanban/test_helpers.py` (helpers, children and waiting for them), `tests/kanban/test_own_card.py` (parts of
+the description, steps and `--json`), `tests/kanban/test_agent.py` (the Kanban agent and its requests),
+`tests/kanban/requests.test.cjs` (how the mod carries them out) and `tests/kanban/install.test.cjs` (its installer).
 
 ## License
 
