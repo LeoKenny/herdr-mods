@@ -6,11 +6,11 @@ const { load, mod } = require("../support/load.cjs");
 
 const { COLUMNS, STATES, readBoard, localId, matches, columnCards, dropBefore, place, noteFor, progress, folderName, ago, args,
   canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart, waitingGroups, acceptsNow, workLine, noteOf,
-  keyOf, hasSessions, canDeleteSessions, ticksAtFirst, sendCheck, hcError, awaitSend } = load(
+  keyOf, hasSessions, canDeleteSessions, ticksAtFirst, sendCheck, hcError, awaitSend, workedBefore, startHow } = load(
   mod("kanban", "board.js"),
   ["COLUMNS", "STATES", "readBoard", "localId", "matches", "columnCards", "dropBefore", "place", "noteFor", "progress", "folderName", "ago", "args",
     "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart", "waitingGroups", "acceptsNow", "workLine", "noteOf",
-    "keyOf", "hasSessions", "canDeleteSessions", "ticksAtFirst", "sendCheck", "hcError", "awaitSend"],
+    "keyOf", "hasSessions", "canDeleteSessions", "ticksAtFirst", "sendCheck", "hcError", "awaitSend", "workedBefore", "startHow"],
 );
 
 const NOW = Date.parse("2026-12-22T12:00:00Z");
@@ -89,6 +89,7 @@ test("texts can't be taken for options of the command", () => {
   assert.deepEqual(plain(args.add("-x", "ideas")), ["add", "-x ", "--column=ideas"]);
   assert.deepEqual(plain(args.move(3, "tasks", 4, " ")), ["move", "3", "tasks", "--before=4"]);
   assert.deepEqual(plain(args.move(3, "stuck", null, "-")), ["move", "3", "stuck", "--note=- "], "a lone dash would read standard input");
+  assert.deepEqual(plain(args.move(3, "tasks", null, "", true)), ["move", "3", "tasks", "--undo"]);
   assert.deepEqual(plain(args.edit(3, "project", "")), ["edit", "3", "--project="]);
 });
 
@@ -171,15 +172,31 @@ test("the same folder counts only for a card with a session there and no worktre
 test("starting asks only when there is something to choose", () => {
   const c = (session, history = []) => card(1, "tasks", { session, history });
   const planned = { id: "s", terminal: "t1", setup: "Opus" };
-  assert.equal(asksToStart(c(null), null, null, "Opus"), true, "no session");
-  assert.equal(asksToStart(c(planned), "idle", null, "Opus"), false);
-  assert.equal(asksToStart(c(planned), "idle", card(2), "Opus"), true, "the folder is in use");
-  assert.equal(asksToStart(c(planned), "blocked", null, "Opus"), true, "it waits for an answer");
-  assert.equal(asksToStart(c(planned), "idle", null, "Sonnet"), true, "planned with another model");
-  assert.equal(asksToStart(c(planned, [{ to: "executing" }]), "idle", null, "Sonnet"), false, "asked before");
-  assert.equal(asksToStart(c({ terminal: "t1", id: "s" }), "idle", null, "Sonnet"), false, "the user linked it as it is");
-  assert.equal(asksToStart(c(planned), "closed", null, "Sonnet"), false, "it is resumed with the work setup");
-  assert.equal(asksToStart(c({ terminal: "t1", id: null }), "closed", null, "Opus"), true, "nothing to resume");
+  const worked = [{ from: "tasks", to: "executing" }, { from: "executing", to: "review" }, { from: "review", to: "tasks" }];
+  assert.equal(asksToStart(c(null), null, null), true, "no session");
+  assert.equal(asksToStart(c(planned), "idle", null), false, "a new session does the work");
+  assert.equal(asksToStart(c(planned), "closed", null), false, "a closed planning session isn't needed");
+  assert.equal(asksToStart(c(planned), "idle", card(2)), true, "the folder is in use");
+  assert.equal(asksToStart(c(planned), "blocked", null), true, "it waits for an answer");
+  assert.equal(asksToStart(c(planned, worked), "idle", null), false, "its work session goes on");
+  assert.equal(asksToStart(c(planned, worked), "closed", null), false, "it is resumed");
+  assert.equal(asksToStart(c({ terminal: "t1", id: null }, worked), "closed", null), true, "nothing to resume");
+});
+
+test("the work starts in a new session, unless it was started before and not taken back", () => {
+  const c = (history, column = "tasks") => card(1, column, { history });
+  const start = { from: "tasks", to: "executing" }, back = { from: "executing", to: "tasks" };
+  assert.equal(workedBefore(c([])), false);
+  assert.equal(workedBefore(c([start, { ...back, undo: true }])), false, "undone, or its start failed");
+  assert.equal(workedBefore(c([start, { from: "tasks", to: "tasks", note: "edited" }, { ...back, undo: true }])), false, "edits aren't moves");
+  assert.equal(workedBefore(c([start, back])), true, "moved back by hand after it started");
+  assert.equal(workedBefore(c([start, { from: "executing", to: "stuck" }, { from: "stuck", to: "executing" }, { from: "executing", to: "review" }])), true);
+  assert.equal(workedBefore(c([start], "executing")), false, "the present stay doesn't count");
+  assert.equal(workedBefore(c([start, { ...back, undo: true }], "executing")), false, "shown moved, not read again yet");
+  assert.equal(workedBefore(c([start, back], "executing")), true, "shown moved, not read again yet");
+  assert.equal(workedBefore(c([start, { ...back, undo: true }, start], "executing")), false);
+  assert.deepEqual(plain(startHow(c([start, { ...back, undo: true }]))), { kind: "new" });
+  assert.deepEqual(plain(startHow(c([start, back]))), { kind: "own" });
 });
 
 test("the work message says how to report, and goes on after a first try", () => {

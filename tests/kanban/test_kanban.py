@@ -101,6 +101,16 @@ class UserSide(Case):
         moves = [(h["from"], h["to"]) for h in self.card()["history"]]
         self.assertEqual(moves[:3], [(None, "ideas"), ("ideas", "tasks"), ("tasks", "done")])
 
+    def test_a_move_back_can_take_back_the_start(self):
+        self.board("add", "a", "--column", "tasks")
+        self.board("move", 1, "executing")
+        self.board("move", 1, "tasks", "--undo")
+        self.board("move", 1, "executing")
+        history = self.card()["history"]
+        self.assertTrue(history[-2]["undo"])
+        self.assertNotIn("undo", history[-1])
+        self.assertEqual(self.card()["column"], "executing")
+
     def test_order_inside_a_column(self):
         for t in "abc":
             self.board("add", t, "--column", "tasks")

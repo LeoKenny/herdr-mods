@@ -193,7 +193,7 @@ function history(t, card) {
   const who = (by) => ({ you: "by you", hook: "by itself" })[by] ?? "by the agent";
   const line = (h) => {
     const what = h.from ? `${columnName(h.from)} to ${columnName(h.to)}` : `Created in ${columnName(h.to)}`;
-    return div().text_size(11).text_color(t.dim).whitespace_normal().child(`${what} ${who(h.by)}, ${ago(h.at)}`);
+    return div().text_size(11).text_color(t.dim).whitespace_normal().child(`${what} ${h.undo ? "(start taken back)" : who(h.by)}, ${ago(h.at)}`);
   };
   return v_flex().flex_none().gap(5).child(label(t, "HISTORY")).children([...card.history].reverse().slice(0, 12).map(line));
 }

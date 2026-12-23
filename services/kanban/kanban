@@ -325,10 +325,11 @@ def edit_card(card, args):
         card["work"] = {k: work.get(k) for k in ("branch", "target", "worktree", "tip")} if any(work.values()) else None
 
 
-def move_card(board, card, column, by, note=None, before=None, top=False):
+def move_card(board, card, column, by, note=None, before=None, top=False, undo=False):
     """Moves a card and places it: before another card, on top of the column, or at its end.
 
-    The order of `cards` is the order inside each column.
+    The order of `cards` is the order inside each column. `undo` marks a move that takes back the one
+    before it (an Undo, or a start that failed), so that the work doesn't count as started.
     """
     origin = card["column"]
     target = find(board, before) if before is not None else None
@@ -352,7 +353,7 @@ def move_card(board, card, column, by, note=None, before=None, top=False):
     at = now()
     card["column"] = column
     card["moved"] = at
-    card["history"].append({"at": at, "by": by, "from": origin, "to": column, "note": note})
+    card["history"].append({"at": at, "by": by, "from": origin, "to": column, "note": note, **({"undo": True} if undo else {})})
     card["stuck"] = note if column == "stuck" else None
     # The merging mark goes when the user or an agent moves the card, and when it is Done; the hook
     # keeps it while the session is stuck or goes on.
@@ -1209,7 +1210,7 @@ def board_command(store, args):
             edit_card(card, args)
         elif action == "move":
             note = text_arg(args.note) or None
-            move_card(board, card, args.column, "you", note, args.before, args.top)
+            move_card(board, card, args.column, "you", note, args.before, args.top, args.undo)
         elif action == "step":
             change_steps(card, args)
         elif action == "accept":
@@ -1319,6 +1320,7 @@ def parser():
     where.add_argument("--before", type=int, metavar="ID", help="place it above this card")
     where.add_argument("--top", action="store_true")
     p.add_argument("--note", default="", help="why it's stuck, or what is missing when sending it back")
+    p.add_argument("--undo", action="store_true", help="it takes back the move before it: an Undo, or a start that failed")
     add_step_commands(on_card("step", "change the checklist"))
     p = on_card("link", "link a session to a card")
     p.add_argument("--terminal", metavar="T")

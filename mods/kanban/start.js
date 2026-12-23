@@ -4,7 +4,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents } from "herdr";
-import { SETUP, STATES, setupText, folderName, address, worktreeName, branchOf } from "./board.js";
+import { SETUP, STATES, setupText, folderName, address, worktreeName, branchOf, workedBefore } from "./board.js";
 import { setupOf, saveSetup } from "./session.js";
 import { icon, button, dialog, tint } from "./ui.js";
 
@@ -83,17 +83,21 @@ export function startDialog(view, t) {
       .children(more ? [more] : []);
   const rows = [];
   const own = session && (state !== "closed" || session.id);
+  // A session that only planned the card leaves the work to a new one; one that worked on it goes on.
+  const goOn = own && workedBefore(card);
+  let ownRow = null;
   if (own && state === "blocked") {
-    rows.push(row({ id: "kb-start-answer", name: "chat", title: "Its session is waiting for an answer", text: "Answer it first, then start the card.", label: "Go to it",
-      run: (cx) => { view.closeDialog(cx); view.goToSession(card); } }));
+    ownRow = row({ id: "kb-start-answer", name: "chat", title: "Its session is waiting for an answer", text: "Answer it first, then start the card.", label: "Go to it",
+      run: (cx) => { view.closeDialog(cx); view.goToSession(card); } });
   } else if (own) {
-    rows.push(row({ id: "kb-start-own", name: "chat", title: "Go on in its session", solid: true,
+    ownRow = row({ id: "kb-start-own", name: "chat", title: "Go on in its session", solid: goOn,
       text: state === "closed" ? `Resumed with the work settings: ${setupText(setupOf("work"))}`
         : `It knows what you discussed. It keeps its settings${session.setup ? `: ${session.setup}` : ""}.`,
-      run: (cx) => start({ kind: "own" }, cx) }));
+      run: (cx) => start({ kind: "own" }, cx) });
   }
-  rows.push(row({ id: "kb-start-new", name: "executing", title: "New session", solid: !own, text: own ? "Starts fresh and reads the card." : "Reads the card and starts.",
-    run: (cx) => start({ kind: "new" }, cx), more: setupPicker(t, "work") }));
+  const newRow = row({ id: "kb-start-new", name: "executing", title: "New session", solid: !goOn, text: own ? "Starts fresh with the work settings and reads the card." : "Reads the card and starts.",
+    run: (cx) => start({ kind: "new" }, cx), more: setupPicker(t, "work") });
+  rows.push(...(goOn ? [ownRow, newRow] : [newRow, ownRow]).filter(Boolean));
   rows.push(row({ id: "kb-start-link", name: "link", title: "A session that is running", text: "It is told to do this card.", label: ask.list ? "Hide" : "Choose",
     run: (cx) => { ask.list = !ask.list; view.taking = null; cx.notify(); }, more: ask.list ? runningList(view, t, card, start) : null }));
   const busy = ask.busy;

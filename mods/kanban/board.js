@@ -107,8 +107,9 @@ const words = (text) => `${text} `;
 
 export const args = {
   add: (title, column) => ["add", words(title), `--column=${column}`],
-  move: (id, column, before, note) =>
-    ["move", String(id), column, ...(before != null ? [`--before=${before}`] : []), ...(note?.trim() ? [`--note=${words(note)}`] : [])],
+  move: (id, column, before, note, undo = false) =>
+    ["move", String(id), column, ...(before != null ? [`--before=${before}`] : []), ...(note?.trim() ? [`--note=${words(note)}`] : []),
+      ...(undo ? ["--undo"] : [])],
   edit: (id, field, text) => ["edit", String(id), field === "project" ? `--project=${text}` : `--${field}=${words(text)}`],
   addStep: (id, text) => ["step", String(id), "add", words(text)],
   tickStep: (id, n, done) => ["step", String(id), done ? "done" : "undo", String(n)],
@@ -245,18 +246,30 @@ export const claudeArgv = ({ session, resume, setup, worktree }) => [
 export const worktreeName = (card, space) => `card-${card.id}-${localId(space).slice(-4)}`;
 export const branchOf = (worktree) => `worktree-${worktree}`; // as Claude names it
 
-const wasStarted = (card) => card.history?.some((h) => h.to === "executing") ?? false;
+// Whether the work was started before: a move into Executing that wasn't taken back (with Undo, or put
+// back because its start failed, `undo` on the move after it). The present stay in Executing doesn't
+// count, when the history has it already (the board shows a move before it reads the card again).
+export function workedBefore(card) {
+  const moves = (card.history ?? []).filter((h) => h.from !== h.to);
+  const last = moves[moves.length - 1];
+  const before = card.column === "executing" && last?.to === "executing" ? moves.length - 1 : moves.length;
+  return moves.slice(0, before).some((h, i) => h.to === "executing" && !moves[i + 1]?.undo);
+}
+
+// How the work of a card that enters Executing starts: in a new session with the work setup, unless it
+// was started before; then its session goes on (resumed if it is closed).
+export const startHow = (card) => ({ kind: workedBefore(card) ? "own" : "new" });
 
 // Another card being worked on in the same project folder, unless one of the two has a worktree.
 export const sameFolder = (cards, card) => (!card.project || card.session?.worktree ? null
   : cards.find((c) => c.id !== card.id && c.column === "executing" && c.project === card.project && c.session && !c.session.worktree) ?? null);
 
 // Whether moving a card to Executing needs an answer first: which session does the work, or that
-// another card is in the same folder. `work` is the setup of work sessions as text.
-export function asksToStart(card, state, busy, work) {
+// another card is in the same folder. Otherwise it starts as `startHow()` says.
+export function asksToStart(card, state, busy) {
   if (busy || state === null || state === "blocked") return true;
-  if (state === "closed") return !card.session.id; // it is resumed, with the work setup
-  return !wasStarted(card) && !!card.session.setup && card.session.setup !== work;
+  if (!workedBefore(card)) return false; // its session only planned it: a new one does the work
+  return state === "closed" && !card.session.id; // nothing to resume
 }
 
 // The hook of the `kanban` command moves the card. It sees a dialog, but not a question in plain text,
@@ -277,7 +290,7 @@ export function planTask(card) {
 
 // The message that starts the work. `worktree`: a running session has to make it itself.
 export function workTask(card, worktree) {
-  const again = card.history?.filter((h) => h.to === "executing").length > 1;
+  const again = workedBefore(card);
   return `${again ? "Go on with" : "Do"} card #${card.id} of my Kanban board, "${card.title}". I moved it to Executing, so start now. `
     + "Run `kanban` to read it: what to do, the steps, and what I said if I sent it back. "
     + (worktree ? `Another card is being worked on in the same folder, so first create a git worktree named ${worktree} and work there. ` : "")

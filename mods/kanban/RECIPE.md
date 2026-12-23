@@ -28,7 +28,8 @@
 - **`start.js`** draws what is asked about a session. The setups are in Herdr's shared values
   (`kanban.setup`: `plan` and `work`), so every board uses the same.
 - **Starting**: `go()` in `main.js` handles every move. Entering Executing either asks (`asksToStart()`
-  in `board.js`) or waits in `soon` for the undo time. `give()` runs it, and puts the card back when it
+  in `board.js`) or waits in `soon` for the undo time, with how it starts (`startHow()`: a new session,
+  or its own if `workedBefore()`). `putBack()` moves with `--undo`, so a taken-back start doesn't count. `give()` runs it, and puts the card back when it
   fails; closing the board puts waiting cards back too.
 - **`board.js`** has no imports, so the tests run it without Herdr. `place()` mirrors `move_card()` in
   the command; change both together.

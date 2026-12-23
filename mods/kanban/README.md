@@ -19,10 +19,13 @@ started is kept first by the count in the sidebar (below), so without that block
   session in a new tab, in the card's project folder. It asks you questions and writes what you decide
   on the card: title, description, project and steps. It doesn't start the work. The card then shows
   whether the session is working or waiting for you, takes you to it, and can resume it once closed.
-- **Executing starts the work.** Moving a card there tells its session to start, or resumes it if it is
-  closed; for 5 seconds you can undo. While you type in that session, the message waits until you stop
-  (hc's `draft_wait`, 60 seconds after your last key unless set lower), and the card says so. If there is something to choose, a dialog asks first: go on in its
-  session, start a new one, use one that is running, or do it yourself. It also warns when another card
+- **Executing starts the work.** Moving a card there starts a new session for the work, with the work
+  settings; the session that planned it stays as it is. A card that was worked on before goes on in its
+  session instead, resumed if it is closed. For 5 seconds you can undo; a move you undo, or a start that
+  fails and puts the card back, doesn't count as started. While you type in a session that is told to go
+  on, the message waits until you stop (hc's `draft_wait`, 60 seconds after your last key unless set
+  lower), and the card says so. If there is something to choose, a dialog asks first: start a new
+  session, go on in its session, use one that is running, or do it yourself. It also warns when another card
   is being worked on in the same project folder, and offers a new git worktree (the branch is shown on
   the card, and Accept merges it, see below). Work sessions open behind the board.
 - **Sessions** (top right) sets the model, effort and permissions, separately for planning and for work.
