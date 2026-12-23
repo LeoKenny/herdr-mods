@@ -76,6 +76,22 @@ class Repo(Case):
             git(folder, "push", "-q", "origin", "main")
         self.board("edit", 1, "--branch", "main", "--target", "main", "--worktree", folder)
 
+    def target_dev(self, branch="main", folder=None, merged=True, push=True):
+        """A card whose branch is merged into `dev`, instead of the other way around."""
+        git(self.project, "branch", "dev", branch if merged else f"{branch}~1")
+        if push:
+            git(self.project, "push", "-q", "origin", "dev")
+        self.board("edit", 1, "--branch", branch, "--target", "dev", "--worktree", folder or self.project)
+
+    def commit(self, folder, name="more.txt"):
+        with open(os.path.join(folder, name), "w") as f:
+            f.write("more\n")
+        git(folder, "add", name)
+        git(folder, "commit", "-q", "-m", name)
+
+    def assert_on_origin(self, branch):
+        self.assertIn(branch, git(self.origin, "branch", "--list", branch).stdout)
+
     def assert_main_is_kept(self):
         self.assertTrue(has_ref(self.project, "refs/heads/main"))
         self.assertIn("main", git(self.origin, "branch", "--list", "main").stdout)
@@ -225,6 +241,68 @@ class Accepting(Repo):
         for command in ("branch -D", "push origin --delete", "worktree remove"):
             self.assertNotIn(command, out)
 
+    def test_main_as_the_branch_of_another_target_is_done_and_main_is_kept(self):
+        self.target_dev()
+        self.accept()
+        self.assertEqual(self.column(), "done")
+        self.assert_main_is_kept()
+        self.assertTrue(os.path.exists(os.path.join(self.project, "app.txt")))
+
+    def test_main_as_the_branch_in_a_linked_worktree_keeps_the_folder_and_its_new_files(self):
+        git(self.project, "checkout", "-q", "-b", "other")
+        tree = os.path.join(self.tmp.name, "main-tree")
+        git(self.project, "worktree", "add", "-q", tree, "main")
+        with open(os.path.join(tree, "notes.md"), "w") as f:
+            f.write("not committed\n")
+        self.target_dev(folder=tree)
+        self.accept()
+        self.assertEqual(self.column(), "done")
+        self.assertTrue(os.path.exists(os.path.join(tree, "notes.md")))
+        self.assert_main_is_kept()
+
+    def test_a_default_branch_with_another_name_is_kept(self):
+        git(self.project, "branch", "trunk", "main")
+        git(self.project, "push", "-q", "origin", "trunk")
+        git(self.project, "remote", "set-head", "origin", "trunk")
+        self.target_dev(branch="trunk")
+        self.accept()
+        self.assertEqual(self.column(), "done")
+        self.assertTrue(has_ref(self.project, "refs/heads/trunk"))
+        self.assert_on_origin("trunk")
+
+    def test_a_feature_branch_checked_out_in_the_main_checkout_is_kept(self):
+        git(self.project, "checkout", "-q", "-b", "topic")
+        self.commit(self.project)
+        git(self.project, "push", "-q", "origin", "topic")
+        self.target_dev(branch="topic")
+        self.accept()
+        self.assertEqual(self.column(), "done")
+        self.assertTrue(has_ref(self.project, "refs/heads/topic"))
+        self.assert_on_origin("topic")
+
+    def test_a_kept_branch_that_is_not_merged_goes_back_and_its_session_is_told_to_delete_nothing(self):
+        self.commit(self.project)
+        self.target_dev(merged=False)
+        self.accept()
+        self.assertEqual(self.column(), "executing")
+        self.assertEqual(self.card()["merging"], "main isn't merged into dev")
+        self.assert_main_is_kept()
+        self.board("link", 1, "--terminal", "t1", "--session", A)
+        out = self.agent_says()
+        self.assertIn("The user accepted this card", out)
+        self.assertIn("Merge main into dev with a merge commit", out)
+        self.assertIn("git push origin dev", out)
+        for command in ("branch -D", "push origin --delete", "worktree remove"):
+            self.assertNotIn(command, out)
+
+    def test_a_kept_branch_needs_its_target_on_origin_to_have_its_commits(self):
+        self.commit(self.project)
+        self.target_dev(merged=False)
+        git(self.project, "branch", "-f", "dev", "main")
+        self.accept()
+        self.assertEqual(self.column(), "executing")
+        self.assertEqual(self.card()["merging"], "dev on origin doesn't have its commits")
+
     def test_uncommitted_changes_go_back_and_are_kept(self):
         self.write_work()
         self.merge()
@@ -373,6 +451,20 @@ class Hooked(Repo):
         self.accept()
         self.board("link", 1, "--terminal", "t1", "--session", A)
         self.assertEqual(self.hook(STOP)["column"], "stuck")
+
+    def test_a_kept_branch_is_done_at_the_stop_only_once_it_is_merged_and_pushed(self):
+        self.commit(self.project)
+        self.target_dev(merged=False)
+        self.accept()
+        self.board("link", 1, "--terminal", "t1", "--session", A)
+        git(self.project, "branch", "-f", "dev", "main")
+        self.assertEqual(self.hook(STOP)["column"], "stuck")
+        git(self.project, "push", "-q", "origin", "dev")
+        self.hook({"hook_event_name": "UserPromptSubmit"})
+        card = self.hook(STOP)
+        self.assertEqual(card["column"], "done")
+        self.assertIsNone(card["merging"])
+        self.assert_main_is_kept()
 
     def test_a_stop_with_the_work_still_there_is_stuck_with_the_last_message(self):
         self.back_with_the_mark()

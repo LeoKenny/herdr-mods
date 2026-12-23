@@ -164,7 +164,9 @@ open card lists them all: go to one, unlink it, or make it the main one (the sta
 Accept says the work is finished, and it is the permission to merge and push it. The command decides
 what happens, from the git work the session wrote on the card (its branch, the branch it merges into,
 and its worktree). It reads git only; nothing is pushed except to delete the card's branch on origin,
-and the target's branch is never deleted.
+and some branches always stay, here and on origin, with the folders they are checked out in: the target,
+the default branch (the one `origin/HEAD` points to, and always `main` and `master`), and the branch
+checked out in the main checkout.
 
 | The card's work | What happens |
 |---|---|
@@ -172,6 +174,8 @@ and the target's branch is never deleted.
 | Not merged, or the target on origin lacks its commits, or uncommitted or new files, or ignored files that aren't caches | Back to Executing with a "Merging" note saying why; the session is told to finish it |
 | Committed straight on the target (branch and target are the same), and the target is on origin if origin has it | The card goes to Done. Nothing is deleted, neither a branch nor a folder, and uncommitted or new files don't hold it |
 | Committed straight on the target, and the target on origin lacks its commits | Back to Executing with a "Merging" note; the session is told to push the target and delete nothing |
+| Another branch that stays (say `main`, merged into `dev`), merged into its target and the target is on origin if origin has it | The card goes to Done. Nothing is deleted, neither a branch nor a folder, and uncommitted or new files don't hold it |
+| Another branch that stays, not merged, or the target on origin lacks its commits | Back to Executing with a "Merging" note; the session is told to merge and push the target and delete nothing that was there |
 | No branch written, project is a git repository | A dialog: "Let Claude check" (back to Executing, its session looks for the work) or "Just accept" |
 | Project isn't a git repository, or no project | Done, as before |
 
@@ -184,7 +188,7 @@ A card in Executing with the merging note:
   pushes only if origin already has the target, and asks before pushing when there were conflicts.
 - Caches (`__pycache__`, `.pytest_cache`, `node_modules` and so on) are deleted; anything else is asked
   about. Uncommitted changes of someone else in the target's folder are not touched.
-- It cleans up, then stops. When the session stops, the card goes to Done if git confirms the work is
+- It cleans up (not for a branch that stays), then stops. When the session stops, the card goes to Done if git confirms the work is
   merged, pushed and cleaned up, otherwise to Stuck with its last message.
 - The note stays while the card is Stuck or the session goes on. Moving the card to another column takes
   it away; a drag to Done accepts it as it is.
