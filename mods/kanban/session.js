@@ -10,7 +10,7 @@ const APPEAR = 15_000; // how long a new terminal, or the agent in it, may take 
 const HELD = 3_000;    // a send that takes longer is held for the user's typing; one takes about a second
 const SETUPS = "kanban.setup";
 
-// The user's setups: `plan` for planning sessions, `work` for the work.
+// The user's setups: `plan` for planning sessions, `work` for the work, `agent` for the Kanban agent.
 export const setupOf = (kind) => readSetup(shared(SETUPS)?.[kind]);
 export const saveSetup = (kind, setup) => setShared(SETUPS, { ...shared(SETUPS), [kind]: setup });
 export const setupFor = (card) => setupOf(canPlan(card) ? "plan" : "work");
@@ -105,7 +105,7 @@ async function open(space, card, { resume = false, folder: where, task, worktree
 }
 
 // The new terminal, by the conversation's id in what it runs; `run` doesn't tell which one it made.
-async function appeared(space, session, before, cx) {
+export async function appeared(space, session, before, cx) {
   for (const until = Date.now() + APPEAR; Date.now() < until;) {
     const made = terminals().find((t) => !before.has(t.address) && JSON.stringify(t).includes(session));
     if (made) return localTerminal(space, made.address);

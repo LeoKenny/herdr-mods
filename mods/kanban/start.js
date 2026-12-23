@@ -10,7 +10,7 @@ import { icon, button, dialog, tint } from "./ui.js";
 
 const small = (t, text) => div().text_size(11).text_color(t.dim).whitespace_normal().child(text);
 
-// The choices of one setup, `plan` or `work`. A choice is saved at once and stays for the next time.
+// The choices of one setup, `plan`, `work` or `agent`. A choice is saved at once and stays for the next time.
 export function setupPicker(t, kind) {
   const setup = setupOf(kind);
   return v_flex().flex_none().gap(8).children(SETUP.map(({ key, name, options }) =>
@@ -29,8 +29,10 @@ export function setupDialog(view, t) {
   return dialog(t, "kb-setup", 560, [
     div().text_size(15).font_semibold().child("Claude sessions"),
     part("plan", "Planning", "Plan with Claude, on cards in Ideas and Tasks."),
-    div().h(1).bg(t.border),
+    div().h(1).flex_none().bg(t.border),
     part("work", "Work", "Moving a card to Executing."),
+    div().h(1).flex_none().bg(t.border),
+    part("agent", "Kanban agent", "The chat beside the board."),
     h_flex().gap(12).items_center()
       .child(div().flex_1().min_w(0).child(small(t, "Used by sessions started or resumed from now on. Default is what your Claude settings say.")))
       .child(button(t, { id: "kb-setup-close", label: "Close", solid: true, run: (cx) => view.closeDialog(cx) })),
@@ -47,7 +49,8 @@ export const setupChip = (view, t, kind) => button(t, {
 export function runningList(view, t, card, pick, kind = "link") {
   const has = (c, a) => linksOf(c).some((s) => s.terminal && address(view.space, s.terminal) === a.address);
   const own = kind === "helper" ? card : { session: card.session };
-  const list = agents().filter((a) => a.space === view.space.id && !has(own, a));
+  const kanban = view.board.agent?.terminal && address(view.space, view.board.agent.terminal); // it can't have a card
+  const list = agents().filter((a) => a.space === view.space.id && a.address !== kanban && !has(own, a));
   if (!list.length) return small(t, "No other agent is running in this space.");
   const holder = (a) => view.board.cards.find((c) => c.id !== card.id && c.column !== "done" && has(c, a));
   return v_flex().id("kb-running").gap(1).max_h(220).overflow_y_scroll().children(list.map((a) => {

@@ -28,8 +28,10 @@ started is kept first by the count in the sidebar (below), so without that block
   session, go on in its session, use one that is running, or do it yourself. It also warns when another card
   is being worked on in the same project folder, and offers a new git worktree (the branch is shown on
   the card, and Accept merges it, see below). Work sessions open behind the board.
-- **Sessions** (top right) sets the model, effort and permissions, separately for planning and for work.
-  The same choices are in the start dialog. They are kept for the next time; Default is what your Claude
+- **Agent** (top right) opens the Kanban agent, a Claude chat beside the board that does with the cards what
+  you ask in plain words. See "The Kanban agent" below.
+- **Sessions** (top right) sets the model, effort and permissions, separately for planning, for work and for the
+  Kanban agent. The first two are also in the start dialog. They are kept for the next time; Default is what your Claude
   Code settings say. A running session keeps the settings it was started with.
 - **Link a running session** in a card gives it to an agent that is already working in the space, and
   tells it to plan or do the card. A session has one unfinished card at a time. A board works only with
@@ -54,6 +56,8 @@ started is kept first by the count in the sidebar (below), so without that block
 - **Deleting a card** (trash) that has sessions opens the same list first, in any column; nothing is ticked
   unless the card is in Done. You can delete the card with its ticked sessions, or only the card. A card whose
   sessions failed to delete is not deleted.
+- **In a narrow board** the buttons at the top have only their icons, and an open card takes the place of the
+  columns until you close it.
 - **Keys:** `n` new idea, `/` search, Esc closes one thing at a time, Ctrl-Enter confirms a long text.
 
 **The count in the sidebar** shows how many cards are in Review and Stuck, over all spaces and machines.
@@ -144,9 +148,24 @@ ones (their files only: the board ends them first). Agents are refused all of it
 
 ### The Kanban agent
 
-A board can have one session that may use all of it, so that you can say what you want in plain words. There is
-no button for it yet: `kanban board agent --terminal T` in a terminal of the space sets it (T is the terminal's
-address, such as t7), `kanban board agent` shows it and `kanban board agent --clear` takes it away.
+A Claude Code session in a terminal right of the board, in the board's tab, one for each space. You say what you
+want and watch the cards change.
+
+- **The Agent button** opens it, hides it and shows it again. Hidden, it keeps running, and the button says
+  "Working", "Waiting for you" or "Needs you". It keeps the width you gave it. When it was closed (`/exit`, or
+  the pane), the button resumes the same conversation; `/clear` starts a fresh one. A hidden chat ends when you
+  close its space.
+- **It acts only when you ask**, and a request is enough: "accept 4" and "delete 7" are done without a second
+  question. It asks, with a dialog, when it isn't clear what you mean or when there is something to choose.
+- **Organize:** "move 4 to Tasks" is done at once. For "organize the board" it lists the changes with a reason each,
+  and you tick the ones to make.
+- **Review:** "is 4 good?" It looks at the diff of the card's branch and runs the project's tests, and says for each step whether
+  it is done, what is wrong, and whether it would accept. It has no tools to edit files.
+- **Plan and do:** "plan 4" and "do 4" open that card's own session, as the board's buttons do.
+- Claude asks for permission to run git and the tests as your Claude settings say, or as you choose in Sessions.
+  `kanban` never asks.
+
+How it works, and what the command lets it do:
 
 - It uses `kanban board` on the board of its own space only. It has no card; `kanban` shows it the board and what
   it can do. Every other agent, also one that it starts, still sees only its own card.
@@ -161,6 +180,8 @@ address, such as t7), `kanban board agent` shows it and `kanban board agent --cl
 - Deleting a card in Done erases the sessions that the board would tick. In another column only the card goes.
 - It stays the Kanban agent after `/clear`, and when it is resumed in another terminal. Its own conversation is
   never erased with a card.
+- `kanban board agent` shows which session it is. `kanban board agent --terminal T` makes a running session the agent
+  (T is the terminal's address, such as t7), and `--clear` takes it away.
 
 ### Postponed ideas: `/idea`
 
@@ -221,6 +242,7 @@ doesn't move, `~/.config/herdr-app/data/kanban/boards/.hook-error` has the last 
 | `tabs.js` | finds, opens and leaves the board's tab, and keeps it first |
 | `waiting.js` | the count in the sidebar and its list |
 | `store.js` | reads the board and runs the `kanban` command |
+| `chat.js` | the Kanban agent's chat: opening, hiding, showing and resuming it |
 | `requests.js` | carries out what the Kanban agent asks for: planning, starting, resuming, accepting, deleting |
 | `session.js` | starts, resumes, links and talks to the session of a card |
 | `sessions.js` | the list of a card's sessions, and ending and erasing the chosen ones |
@@ -236,7 +258,8 @@ Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the m
 folder as origin), `tests/kanban/test_sessions.py` (the sessions of a card and erasing them, in a temporary
 Claude folder, never the real one), `tests/kanban/test_helpers.py` (helpers, children and waiting for them), `tests/kanban/test_own_card.py` (parts of
 the description, steps and `--json`), `tests/kanban/test_agent.py` (the Kanban agent and its requests),
-`tests/kanban/requests.test.cjs` (how the mod carries them out) and `tests/kanban/install.test.cjs` (its installer).
+`tests/kanban/requests.test.cjs` (how the mod carries them out), `tests/kanban/chat.test.cjs` (its chat and
+the narrow board) and `tests/kanban/install.test.cjs` (its installer).
 
 ## License
 

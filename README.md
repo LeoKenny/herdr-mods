@@ -86,8 +86,9 @@ What is still not verified or not done:
   not open, no layout, an unknown option).
 - **Installers on a real machine.** Each installer is tested in a sandbox. Only `kanban`'s has been run
   for real, on winkenny (WSL; linux-kenny on Tailscale) and duat.
-- **`kanban` with the real Claude.** Planning and working on a card were tried with it outside Herdr.
-  Starting and messaging sessions from the board were tried with a stand-in for Claude.
+- **`kanban` with the real Claude.** The Kanban agent, and a card that it started and accepted, were tried with it in
+  a second Herdr on a test board. The other ways to start and message sessions were tried with a stand-in for Claude,
+  and the Kanban agent's chat was not tried on a space of another machine.
 - **`upstream/update.sh`** is tested against a local stand-in for upstream, not GitHub.
 - **Licences.** `filetree`, `file-icons` and the session-bar Claude plugin come from cybertron288's
   MIT repository (kept as MIT, with file-icons under Apache-2.0 because its marketplace notice says

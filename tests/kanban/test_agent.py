@@ -61,6 +61,18 @@ class Record(Agent):
         self.assertIsNone(self.board("agent", "--clear"))
         self.assertIn("is the user's", self.no("ls"))
 
+    def test_saved_says_whether_it_can_be_resumed(self):
+        self.set_agent()
+        self.assertFalse(self.board("agent")["saved"], "nothing was said yet")
+        folder = os.path.join(self.claude, "projects", "-w")
+        os.makedirs(os.path.join(folder, A), exist_ok=True)
+        self.assertFalse(self.board("agent")["saved"], "its folder is not the conversation")
+        open(os.path.join(folder, A + ".jsonl"), "w").close()
+        self.assertTrue(self.board("agent")["saved"])
+        self.assertNotIn("saved", self.board("ls")["agent"], "it isn't kept in the board")
+        self.board("agent", "--terminal", "t5")
+        self.assertFalse(self.board("agent")["saved"], "no conversation is known")
+
     def test_one_per_space_and_a_session_is_the_agent_of_one(self):
         self.set_agent()
         self.board("agent", "--terminal", "t2", "--session", B)
@@ -138,6 +150,8 @@ class WholeBoard(Agent):
         text = self.agent()
         self.assertIn("#1 Fix login", text)
         self.assertIn("kanban board start N", text)
+        for rule in ("Act only when the user asks", "AskUserQuestion", "- Organize", "- Review", "- Plan or do a card"):
+            self.assertIn(rule, text)
         self.assertEqual(json.loads(self.agent("--json"))["cards"][0]["id"], 1)
         self.assertIn("no card of your own", self.agent("step", "add", "x", ok=False))
 

@@ -13,6 +13,7 @@ import { spaces, panes, agents, terminals, home, theme, settings, props, run, cl
 import {
   COLUMNS, DONE_DAYS, STATES, columnCards, columnName, progress, folderName, dropBefore, place, noteFor,
   sessionState, linkState, helpersNow, keyOf, setupText, sameFolder, placeOf, asksToStart, startHow, address, args, acceptsNow, workLine, noteOf, ticksAtFirst, hasSessions, canDeleteSessions,
+  COLUMN_MIN, GAP, fit,
 } from "./board.js";
 import { BOARDS, loadBoard, change, acceptCard } from "./store.js";
 import { icon, iconButton, button, bar, field, tint, dialog } from "./ui.js";
@@ -22,14 +23,13 @@ import { setupDialog, startDialog } from "./start.js";
 import { sessionsDialog, loadSessions, rowState, eraseTicked } from "./sessions.js";
 import { activeSpace, activeTab, boardPane, cameFrom, wanted, keepFirst, toggleBoard } from "./tabs.js";
 import { serveRequests, lookAgain } from "./requests.js";
+import { chatHere, toggleChat, keepWidth, endHidden } from "./chat.js";
 import { Counter, WaitingList, recount } from "./waiting.js";
 
 const POLL_REMOTE = 5_000; // another machine's folder can't be watched
 const DRAG_FROM = 6;       // px the pointer moves before a press becomes a drag
 const UNDO = 5_000;        // to take back a move that starts the work
-const COLUMN_MIN = 222;
 const STRIP = 44;          // an empty column when the window is narrow
-const GAP = 10;
 
 const zoom = () => settings()?.zoom || 1;
 
@@ -83,6 +83,8 @@ export default class Kanban extends View {
     this.opening = new Set(); // cards whose session is being opened
     this.held = new Set();    // cards whose message hc holds while the user types in its session
     this.shown = false;   // the board's tab is the one on screen
+    this.beside = false;  // the Kanban agent's chat is in the board's tab
+    this.chatBusy = false; // the Kanban agent's pane is being opened, shown or hidden
     this.pending = 0;     // changes on their way: what is read meanwhile is already old
     this.queue = Promise.resolve();
     this.width = 0;
@@ -117,6 +119,7 @@ export default class Kanban extends View {
     if (this.launcher || this.part) return;
     this.finishEdit(cx); // typed text isn't lost when the board closes over it
     for (const s of this.soon.splice(0)) this.putBack(s, cx); // nobody would start it any more
+    await endHidden(this, cx);
     await this.queue;
   }
 
@@ -133,6 +136,10 @@ export default class Kanban extends View {
     serveRequests(cx);
     // A tab with only a mod gets no keyboard when it is selected.
     if (appeared && !this.typing() && boardPane(space)?.focused) this.handle.focus();
+    // Nor when the chat beside it goes, hidden or ended.
+    const beside = shown && this.chat().where === "beside";
+    if (this.beside && !beside && shown && !this.typing() && boardPane(space)?.focused) this.handle.focus();
+    this.beside = beside;
     if (space?.active && !shown) cameFrom.set(space.id, tab);
     if (space?.id !== this.space?.id) {
       if (this.space) this.openCard(null, cx);
@@ -149,7 +156,7 @@ export default class Kanban extends View {
     this.startDue(cx);
     if (this.board && wanted.has(space?.id)) this.openWanted(space, cx);
     // "Starting" ends with time, not with something Herdr would redraw for.
-    const states = shown && this.board ? this.board.cards.map((c) => [this.sessionState(c), ...(c.helpers ?? []).map((h) => this.linkState(h))]).join() : this.states;
+    const states = shown && this.board ? this.board.cards.map((c) => [this.sessionState(c), ...(c.helpers ?? []).map((h) => this.linkState(h))]).join() + this.chat().state : this.states;
     if (states !== this.states) cx.notify();
     this.states = states;
     if (space?.machine && shown && (appeared || Date.now() - this.readAt > POLL_REMOTE)) this.load(cx);
@@ -175,7 +182,8 @@ export default class Kanban extends View {
       if (error === this.error && JSON.stringify(board) === JSON.stringify(this.board)) return;
       this.board = board;
       this.error = error;
-      if (this.openId != null && !this.card(this.openId)) this.openCard(null, cx);
+      // Deleted elsewhere, maybe by the Kanban agent: the keyboard stays in the chat the user types in.
+      if (this.openId != null && !this.card(this.openId)) this.openCard(null, cx, !!boardPane(space)?.focused);
       cx.notify();
     });
   }
@@ -399,6 +407,26 @@ export default class Kanban extends View {
     return linkState(link, this.space, agents(), terminals());
   }
 
+  chat() {
+    return chatHere(this.space, this.board?.agent);
+  }
+
+  // The button of the Kanban agent.
+  toggleAgent(cx) {
+    if (this.chatBusy || !this.space || !this.board) return;
+    this.finishEdit(cx);
+    this.chatBusy = true;
+    cx.spawn(async (cx) => {
+      try { await toggleChat(this, cx); } catch (e) {
+        notify({ title: "Kanban agent", body: e?.message ?? String(e), level: "error" });
+      }
+      this.chatBusy = false;
+      this.load(cx);
+      cx.notify();
+    });
+    cx.notify();
+  }
+
   // Shows a session's tab. A child may run in none: Herdr then shows it over the board, and can keep it as a tab.
   goToSession(link) {
     if (!link?.terminal) return;
@@ -471,13 +499,13 @@ export default class Kanban extends View {
     this.adding = null;
   }
 
-  openCard(id, cx) {
+  openCard(id, cx, focus = true) {
     this.finishEdit(cx);
     this.newStep.set_value("");
     this.deleting = this.linking = false;
     this.taking = null;
     this.openId = id;
-    this.handle.focus();
+    if (focus) this.handle.focus();
     cx.notify();
   }
 
@@ -599,17 +627,17 @@ export default class Kanban extends View {
     const t = theme();
     const open = this.openId != null ? this.card(this.openId) : null;
     const wide = this.width / zoom();
-    const panel = open ? Math.min(430, Math.max(320, wide * 0.32)) : 0;
+    const { panel, columns, labels, name } = fit(wide, !!open);
     return v_flex().id("kanban").track_focus(this.handle).relative().size_full().min_h(0).bg(t.background).text_size(13).text_color(t.foreground)
-      .on_size_change((size, cx) => { this.width = size.width; cx.notify(); })
+      .on_size_change((size, cx) => { this.width = size.width; keepWidth(this); cx.notify(); })
       .on_key_down((e, cx) => this.key(e, cx))
       .when(!!this.drag, (el) => el
         .on_window_mouse_move((e, cx) => this.dragMove(e, cx))
         .on_window_mouse_up("left", (_e, cx) => this.dragEnd(cx)))
-      .child(this.header(t))
+      .child(this.header(t, labels, name))
       .child(
         h_flex().flex_1().min_h(0).items_stretch()
-          .child(this.error || !this.board ? this.message(t) : this.columns(t, wide - panel))
+          .when(columns, (el) => el.child(this.error || !this.board ? this.message(t) : this.columns(t, wide - panel)))
           .when(!!open, (el) => el.child(detail(this, t, open, panel))),
       )
       .when(!!this.drag?.live, (el) => el.child(this.ghost(t)))
@@ -621,16 +649,30 @@ export default class Kanban extends View {
       .when(!!this.sessionsDlg, (el) => el.child(sessionsDialog(this, t)));
   }
 
-  header(t) {
+  // In a narrow board the buttons have only their icons.
+  header(t, labels, name) {
+    const text = (label) => (labels ? { label } : { tip: label });
     return h_flex().flex_none().h(48).px(14).gap(10).items_center().border_b_1().border_color(t.border)
       .child(icon("board", 16, t.accent))
       .child(div().text_size(14).font_semibold().child("Kanban"))
-      .child(div().text_color(t.muted).truncate().child(this.space?.name ?? ""))
+      .when(name, (el) => el.child(div().min_w(0).text_color(t.muted).truncate().child(this.space?.name ?? "")))
       .when(!!this.space?.machine, (el) => el.child(div().text_size(11).text_color(t.dim).child(`on ${this.space.machine}`)))
       .child(div().flex_1())
-      .child(field(t).h(30).w(220).child(icon("search", 13, t.dim)).child(Input.new(this.search).flex_1().h_full().ml(6)))
-      .child(button(t, { id: "kb-sessions", label: "Sessions", name: "sliders", run: (cx) => this.openSetup(cx) }))
-      .child(button(t, { id: "kb-new", label: "New idea", name: "plus", run: (cx) => this.startAdding("ideas", cx) }));
+      .child(field(t).h(30).w(220).min_w(70).child(icon("search", 13, t.dim)).child(Input.new(this.search).flex_1().h_full().ml(6)))
+      .child(button(t, { id: "kb-sessions", ...text("Sessions"), name: "sliders", run: (cx) => this.openSetup(cx) }))
+      .child(button(t, { id: "kb-new", ...text("New idea"), name: "plus", run: (cx) => this.startAdding("ideas", cx) }))
+      .when(!!this.board, (el) => el.child(this.agentButton(t, labels)));
+  }
+
+  // Shows and hides the Kanban agent. While it is out of sight the button says how it is doing.
+  agentButton(t, labels) {
+    const { where, state } = this.chat();
+    const away = (where === "hidden" || where === "elsewhere") && state !== "idle" ? STATES[state] : null;
+    const says = this.chatBusy && (where === "none" || where === "closed") ? "Starting" : away?.text;
+    const tip = { none: "Open the Kanban agent: a Claude chat beside the board", closed: "Open the Kanban agent again, in the same conversation",
+      hidden: "Show the Kanban agent", beside: "Hide the Kanban agent; it keeps running", elsewhere: "Go to the Kanban agent" }[where];
+    return button(t, { id: "kb-agent", name: "chat", label: labels ? (says ? `Agent · ${says}` : "Agent") : undefined, tip: says && !labels ? `${tip} (${says})` : tip,
+      on: where === "beside" || !!away, color: away ? away.color(t) : where === "beside" ? t.accent : t.muted, run: (cx) => this.toggleAgent(cx) });
   }
 
   message(t) {
