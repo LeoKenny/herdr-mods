@@ -242,6 +242,7 @@ class Store:
         self.folder = folder
         self.launches = launches  # False in `kanban launch` itself, which looks again when it is done
         self.due = set()  # the spaces where a saved change lets a card start or catch up
+        self.finished = []  # the cards that a saved change took to Done: what start_close() is given
 
     def path(self, space):
         if not re.fullmatch(r"[A-Za-z0-9_-]+", space):
@@ -259,6 +260,8 @@ class Store:
         finally:
             while self.due:
                 start_launch(self.due.pop())
+            while self.finished:
+                start_close(*self.finished.pop())
 
     def load(self, space):
         """The space's board, or an empty one that isn't saved yet."""
@@ -304,6 +307,7 @@ class Store:
         import tempfile
 
         path = self.path(board["space"]["id"])
+        finished_now = entered_done(self.load(board["space"]["id"]), board)
         settle_needs(board)
         fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=self.folder)
         try:
@@ -317,6 +321,7 @@ class Store:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp)
             raise
+        self.finished += [(board["space"]["id"], *card) for card in finished_now]
         if self.launches and is_due(board):
             self.due.add(board["space"]["id"])
 
@@ -2894,6 +2899,123 @@ def catch_up(store, space, card_id, due):
                 settle_asks(board, card)
 
 
+# --- Closing the sessions of a card that is Done --------------------------------------------------
+#
+# Store.save() sees that a card entered Done, however it did, and starts `kanban close SPACE CARD MOVED`: a
+# detached process like `kanban launch`. It ends the terminals of the card's idle sessions, and Herdr closes
+# the tab of a terminal that ends. Nothing is erased, so each session can be resumed.
+
+SETTLES_IN = 60  # seconds; the session whose Stop hook moved the card reports for a moment more that it works
+
+
+def entered_done(before, board):
+    """The cards that are in Done now and weren't, as (id, moved), if a session of theirs may be open."""
+    was = {c["id"]: c["column"] for c in before["cards"]}
+    return [(c["id"], c["moved"]) for c in board["cards"]
+            if c["column"] == "done" and was.get(c["id"], "done") != "done" and any(s.get("terminal") for s in card_sessions(c))]
+
+
+def start_close(space, card_id, moved):
+    import subprocess
+
+    subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "close", space, str(card_id), moved],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, cwd="/")
+
+
+def run_close(space, card_id, moved):
+    try:
+        Closing(Store(boards_folder()), space, int(card_id), moved).run()
+    except Exception as e:
+        report(e)
+
+
+class Closing:
+    """Closes the idle sessions of a card for as long as it stays in Done: `moved` is when it got there."""
+
+    def __init__(self, store, space, card_id, moved):
+        self.store, self.space, self.card_id, self.moved = store, space, card_id, moved
+        self.own = {}  # the terminals of the card's sessions, with the conversations it had in each
+
+    def card(self):
+        card = card_of(self.store.load(self.space), self.card_id)
+        return card if card and card["column"] == "done" and card["moved"] == self.moved else None
+
+    def state(self, terminal):
+        """What the card's session in a terminal is doing; None when it isn't there, or has to stay."""
+        sid = session_in(terminal).get("id")
+        if not sid or sid not in self.own.get(terminal, ()):
+            return None  # it ended, or something else runs there by now
+        boards = self.store.load_all()
+        if holder_of(boards, self.space, self.card_id, sid) or any(is_agent(b, terminal, sid) for b in boards):
+            return None
+        for b in boards:  # linked by hand to another card, which hasn't heard of its conversation yet
+            if any(not x.get("id") and x.get("terminal") == terminal for c in b["cards"] if c["column"] != "done" for x in links(c)):
+                return None
+        return terminal_state(hc("get", terminal))
+
+    def idle(self, terminal):
+        return self.state(terminal) in ("idle", "done")
+
+    def ends_too_much(self, terminal, parents, closing):
+        """Whether an agent that has to stay would end with a terminal: what was started from it ends, too."""
+        for child in [t for t, parent in parents.items() if parent == terminal]:
+            info = hc("get", child)
+            if info.get("die_with_parent") is False:
+                continue
+            is_agents = bool(terminal_state(info) or session_in(child))
+            if (is_agents and not (child in closing and self.idle(child))) or self.ends_too_much(child, parents, closing):
+                return True
+        return False
+
+    def run(self):
+        card = self.card()
+        if not card:
+            return
+        off = {u.get("id") for u in card.get("unlinked") or []}  # the user took these off the card
+        for s in card_sessions(card):
+            if s.get("terminal") and s.get("id") and s["id"] not in off:
+                self.own.setdefault(s["terminal"], set()).add(s["id"])
+        # Only the session whose own end moved the card may still settle. Any other one that works stays open.
+        move = next(h for h in reversed(card["history"]) if h["from"] != h["to"])
+        settling = (card.get("session") or {}).get("terminal") if move["by"] == "hook" else None
+        states = {t: self.state(t) for t in self.own}
+        closing = {t for t, state in states.items() if state in ("idle", "done")}
+        if states.get(settling) != "working":
+            settling = None
+        end = time.monotonic() + SETTLES_IN
+        while closing or settling:
+            if settling:
+                state = self.state(settling)
+                if state in ("idle", "done"):
+                    closing.add(settling)
+                if state != "working" or time.monotonic() > end:
+                    settling = None
+            parents = {t.get("address"): t.get("parent") for t in hc("ls", "--all").get("terminals") or [] if t.get("state") == "live"}
+            # The outermost first: the end of a child is told to its parent, which would go to work again.
+            for terminal in sorted(closing, key=lambda t: len(above(t, parents))):
+                if settling and (settling in above(terminal, parents) or terminal in above(settling, parents)):
+                    continue
+                if terminal in parents and self.idle(terminal) and not self.ends_too_much(terminal, parents, closing):
+                    if not self.card():
+                        return
+                    with contextlib.suppress(Refused):
+                        hc_do("kill", terminal)
+                closing.discard(terminal)
+            if settling:
+                time.sleep(1)
+            if not self.card():
+                return
+
+
+def above(terminal, parents):
+    """The terminals that a terminal comes from, the nearest first."""
+    found = []
+    while (terminal := parents.get(terminal)) and terminal not in found and len(found) < DEEPEST:
+        found.append(terminal)
+    return found
+
+
 def report(e):
     with contextlib.suppress(OSError):
         with open(os.path.join(boards_folder(), ".hook-error"), "w", encoding="utf-8") as f:
@@ -3280,6 +3402,8 @@ def main():
         return run_watch(*sys.argv[2:])
     if sys.argv[1:2] == ["launch"] and len(sys.argv) == 3:  # started by a change of a board
         return run_launch(sys.argv[2])
+    if sys.argv[1:2] == ["close"] and len(sys.argv) == 5:  # the same
+        return run_close(*sys.argv[2:])
     args = parser().parse_args()
     store = Store(boards_folder())
     as_json = args.json

@@ -46,6 +46,8 @@ started is kept first by the count in the sidebar (below), so without that block
 - **Review** cards have Accept and Send back. A card sent back goes to the top of Tasks.
 - **Accept** is your permission to merge and push the card's work, and it's what cleans the work up
   (see "Accept" below). Dragging a card from Review to Done does the same.
+- **Entering Done closes the card's sessions**, however the card gets there: Claude ends and its tab closes. See
+  "Sessions of a card that is Done" below.
 - **Done** shows the last 7 days; a button shows the rest. A card in Done has **Delete card** on its
   tile (it shows the list below first when the card has sessions, else deletes the card at once), and
   **Delete sessions** on its tile and in its panel while it has a session that can be deleted: not when it
@@ -170,8 +172,8 @@ and its worktree). It reads git only; nothing is pushed except to delete the car
 | No branch written, project is a git repository | A dialog: "Let Claude check" (back to Executing, its session looks for the work) or "Just accept" |
 | Project isn't a git repository, or no project | Done, as before |
 
-Claude locks the worktree it was started in while it runs. Accept removes merged work all the same: the
-session stays open, but its folder is gone. A worktree you locked yourself is kept: Accept says so, and
+Claude locks the worktree it was started in while it runs. Accept removes merged work all the same, and the
+session closes with the card. One that is still working stays open, but its folder is gone. A worktree you locked yourself is kept: Accept says so, and
 the card stays in Review.
 
 A card in Executing with the merging note:
@@ -183,6 +185,26 @@ A card in Executing with the merging note:
   merged, pushed and cleaned up, otherwise to Stuck with its last message.
 - The note stays while the card is Stuck or the session goes on. Moving the card to another column takes
   it away; a drag to Done accepts it as it is.
+
+## Sessions of a card that is Done
+
+When a card enters Done (Accept, a drag, the Kanban agent, or a finished merge), its idle sessions close by
+themselves: the main one, helpers, the one that planned it, and those you linked by hand. That also works while
+Herdr is closed. Nothing is erased: the conversations and the card's list of sessions stay, so
+`claude --resume ID` opens one again, and **Delete sessions** works as before.
+
+These stay open:
+
+- A session that is working or waiting for an answer from you. It isn't closed later either. Only the session that
+  just finished the merge gets up to a minute to end its message.
+- A session that another unfinished card holds, and a board's Kanban agent.
+- A session that you unlinked from the card.
+- A session from which one of these was started, because that one would end with it.
+- A terminal where Claude has ended, or where something else runs by now.
+
+Any other program that a session started in a terminal of its own, such as a server, ends with the session, unless it
+was started with `--outlive-parent`. Moving the card out of Done stops the closing, but opens nothing again. Cards that
+were in Done before this existed keep their open sessions.
 
 ## The `kanban` command
 

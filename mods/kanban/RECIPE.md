@@ -142,6 +142,25 @@ when it next changes the card.
   the question of a helper that isn't blocked any more. It ends when there is nothing to wait for.
 - Without herdr-core every helper counts as closed, and the card moves as if it had none.
 
+## Closing the sessions of a card in Done
+
+- `Store.save()` compares the board with the file it replaces (`entered_done()`), so every way into Done counts, and
+  nothing about it is kept on the card. The lock's end starts `kanban close SPACE CARD MOVED`, a detached process
+  like `kanban launch`: the hook has only ten seconds, and Herdr may be closed. The mod has no part in it.
+- `Closing` looks at the card again before each `hc kill`. It stops when the card isn't in Done any more, or came
+  back there since (`moved` differs).
+- `state()` answers only for a terminal whose foreground Claude is a conversation of the card (`session_in()`), and
+  that no other unfinished card and no Kanban agent holds. Only `idle` and `done` are closed.
+- What works at the first look stays open. The exception is the main session when the hook moved the card: it reports
+  `working` until its Stop hooks have ended, so it is looked at again for `SETTLES_IN` seconds.
+- herdr-core ends the children of a terminal with it, unless they were started with `--outlive-parent`
+  (`die_with_parent` in `hc get`). `ends_too_much()` keeps a terminal whose child is an agent that has to stay. The
+  outermost terminals go first: herdr-core types a note into the parent of a child that ends, and an idle parent
+  would go to work again.
+- Checked with throwaway terminals (hc 0.1.23): `hc kill` closes the tab in Herdr, for a session started by the board
+  and for a shell with Claude in it. A terminal with `--keep` isn't recovered after it. The detached process
+  survives the end of the terminal whose hook started it.
+
 ## Sessions and erasing them
 
 - `keep_session()` in the command records the linked sessions in `sessions` wherever a link changes: a
