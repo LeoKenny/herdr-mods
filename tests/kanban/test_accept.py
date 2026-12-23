@@ -65,6 +65,21 @@ class Repo(Case):
         if push_branch:
             git(self.worktree, "push", "-q", "origin", "feat")
 
+    def commit_on_main(self, folder=None, push=True):
+        """Work committed straight on main, with the card naming main as its branch and its target."""
+        folder = folder or self.project
+        with open(os.path.join(folder, "direct.txt"), "w") as f:
+            f.write("direct\n")
+        git(folder, "add", "direct.txt")
+        git(folder, "commit", "-q", "-m", "straight on main")
+        if push:
+            git(folder, "push", "-q", "origin", "main")
+        self.board("edit", 1, "--branch", "main", "--target", "main", "--worktree", folder)
+
+    def assert_main_is_kept(self):
+        self.assertTrue(has_ref(self.project, "refs/heads/main"))
+        self.assertIn("main", git(self.origin, "branch", "--list", "main").stdout)
+
     def accept(self, *extra, ok=True):
         return self.board("accept", 1, *extra, ok=ok)
 
@@ -164,6 +179,51 @@ class Accepting(Repo):
         self.accept()
         self.assertEqual(self.column(), "done")
         self.assertEqual(git(self.origin, "branch", "--list", "dev").stdout.strip(), "", "nothing is pushed")
+
+    def test_committed_straight_on_the_target_and_pushed_is_done_and_nothing_is_deleted(self):
+        self.commit_on_main()
+        self.accept()
+        self.assertEqual(self.column(), "done")
+        self.assert_main_is_kept()
+        self.assertTrue(os.path.exists(os.path.join(self.project, "direct.txt")))
+        self.assertTrue(os.path.exists(self.worktree))
+
+    def test_committed_straight_on_the_target_but_not_pushed_goes_back(self):
+        self.commit_on_main(push=False)
+        self.accept()
+        self.assertEqual(self.column(), "executing")
+        self.assertEqual(self.card()["merging"], "main on origin doesn't have its commits")
+        self.assert_main_is_kept()
+
+    def test_committed_straight_on_a_target_that_is_not_on_origin_is_done(self):
+        git(self.project, "checkout", "-q", "-b", "dev")
+        self.write_work(branch="dev", target="dev")
+        self.accept()
+        self.assertEqual(self.column(), "done")
+        self.assertTrue(has_ref(self.project, "refs/heads/dev"))
+
+    def test_the_target_in_a_linked_worktree_is_done_and_the_folder_and_its_new_files_are_kept(self):
+        git(self.project, "checkout", "-q", "-b", "other")
+        tree = os.path.join(self.tmp.name, "main-tree")
+        git(self.project, "worktree", "add", "-q", tree, "main")
+        self.commit_on_main(folder=tree)
+        with open(os.path.join(tree, "notes.md"), "w") as f:
+            f.write("not committed\n")
+        self.accept()
+        self.assertEqual(self.column(), "done")
+        self.assertTrue(os.path.exists(os.path.join(tree, "notes.md")))
+        self.assert_main_is_kept()
+
+    def test_a_session_on_the_target_is_told_to_push_and_to_delete_nothing(self):
+        self.commit_on_main(push=False)
+        self.accept()
+        self.board("link", 1, "--terminal", "t1", "--session", A)
+        out = self.agent_says()
+        self.assertIn("The user accepted this card", out)
+        self.assertIn("committed straight on main", out)
+        self.assertIn("git push origin main", out)
+        for command in ("branch -D", "push origin --delete", "worktree remove"):
+            self.assertNotIn(command, out)
 
     def test_uncommitted_changes_go_back_and_are_kept(self):
         self.write_work()
@@ -297,6 +357,22 @@ class Hooked(Repo):
         self.assertEqual(card["column"], "done")
         self.assertEqual(card["history"][-1]["by"], "hook")
         self.assertIsNone(card["merging"])
+
+    def test_work_on_the_target_that_is_pushed_after_the_accept_is_done_at_the_stop(self):
+        self.commit_on_main(push=False)
+        self.accept()
+        self.board("link", 1, "--terminal", "t1", "--session", A)
+        git(self.project, "push", "-q", "origin", "main")
+        card = self.hook(STOP)
+        self.assertEqual(card["column"], "done")
+        self.assertIsNone(card["merging"])
+        self.assert_main_is_kept()
+
+    def test_work_on_the_target_that_is_still_not_pushed_is_stuck(self):
+        self.commit_on_main(push=False)
+        self.accept()
+        self.board("link", 1, "--terminal", "t1", "--session", A)
+        self.assertEqual(self.hook(STOP)["column"], "stuck")
 
     def test_a_stop_with_the_work_still_there_is_stuck_with_the_last_message(self):
         self.back_with_the_mark()

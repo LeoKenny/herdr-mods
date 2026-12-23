@@ -43,7 +43,9 @@
   a card's work and Done, and `clean_up()` deletes the branch and worktree. The hook (`finish()`) and
   Accept both use `work_problems()`, so the rule is in one place. `main.js` `accept()` calls
   `board accept` through `store.js` `acceptCard()`, starts or resumes the session, and asks about a card
-  with no branch (`acceptDialog()`).
+  with no branch (`acceptDialog()`). Work committed straight on the target (branch == target) has
+  nothing to merge or clean up: `work_problems()` only asks that the target is there and pushed, and
+  `merging_text()` tells the session to push it and delete nothing.
 
 ## A board's file
 
@@ -254,6 +256,9 @@ when it next changes the card.
 - `work_problems()` judges "merged" by the branch's commit when the branch exists, else by `work.tip`.
   Accept writes `tip` before it judges, and `kanban edit --branch` writes it too; the session is told to
   write it again before it deletes the branch.
+- A card can name the same branch as branch and target (committed straight on main). `clean_up()` must
+  return before it does anything then: it would delete main on origin, a linked worktree of main and
+  main itself. It has its own return, so don't rely on `work_problems()` to keep such a card from it.
 
 ## Checks
 

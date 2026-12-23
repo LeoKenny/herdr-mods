@@ -163,12 +163,15 @@ open card lists them all: go to one, unlink it, or make it the main one (the sta
 
 Accept says the work is finished, and it is the permission to merge and push it. The command decides
 what happens, from the git work the session wrote on the card (its branch, the branch it merges into,
-and its worktree). It reads git only; nothing is pushed except to delete the card's branch on origin.
+and its worktree). It reads git only; nothing is pushed except to delete the card's branch on origin,
+and the target's branch is never deleted.
 
 | The card's work | What happens |
 |---|---|
 | Merged into its target and the target is on origin, nothing left in the worktree but caches | The worktree, the branch here and the branch on origin are deleted; the card goes to Done |
 | Not merged, or the target on origin lacks its commits, or uncommitted or new files, or ignored files that aren't caches | Back to Executing with a "Merging" note saying why; the session is told to finish it |
+| Committed straight on the target (branch and target are the same), and the target is on origin if origin has it | The card goes to Done. Nothing is deleted, neither a branch nor a folder, and uncommitted or new files don't hold it |
+| Committed straight on the target, and the target on origin lacks its commits | Back to Executing with a "Merging" note; the session is told to push the target and delete nothing |
 | No branch written, project is a git repository | A dialog: "Let Claude check" (back to Executing, its session looks for the work) or "Just accept" |
 | Project isn't a git repository, or no project | Done, as before |
 
