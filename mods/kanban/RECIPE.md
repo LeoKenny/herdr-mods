@@ -88,6 +88,9 @@ when it next changes the card.
 - `hc send --if` compares herdr-core's status, not Herdr's, and knows only idle and working. The core
   says `done` for an agent that finished while nobody looked, even when Herdr says `idle`, so `tell()`
   reads the core's status (`hc get`) and sends a `done` one without `--if` (`sendCheck()`).
+- `hc send` holds the text while the person types in that terminal, until `draft_wait` after their last
+  key (`~/.config/herdr-core/config.toml`, default 60 s). A send normally takes about a second, so one
+  that takes over 3 s shows as "held" on the card (`awaitSend()`). `hc keys` doesn't count as typing.
 - "Starting" ends with time, so `follow()` compares the sessions' states and redraws.
 - `--allowedTools=` needs the `=`: without it, Claude takes the first message for another tool.
 - `CLAUDECODE` is unset before running the command, since Herdr may have been started by an agent.

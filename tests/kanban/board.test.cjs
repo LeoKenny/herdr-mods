@@ -6,11 +6,11 @@ const { load, mod } = require("../support/load.cjs");
 
 const { COLUMNS, STATES, readBoard, localId, matches, columnCards, dropBefore, place, noteFor, progress, folderName, ago, args,
   canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart, waitingGroups, acceptsNow, workLine, noteOf,
-  keyOf, hasSessions, canDeleteSessions, ticksAtFirst, sendCheck, hcError } = load(
+  keyOf, hasSessions, canDeleteSessions, ticksAtFirst, sendCheck, hcError, awaitSend } = load(
   mod("kanban", "board.js"),
   ["COLUMNS", "STATES", "readBoard", "localId", "matches", "columnCards", "dropBefore", "place", "noteFor", "progress", "folderName", "ago", "args",
     "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart", "waitingGroups", "acceptsNow", "workLine", "noteOf",
-    "keyOf", "hasSessions", "canDeleteSessions", "ticksAtFirst", "sendCheck", "hcError"],
+    "keyOf", "hasSessions", "canDeleteSessions", "ticksAtFirst", "sendCheck", "hcError", "awaitSend"],
 );
 
 const NOW = Date.parse("2026-12-22T12:00:00Z");
@@ -299,4 +299,22 @@ test("a failed hc send is told by its JSON error's message, else its last line",
   assert.equal(hcError("warning\nno such terminal\n"), "no such terminal");
   assert.equal(hcError(""), "");
   assert.equal(hcError(undefined), "");
+});
+
+test("a send that takes longer than the wait is shown as held until it ends", async () => {
+  const seen = [];
+  const later = (value) => new Promise((ok) => setTimeout(() => ok(value), 30));
+  const never = () => new Promise(() => {});
+  const soon = () => new Promise((ok) => setTimeout(ok, 5));
+  assert.equal(await awaitSend(Promise.resolve({ code: 0 }), never, (on) => seen.push(on)).then((r) => r.code), 0);
+  assert.deepEqual(seen, [], "a quick send is never held");
+  assert.equal((await awaitSend(later({ code: 0 }), soon, (on) => seen.push(on))).code, 0);
+  assert.deepEqual(seen, [true, false]);
+  seen.length = 0;
+  await assert.rejects(awaitSend(new Promise((_ok, no) => setTimeout(() => no(new Error("gone")), 30)), soon, (on) => seen.push(on)), /gone/);
+  assert.deepEqual(seen, [true, false], "held ends also when the send fails");
+});
+
+test("a held message has its own words on the card", () => {
+  assert.equal(STATES.held.text, "Waits until you stop typing");
 });

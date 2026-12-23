@@ -80,6 +80,7 @@ export default class Kanban extends View {
     this.allDone = false;
     this.states = "";     // of the cards' sessions, as last drawn
     this.opening = new Set(); // cards whose session is being opened
+    this.held = new Set();    // cards whose message hc holds while the user types in its session
     this.shown = false;   // the board's tab is the one on screen
     this.pending = 0;     // changes on their way: what is read meanwhile is already old
     this.queue = Promise.resolve();
@@ -392,7 +393,7 @@ export default class Kanban extends View {
   // ----------------------------------------------------------------------------- the card's session
 
   sessionState(card) {
-    if (this.opening.has(card.id)) return "starting";
+    if (this.opening.has(card.id)) return this.held.has(card.id) ? "held" : "starting";
     return sessionState(card, this.space, agents(), terminals());
   }
 
@@ -411,12 +412,14 @@ export default class Kanban extends View {
       try {
         await saved;
         const card = this.card(id);
-        if (card && this.space?.id === space.id) await giveSession(space, card, how, cx);
+        const held = (on) => { if (on) this.held.add(id); else this.held.delete(id); cx.notify(); };
+        if (card && this.space?.id === space.id) await giveSession(space, card, how, cx, held);
       } catch (e) {
         notify({ title: `Kanban #${id}`, body: e?.message ?? String(e), level: "error" });
         if (back) this.putBack({ id, back }, cx);
       }
       this.opening.delete(id);
+      this.held.delete(id);
       this.load(cx);
       cx.notify();
     });
