@@ -9,6 +9,10 @@
 - **The hook** (`kanban hook`, in the same file) gets the events of every Claude session on standard input.
   `hook_event()` is the whole table of moves. `install.sh` adds it to `~/.claude/settings.json`; the events
   and their matchers are listed there.
+- **The `/idea` skill** (`services/kanban/skills/idea/SKILL.md`) runs with `context: fork` in the background.
+  Despite its name such a subagent does not see the conversation (checked with Claude Code 2.1.357, where
+  `agent: fork` isn't an agent either), but `CLAUDE_CODE_SESSION_ID` is still the session's. So it reads the
+  session's file with `kanban session-text`, whose format is Claude Code's own and can change.
 - **`tabs.js`** finds the board's tab in a space, opens it, and goes back from it.
 - **`store.js`** reads the board (the file here, `kanban board ls` on another machine) and runs
   `kanban board --json` for changes.
@@ -57,7 +61,7 @@ order of `cards` is the order inside each column. A card has:
 | `sessions` | every session the card has had, the current ones included: the same fields, `parent`, and `role` (`plan` while the card was in Ideas or Tasks, else `work`). Cards from before it have none: their `session` is the only one known. A session is known by its `id`, or by its `terminal` until it has one |
 | `work` | null, or `{ branch, target, worktree, tip }`: what the session wrote about its git work; `tip` is the branch's last commit as last seen, so a branch that is gone can still be judged |
 | `merging` | null, or why an accepted card is back in Executing (its work isn't merged, pushed and cleaned up yet) |
-| `createdBy`, `fromCard`, `created`, `moved`, `history` | `createdBy` is `you` or `agent`; `fromCard` is the card whose agent filed it |
+| `createdBy`, `fromCard`, `fromSession`, `created`, `moved`, `history` | `createdBy` is `you` or `agent`; `fromCard` is the card whose agent filed it, `fromSession` the id of the Claude session it was filed from; both can be null |
 
 Raise `VERSION` in the command and in `board.js` together when a change can't be read by the older one.
 A new field like `sessions` needs no new version: the old board is read as it is, and the command adds the field

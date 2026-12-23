@@ -333,6 +333,132 @@ class AgentSide(Case):
         idea = self.card(2)
         self.assertEqual((idea["column"], idea["createdBy"], idea["fromCard"], idea["project"], idea["session"]),
                          ("ideas", "agent", 1, self.home, None))
+        self.assertEqual(idea["fromSession"], A)
+        self.assertIn(f"From: card #1, session {A}", kanban.render(idea))
+
+    def test_an_idea_from_another_session(self):
+        self.linked()
+        self.agent("idea", "x", "--session", B)
+        self.assertEqual(self.card(2)["fromSession"], B)
+        self.assertIn("not the id of a Claude session", self.agent("idea", "y", "--session", "../x", ok=False))
+        self.assertEqual(len(self.board("ls")["cards"]), 2)
+
+    def test_the_users_cards_and_old_ones_come_from_nowhere(self):
+        card = self.board("add", "a")
+        self.assertIsNone(card["fromSession"])
+        del card["fromSession"], card["fromCard"]
+        self.assertNotIn("From:", kanban.render(card))
+
+
+class WithoutACard(Case):
+    """A session that no card is linked to files ideas on the board of its terminal's space."""
+
+    def setUp(self):
+        super().setUp()
+        spaces = {"t1": "sp1", "t9": "sp9"}
+        for name, fake in (("hc", lambda command, terminal, **_: {"labels": {"herdr.space": spaces[terminal]}} if terminal in spaces else {}),
+                           ("project_here", lambda: self.home)):
+            patch = mock.patch.object(kanban, name, fake)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_it_files_in_its_space(self):
+        self.board("add", "someone's", "--column", "executing", space="sp9")
+        self.assertIn("Filed #2 in Ideas: Later", self.agent("idea", "Later", "why", terminal="t9"))
+        card = self.card(2, space="sp9")
+        self.assertEqual((card["column"], card["fromCard"], card["fromSession"], card["project"], card["description"]),
+                         ("ideas", None, A, self.home, "why"))
+        self.assertIsNone(self.card(1, space="sp9")["session"])
+        self.assertIn("this session has no card", self.agent(terminal="t9", ok=False))
+
+    def test_the_board_of_its_card_comes_first(self):
+        self.board("add", "mine", space="sp2")
+        self.board("link", 1, "--terminal", "t9", space="sp2")
+        self.agent("idea", "x", terminal="t9")
+        self.assertEqual(self.order("ideas", space="sp2"), [1, 2])
+        self.assertEqual(self.order("ideas", space="sp9"), [])
+
+    def test_without_a_space_it_is_refused(self):
+        for command in (["idea", "x"], ["ideas"]):
+            self.assertIn("in no Herdr space", self.agent(*command, terminal="t5", ok=False))
+        self.assertFalse(os.path.exists(self.boards) and os.listdir(self.boards))
+
+    def test_the_titles_to_check_for_duplicates(self):
+        self.assertIn("no open cards", self.agent("ideas"))
+        self.board("add", "by the user", "--desc", "not shown")
+        self.board("add", "planned", "--column", "tasks")
+        self.board("add", "old", "--column", "done")
+        self.agent("idea", "of this one")
+        self.agent("idea", "finished")
+        self.board("move", 5, "done")
+        self.agent("idea", "of another", session=B)
+        self.assertEqual(self.agent("ideas").splitlines(), [
+            "#1 by the user · Ideas",
+            "#4 of this one · Ideas · from this session",
+            f"#6 of another · Ideas · from session {B}",
+            "#2 planned · Tasks",
+            "#5 finished · Done · from this session"])
+
+
+class ProjectHere(Case):
+    def test_a_worktree_or_folder_of_a_repository_is_its_main_checkout(self):
+        repo, tree = os.path.join(self.home, "repo"), os.path.join(self.home, "tree")
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q", repo], check=True)
+        subprocess.run([*git, "-C", repo, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        subprocess.run([*git, "-C", repo, "worktree", "add", "-q", tree], check=True, capture_output=True)
+        os.mkdir(os.path.join(repo, "sub"))
+        for here, project in ((tree, repo), (os.path.join(repo, "sub"), repo), (self.home, self.home)):
+            with mock.patch.object(os, "getcwd", lambda here=here: here):
+                self.assertEqual(os.path.realpath(kanban.project_here()), os.path.realpath(project))
+
+
+class SessionText(Case):
+    def write(self, *rows, session=A):
+        folder = os.path.join(self.home, ".claude", "projects", "-w")
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, session + ".jsonl"), "w", encoding="utf-8") as f:
+            f.writelines((row if isinstance(row, str) else json.dumps(row)) + "\n" for row in rows)
+
+    @staticmethod
+    def row(who, *content, **extra):
+        return {"type": who, "message": {"content": content[0] if isinstance(content[0], str) else list(content)}, **extra}
+
+    def test_what_was_said_and_not_what_tools_answered(self):
+        row = self.row
+        question = {"questions": [{"question": "Add a cache?", "options": [{"label": "Later", "description": "not in this change"}]}]}
+        self.write(
+            {"type": "mode"},
+            row("user", "fix it<system-reminder>\nhidden\n</system-reminder>"),
+            row("assistant", {"type": "thinking", "thinking": "hidden"}, {"type": "text", "text": "On it."},
+                {"type": "tool_use", "id": "1", "name": "Edit", "input": {"file_path": "/w/a.py", "new_string": "hidden"}}),
+            row("user", {"type": "tool_result", "tool_use_id": "1", "content": "hidden"}),
+            row("assistant", {"type": "tool_use", "id": "2", "name": "AskUserQuestion", "input": question}),
+            row("user", {"type": "tool_result", "tool_use_id": "2", "content": [{"type": "text", "text": '"Add a cache?"="Later"'}]}),
+            {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "and hurry"}},
+            row("user", "<command-name>/idea</command-name>\n<command-args>the cache</command-args>"),
+            row("user", "<task-notification><status>completed</status><result>Filed #3: Cache</result></task-notification>"),
+            row("user", "hidden", isMeta=True), row("user", "hidden", isCompactSummary=True), row("user", "hidden", isSidechain=True),
+            '{"type": "user", "mess')
+        self.assertEqual(self.agent("session-text"), "\n".join([
+            "Page 1 of 1", "", "User: fix it", "Claude: On it.", "Claude: [Edit] /w/a.py",
+            "Claude: Asks: Add a cache?", "  - Later: not in this change", 'Answer: "Add a cache?"="Later"',
+            "User: and hurry", "User: /idea the cache", "Background: Filed #3: Cache", ""]))
+
+    def test_the_newest_page_comes_first(self):
+        self.write(*(self.row("user", f"message {i} " + "x" * 1000) for i in range(60)))
+        first, last = self.agent("session-text"), self.agent("session-text", 3)
+        self.assertIn("Page 1 of 3; `kanban session-text 2` has", first)
+        self.assertLess(first.index("message 58 "), first.index("message 59 "))
+        self.assertIn("message 0 ", last)
+        self.assertLess(len(first), 26000)
+        everything = first + self.agent("session-text", 2) + last
+        self.assertTrue(all(everything.count(f"message {i} ") == 1 for i in range(60)))
+        self.assertIn("no page 4", self.agent("session-text", 4, ok=False))
+
+    def test_a_session_that_is_not_here(self):
+        self.assertIn("isn't on this machine", self.agent("session-text", ok=False))
+        self.assertIn("not the id", self.agent("session-text", "--session", "*", ok=False))
 
 
 def ask(question, answer=None):

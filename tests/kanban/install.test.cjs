@@ -25,6 +25,29 @@ test("installs kanban as an executable that runs, and again over itself", { skip
   assert.match(help.stdout, /kanban step add TEXT/);
 });
 
+test("installs the /idea skill, and again over an older one", { skip }, () => {
+  const file = path.join(sb.home, ".claude", "skills", "idea", "SKILL.md");
+  assert.strictEqual(sb.run("sh", [INSTALLER]).status, 0);
+  const text = fs.readFileSync(file, "utf8");
+  assert.match(text, /^---\nname: idea\n[^]*\ncontext: fork\n[^]*\nbackground: true\n/);
+  const head = text.split("\n---\n")[0];
+  assert.doesNotMatch(head, /: [^"'\n].* #/, "YAML reads the rest of the line as a comment");
+  fs.writeFileSync(file, "an older one: kanban idea");
+  assert.strictEqual(sb.run("sh", [INSTALLER]).status, 0);
+  assert.strictEqual(fs.readFileSync(file, "utf8"), text);
+});
+
+test("does not overwrite another skill called idea, and changes nothing then", { skip }, () => {
+  const folder = path.join(sb.home, ".claude", "skills", "idea");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, "SKILL.md"), "another skill");
+  const r = sb.run("sh", [INSTALLER]);
+  assert.strictEqual(r.status, 1);
+  assert.match(r.stderr, /another skill/);
+  assert.strictEqual(fs.readFileSync(path.join(folder, "SKILL.md"), "utf8"), "another skill");
+  assert.ok(!fs.existsSync(path.join(sb.home, ".local", "bin", "kanban")));
+});
+
 const EVENTS = ["Notification", "PostToolUse", "PostToolUseFailure", "PreToolUse", "SessionStart", "Stop", "StopFailure", "UserPromptSubmit"];
 const settingsFile = () => path.join(sb.home, ".claude", "settings.json");
 const readSettings = () => JSON.parse(fs.readFileSync(settingsFile(), "utf8"));

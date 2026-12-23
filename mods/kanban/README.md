@@ -78,7 +78,7 @@ open card lists them all: go to one, unlink it, or make it the main one (the sta
   unfinished card; one started with `hc run --no-parent`; and one on another machine than the board.
 - **By hand** you can link any session that runs in the space. A helper isn't told that it was linked, and
   neither is one you make main: tell it yourself what to do.
-- A helper that runs `kanban` sees the card. It can tick steps and add them; the rest is refused.
+- A helper that runs `kanban` sees the card. It can tick steps, add them and file ideas; the rest is refused.
 - **The card waits for its helpers.** When the main session stops while a helper works, the card stays in
   Executing. It goes to Review or Stuck about 10 seconds after the last one stopped, unless the main session
   goes on by then. The last messages of the helpers that stopped meanwhile are added to the main session's.
@@ -127,7 +127,9 @@ and how to write on it. Its session takes it as far as Review. Only you accept, 
 | `kanban` | see its card |
 | `kanban edit`, `kanban step add\|done\|undo\|edit\|rm` | keep the title, description, project and steps up to date |
 | `kanban edit --branch B --target T --worktree DIR` | write its git work on the card: the branch, the branch it merges into, the folder of its worktree |
-| `kanban idea "TITLE"` | file other work it found in Ideas; it isn't told about this unless you ask |
+| `kanban idea "TITLE"` | file other work it found in Ideas, also without a card: then on the board of its terminal's space. The /idea skill does this (see below) |
+| `kanban ideas` | see the titles of the open cards, so that nothing is filed twice |
+| `kanban session-text` | read its own conversation as text, for the /idea skill |
 
 A session started from a card may run `kanban` without asking you each time; everything else follows
 your Claude Code settings. An agent you link while it runs asks for permission as usual.
@@ -136,6 +138,19 @@ your Claude Code settings. An agent you link while it runs asks for permission a
 `kanban board waiting` the cards in Review and Stuck of the whole machine. `kanban board sessions ID` lists
 a card's sessions and whether each can be erased; `kanban board erase ID --session S...` erases the chosen
 ones (their files only: the board ends them first). Agents are refused both.
+
+### Postponed ideas: `/idea`
+
+A Claude Code skill that files what you put off as cards in Ideas, so that it isn't lost.
+
+- You type `/idea` for every proposal you postponed in the session, or `/idea the retry thing` for one.
+- Claude calls it by itself when you answer "not now" or "later" to something it proposed. It doesn't ask;
+  delete a card you don't want. A deleted one isn't filed again from that session.
+- Each card has the context, the idea and pointers to files. The open card shows where it came from:
+  "From #7 · session 1a2b3c4d".
+- It works in every session of a Herdr space, with or without a card.
+- It runs in the background, in a subagent that reads the session's saved conversation. The session gets
+  only the "Filed #N" line. The reading costs tokens: a long session has more to read.
 
 ### Cards move by themselves
 
@@ -166,7 +181,7 @@ doesn't move, `~/.config/herdr-app/data/kanban/boards/.hook-error` has the last 
 - Claude Code (`claude`), to plan and do cards with it.
 - The `kanban` command (Python 3), in `services/kanban/`. Run `services/kanban/install.sh` on this
   machine, and on each other machine whose spaces should have a board; run it again on all of them after
-  an update. It also adds the hook to `~/.claude/settings.json`. `kanban --help` and `kanban board --help` explain it.
+  an update. It also adds the hook to `~/.claude/settings.json` and the skill to `~/.claude/skills/idea`. `kanban --help` and `kanban board --help` explain it.
 
 ## Not there yet
 
