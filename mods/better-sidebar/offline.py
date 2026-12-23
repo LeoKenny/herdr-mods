@@ -7,6 +7,8 @@
 #   kill <terminal> stops the Claude session running in that Herdr terminal, then deletes
 #                   it like delete (the mod closes the terminal afterwards).
 #   forget <record> drops a restore record that has no session id.
+#   refresh         restore, then list, in one run: what the mod calls. restore's report goes to
+#                   stderr.
 #   restore [--dry] resumes cut-off sessions in their terminals. Exits 2 while a record still
 #                   waits on its terminal (gone, busy, send failed), 0 when nothing waits. The
 #                   mod runs it on every refresh; a record is dropped only once it is sent.
@@ -16,7 +18,7 @@
 # One left there while its session isn't running means the session was cut off (Interrupted).
 # A clean SessionEnd moves it to closed/<id>.json, so a closed session keeps its space. A
 # closed record lasts as long as its transcript.
-import glob, json, os, re, shlex, shutil, signal, subprocess, sys, time
+import contextlib, fcntl, glob, json, os, re, shlex, shutil, signal, subprocess, sys, time
 
 HOME = os.path.expanduser("~")
 CLAUDE = os.path.join(HOME, ".claude")
@@ -46,10 +48,10 @@ def drop_record(path):
         pass
 
 
-def hc_get(term):
+def hc_get(term, timeout=10):
     exe = shutil.which("hc") or os.path.join(HOME, ".local/bin/hc")
     try:
-        r = subprocess.run([exe, "get", term, "--json"], capture_output=True, text=True, timeout=10)
+        r = subprocess.run([exe, "get", term, "--json"], capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode != 0:
@@ -257,6 +259,12 @@ def listing():
         s = load(p)
         if isinstance(s, dict) and s.get("bridgeSessionId"):
             bridges.add(bridge(s["bridgeSessionId"]))
+    # A running session's transcript isn't read again, but the ids found in it before still count.
+    for sid in running:
+        c = cache.get(files.get(sid))
+        if isinstance(c, dict) and c.get("m"):
+            fresh[files[sid]] = c
+            bridges.update(c["m"].get("bridges") or [])
     out, taken = [], set()
 
     # A space's name for a record: the one it has, else the name herdr shows for the space
@@ -506,19 +514,42 @@ def hc_send(term, text):
         return False, str(e)
 
 
+@contextlib.contextmanager
+def restore_lock():
+    """Yields whether this is the only restore on the machine now: two at once (two views, or two
+    computers connected to it) would both type the command."""
+    os.makedirs(os.path.dirname(RECORDS), exist_ok=True)
+    with open(os.path.join(os.path.dirname(RECORDS), "restore.lock"), "w") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+        else:
+            yield True
+
+
 def restore(dry=False):
+    with restore_lock() as alone:
+        if alone:
+            return restore_all(dry)
+    print(json.dumps({"restored": [], "kept": [], "dropped": [], "dry": dry}))
+    return False
+
+
+def restore_all(dry):
     # After a reboot or crash, Herdr brings terminals back as idle shells. For each restore
     # record whose terminal is an idle shell again, type `claude --resume <id>` there (or
-    # `claude --continue` for a record without an id) and drop the record. Anything else
-    # (Claude already up, terminal busy or gone, folder missing) keeps its record, so the
-    # session stays in Interrupted. Returns True while a record waits on its terminal (gone,
+    # `claude --continue` for a record without an id) and move the record to closed/, so the
+    # session keeps its space until its own SessionStart (or for good, if it never starts).
+    # Anything else (Claude already up, terminal busy or gone, folder missing) keeps its record,
+    # so the session stays in Interrupted. Returns True while a record waits on its terminal (gone,
     # busy or a failed send), so the caller can try again later; the mod does that.
     by_term = {}
     for rp in glob.glob(os.path.join(RECORDS, "*.json")):
         r = load(rp)
         if isinstance(r, dict) and r.get("terminal"):
             by_term.setdefault(r["terminal"], []).append((rp, r))
-    known = transcripts()
+    known, live = transcripts(), running_ids()
     done, kept, dropped = [], [], []
     for term, group in sorted(by_term.items()):
         info = hc_get(term)
@@ -538,6 +569,10 @@ def restore(dry=False):
             kept.append({"terminal": term, "reason": "folder missing"})
             continue
         sid = newest.get("session_id") or ""
+        if sid in live:
+            # Suspended (Ctrl-Z) in that shell, or resumed elsewhere: never a second process on it.
+            kept.append({"terminal": term, "reason": "claude running"})
+            continue
         if UUID.match(sid) and sid not in known:
             # Never resumed from here: its transcript is gone, so `claude --resume` would only fail.
             if not dry:
@@ -552,7 +587,7 @@ def restore(dry=False):
                 kept.append({"terminal": term, "reason": f"send failed: {err}"})
                 continue
             for p, _ in group:
-                drop_record(p)
+                close_record(p, int(time.time()))
         done.append({"terminal": term, "session": sid, "cwd": cwd})
     print(json.dumps({"restored": done, "kept": kept, "dropped": dropped, "dry": dry}))
     return not dry and any(k["reason"].startswith(("terminal gone", "busy", "send failed")) for k in kept)
@@ -570,19 +605,25 @@ def track(action):
         if not sid or not term:
             return
         os.makedirs(RECORDS, exist_ok=True)
-        # A terminal runs one Claude at a time: any record for it is over now. Kept as
-        # closed, with its space.
         now = int(time.time())
-        for p in glob.glob(os.path.join(RECORDS, "*.json")):
-            if (load(p) or {}).get("terminal") == term:
-                close_record(p, now)
+        mine = os.path.join(RECORDS, sid + ".json")
+        if action == "end" and os.path.exists(mine):
+            close_record(mine, now)
         if action == "start":
-            # Running again: the new record holds its space until it ends.
-            try:
-                os.remove(os.path.join(CLOSED, sid + ".json"))
-            except OSError:
-                pass
-            info = hc_get(term) or {}
+            others = [p for p in glob.glob(os.path.join(RECORDS, "*.json"))
+                      if p != mine and (load(p) or {}).get("terminal") == term]
+            # A Claude started by the terminal's own one (`claude -p` in a tool call) has the same
+            # terminal id: the terminal stays the outer session's. /clear isn't that: the same
+            # Claude goes on with a new id.
+            if others and data.get("source") != "clear":
+                live = running_ids()
+                if any(os.path.basename(p)[:-5] in live for p in others):
+                    return
+            # Any other record of this terminal is over now. Kept as closed, with its space.
+            for p in others:
+                close_record(p, now)
+            # Less than the hook's own time limit, so a stuck hc can't lose the record.
+            info = hc_get(term, timeout=4) or {}
             entry = {
                 "session_id": sid,
                 "terminal": term,
@@ -591,8 +632,10 @@ def track(action):
                 "space": (info.get("labels") or {}).get("herdr.space", ""),
                 "space_name": where_name(info),
             }
-            with open(os.path.join(RECORDS, sid + ".json"), "w") as f:
-                json.dump(entry, f)
+            save_record(mine, entry)
+            # Running again: the new record holds its space until it ends.
+            if os.path.exists(mine):
+                drop_record(os.path.join(CLOSED, sid + ".json"))
     except Exception:
         pass
 
@@ -611,6 +654,14 @@ if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "list"
     if cmd == "list":
         listing()
+    elif cmd == "refresh":
+        # A restore that fails must not hide the list.
+        with contextlib.redirect_stdout(sys.stderr):
+            try:
+                restore()
+            except Exception as e:
+                print(f"restore: {e}")
+        listing()
     elif cmd == "delete" and len(sys.argv) > 2:
         delete(sys.argv[2])
     elif cmd == "kill" and len(sys.argv) > 2:
@@ -625,4 +676,4 @@ if __name__ == "__main__":
     elif cmd == "track" and len(sys.argv) > 2:
         track(sys.argv[2])
     else:
-        raise SystemExit("usage: offline.py list | delete <session-id> | kill <terminal> | close <terminal> | forget <record> | restore [--dry] | track start|end")
+        raise SystemExit("usage: offline.py list | refresh | delete <session-id> | kill <terminal> | close <terminal> | forget <record> | restore [--dry] | track start|end")

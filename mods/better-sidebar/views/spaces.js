@@ -394,6 +394,7 @@ export class Spaces {
     const ps = f?.ps ?? panes();
     const keyOf = (w) => f?.checkoutKeyBySpace.get(w.id) ?? checkoutKey(w, ps);
     const ready = (w) =>
+      w.kept ||
       this.shown.has(w.id) ||
       keyOf(w) in this.git ||
       Date.now() - (this.born[w.id] ??= Date.now()) > 1500;
@@ -413,8 +414,8 @@ export class Spaces {
       kids.forEach((k, n) => out.push({ ...k, tree: n === kids.length - 1 ? "└─" : "├─" }));
     }
     // Herdr's own order nests the worktrees too, so the model and the list
-    // agree and the number keys pick the space the row shows.
-    this.nest(sp, out);
+    // agree and the number keys pick the space the row shows. Kept spaces aren't in it.
+    this.nest(sp.filter((w) => !w.kept), out.filter((r) => !r.w.kept));
     this.track(sp, Date.now());
     return this.sorted(out.filter((r) => this.shown.has(r.w.id)));
   }

@@ -7,7 +7,7 @@
 2. **The mod** (`mods/better-sidebar/`): our copy, with our changes on top. Every file in it that
    came from upstream is a three-way merge of the two.
 3. **The installer** (`services/better-sidebar/install.sh`): copies the mod into the app and sets
-   the Claude Code hooks. It is the only place that writes `~/.claude/settings.json`.
+   the Claude Code hooks. Nothing else in this mod writes `~/.claude/settings.json`.
 
 ## Views
 
@@ -28,11 +28,15 @@
 ## Sessions
 
 Claude Code runs `offline.py track start|end` on `SessionStart` and `SessionEnd`. Each run writes a
-record under the app's data folder, and `SessionEnd` moves it to `closed/` instead of deleting it,
-so the space a session ran in is kept. `offline.py list`, `delete`, `kill`, `close`, `forget` and
-`restore` do the rest; `restore` brings cut-off sessions back in their terminals, and it exits 2
-while a record still waits on its terminal, so the mod retries it (for up to 20 minutes from the
-first try, `RESTORE_WINDOW_MS`). `claude_ai.py` lists claude.ai sessions the same way.
+record in `~/.local/state/claude-restore/sessions/`, and `SessionEnd` moves it to `closed/` beside
+it instead of deleting it, so the space a session ran in is kept. A Claude that another one started
+in the same terminal (`claude -p` in a tool call) writes none: the terminal stays the outer
+session's. `offline.py list`, `delete`, `kill`, `close`, `forget` and `restore` do the rest.
+
+`restore` brings cut-off sessions back in their terminals, one run at a time on a machine, and never
+one that is running. The mod runs `refresh` (`restore`, then `list`) on every machine every 30 s and
+when an agent starts or stops, so a record whose terminal isn't back yet is tried again each time.
+`claude_ai.py` lists claude.ai sessions.
 
 ## Upstream updates
 
@@ -53,7 +57,7 @@ files in the repo.
 
 ## Changes from upstream
 
-Listed in `NOTICE`. The ones that matter when merging: the restore retry in `offline.py` and
+Listed in `NOTICE`. The ones that matter when merging: the session records in `offline.py` and
 `views/idle.js`, and the sub-agent Close and Delete in `views/agents.js`.
 
 ## Checks

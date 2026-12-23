@@ -92,7 +92,7 @@
         },
         "agent_name": {
           "title": "Agent names",
-          "description": "What each agent row is called: its tab's name, as Herdr's tab bar shows it, or the terminal's live title, which agents set to what they're doing. Either falls back to the other.",
+          "description": "What each agent row of the Spaces tab and of the agents block is called: its tab's name, as Herdr's tab bar shows it, or the terminal's live title, which agents set to what they're doing. Either falls back to the other.",
           "enum": [
             "tab",
             "title"

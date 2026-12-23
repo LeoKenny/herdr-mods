@@ -331,7 +331,7 @@ export class Agents {
       .hover((s) => s.bg(t.hover))
       .on_hover((over, cx) => {
         if (over) this.hovered = k.address;
-        else if (hovered) this.hovered = null;
+        else if (this.hovered === k.address) this.hovered = null;
         cx.notify();
       })
       .on_click(() =>

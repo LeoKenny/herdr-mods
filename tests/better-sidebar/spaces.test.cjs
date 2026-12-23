@@ -999,6 +999,13 @@ test("a worktree space is moved under its main checkout in Herdr's order", () =>
   ]);
 });
 
+test("a kept space never enters Herdr's order", () => {
+  const h = nested(harness());
+  h.live.spaces = [h.live.spaces[1], { id: "gone", name: "old", folder: "/tree", tabs: [], kept: true }, h.live.spaces[0]];
+  h.mod.ordered();
+  assert.deepEqual(h.commands, []);
+});
+
 test("the moves stop once Herdr's order is the nested one", () => {
   const h = nested(harness());
   h.mod.ordered();
