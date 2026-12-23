@@ -34,6 +34,8 @@ started is kept first by the count in the sidebar (below), so without that block
 - **Link a running session** in a card gives it to an agent that is already working in the space, and
   tells it to plan or do the card. A session has one unfinished card at a time. A board works only with
   the sessions of its own space, not with those of other spaces or machines.
+- **Link another session** in a card that has one adds a helper: a second, third session that works on the
+  same card. See "Several sessions on a card" below.
 - **Review** cards have Accept and Send back. A card sent back goes to the top of Tasks.
 - **Accept** is your permission to merge and push the card's work, and it's what cleans the work up
   (see "Accept" below). Dragging a card from Review to Done does the same.
@@ -42,8 +44,9 @@ started is kept first by the count in the sidebar (below), so without that block
   **Delete sessions** on its tile and in its panel while it has a session that can be deleted: not when it
   has none, or when unfinished cards hold all of them.
 - **Delete sessions** opens every Claude session the card has had: the planning one and the work, started
-  by the board or linked by hand, and how each one is doing now. The board's own sessions are ticked; those
-  linked by hand, and those working or waiting for an answer, are not. A session that another unfinished card
+  by the board, by one of its sessions or linked by hand, and how each one is doing now. The board's own
+  sessions and the ones they started are ticked; those linked by hand and what they started, and those working
+  or waiting for an answer, are not. A session that another unfinished card
   holds is shown but can't be ticked. Confirming ends Claude in each ticked session, closes its pane (and its
   tab, if nothing else is in it) and erases its saved conversation. That can't be undone, and the dialog says
   so. What is written on the card stays. If a session can't be erased, the others still are, and the dialog
@@ -61,6 +64,28 @@ block to the sidebar in your layout (`layouts/<name>.json`):
 ```json
 { "id": "kanban-count", "type": "block", "content": { "mod": "kanban", "props": { "role": "side" } }, "size": { "px": 32 } }
 ```
+
+## Several sessions on a card
+
+A card has one **main session**, which moves the card, and any number of **helpers**. The tile shows how the
+main one is doing and how many helpers are open ("+2"), or "Needs you" when one of them asks something. The
+open card lists them all: go to one, unlink it, or make it the main one (the star).
+
+- **Children are linked by themselves.** A Claude session in a terminal that was started from a linked
+  session (`hc run claude`, the herdr-worker skill), however far down, becomes a helper of its card: when it
+  starts, or when its parent is linked. Claude's subagents are no sessions of their own, so they aren't listed.
+- Not linked by themselves: a session that you unlinked from the card, and what it starts; one that has its own
+  unfinished card; one started with `hc run --no-parent`; and one on another machine than the board.
+- **By hand** you can link any session that runs in the space. A helper isn't told that it was linked, and
+  neither is one you make main: tell it yourself what to do.
+- A helper that runs `kanban` sees the card. It can tick steps and add them; the rest is refused.
+- **The card waits for its helpers.** When the main session stops while a helper works, the card stays in
+  Executing. It goes to Review or Stuck about 10 seconds after the last one stopped, unless the main session
+  goes on by then. The last messages of the helpers that stopped meanwhile are added to the main session's.
+- **A helper that asks something** puts the card in Stuck, with its name and the question. The card goes back
+  to Executing when everyone who asked is answered, or soon after a question is dismissed.
+- Unlinking the main session keeps the helpers. Nothing moves the card then, until you make one of them the
+  main session or start one.
 
 ## Accept
 
@@ -120,9 +145,9 @@ nothing about the board, only to write its card, to tick steps and to ask you ev
 | Column | What happens | The card goes to |
 |---|---|---|
 | Ideas | you answer "I agree" to "Do you agree with this plan?" | Tasks |
-| Executing | a dialog asks you something, or a permission prompt waits for about 6 seconds | Stuck |
-| Executing | the session stops, and every step is ticked or there are none | Review, with its last message as the result |
-| Executing | the session stops with open steps, or by an error | Stuck, with its last message as the reason |
+| Executing | a dialog of the session or of a helper asks you something, or a permission prompt waits for about 6 seconds | Stuck |
+| Executing | the session stops, no helper works, and every step is ticked or there are none | Review, with its last message as the result |
+| Executing | the session stops with open steps and no helper works, or it stops by an error | Stuck, with its last message as the reason |
 | Stuck | you answer, or write to the session | Executing |
 
 A card accepted while its work isn't merged (see below) goes to Done by itself when git confirms the work
@@ -170,7 +195,7 @@ Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the m
 `tests/kanban/board.test.cjs` (the logic), `tests/kanban/test_kanban.py` (the command),
 `tests/kanban/test_accept.py` (Accept and the hook's answer, in temporary git repositories with a bare
 folder as origin), `tests/kanban/test_sessions.py` (the sessions of a card and erasing them, in a temporary
-Claude folder, never the real one) and `tests/kanban/install.test.cjs` (its installer).
+Claude folder, never the real one), `tests/kanban/test_helpers.py` (helpers, children and waiting for them) and `tests/kanban/install.test.cjs` (its installer).
 
 ## License
 

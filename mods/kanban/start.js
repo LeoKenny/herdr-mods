@@ -4,7 +4,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents } from "herdr";
-import { SETUP, STATES, setupText, folderName, address, worktreeName, branchOf, workedBefore } from "./board.js";
+import { SETUP, STATES, setupText, folderName, address, worktreeName, branchOf, linksOf, workedBefore } from "./board.js";
 import { setupOf, saveSetup } from "./session.js";
 import { icon, button, dialog, tint } from "./ui.js";
 
@@ -43,12 +43,13 @@ export const setupChip = (view, t, kind) => button(t, {
 });
 
 // The agents running in the board's space. One that has another unfinished card is asked about once.
-export function runningList(view, t, card, pick) {
-  const list = agents().filter((a) => a.space === view.space.id
-    && !(card.session?.terminal && a.address === address(view.space, card.session.terminal)));
+// `kind` "helper": beside the main session, so none of the card's sessions is offered.
+export function runningList(view, t, card, pick, kind = "link") {
+  const has = (c, a) => linksOf(c).some((s) => s.terminal && address(view.space, s.terminal) === a.address);
+  const own = kind === "helper" ? card : { session: card.session };
+  const list = agents().filter((a) => a.space === view.space.id && !has(own, a));
   if (!list.length) return small(t, "No other agent is running in this space.");
-  const holder = (a) => view.board.cards.find((c) => c.id !== card.id && c.column !== "done" && c.session?.terminal
-    && address(view.space, c.session.terminal) === a.address);
+  const holder = (a) => view.board.cards.find((c) => c.id !== card.id && c.column !== "done" && has(c, a));
   return v_flex().id("kb-running").gap(1).max_h(220).overflow_y_scroll().children(list.map((a) => {
     const other = holder(a), asked = other && view.taking === a.address, { text, color } = STATES[a.status];
     return h_flex().id(`kb-running-${a.address}`).flex_none().min_h(32).px(8).py(4).gap(8).items_center().rounded(6).cursor_pointer()
@@ -58,7 +59,7 @@ export function runningList(view, t, card, pick) {
         cx.stop_propagation();
         if (other && !asked) { view.taking = a.address; return cx.notify(); }
         view.taking = null;
-        pick({ kind: "link", agent: a, take: !!other }, cx);
+        pick({ kind, agent: a, take: !!other }, cx);
       })
       .child(icon("chat", 13, color(t)))
       .child(v_flex().flex_1().min_w(0)
@@ -88,7 +89,7 @@ export function startDialog(view, t) {
   let ownRow = null;
   if (own && state === "blocked") {
     ownRow = row({ id: "kb-start-answer", name: "chat", title: "Its session is waiting for an answer", text: "Answer it first, then start the card.", label: "Go to it",
-      run: (cx) => { view.closeDialog(cx); view.goToSession(card); } });
+      run: (cx) => { view.closeDialog(cx); view.goToSession(session); } });
   } else if (own) {
     ownRow = row({ id: "kb-start-own", name: "chat", title: "Go on in its session", solid: goOn,
       text: state === "closed" ? `Resumed with the work settings: ${setupText(setupOf("work"))}`

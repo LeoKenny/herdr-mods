@@ -6,11 +6,11 @@ const { load, mod } = require("../support/load.cjs");
 
 const { COLUMNS, STATES, readBoard, localId, matches, columnCards, dropBefore, place, noteFor, progress, folderName, ago, args,
   canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart, waitingGroups, acceptsNow, workLine, noteOf,
-  keyOf, hasSessions, canDeleteSessions, ticksAtFirst, sendCheck, hcError, awaitSend, workedBefore, startHow } = load(
+  keyOf, hasSessions, canDeleteSessions, ticksAtFirst, sendCheck, hcError, awaitSend, workedBefore, startHow, linksOf, helperTree, helpersNow, linkState } = load(
   mod("kanban", "board.js"),
   ["COLUMNS", "STATES", "readBoard", "localId", "matches", "columnCards", "dropBefore", "place", "noteFor", "progress", "folderName", "ago", "args",
     "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart", "waitingGroups", "acceptsNow", "workLine", "noteOf",
-    "keyOf", "hasSessions", "canDeleteSessions", "ticksAtFirst", "sendCheck", "hcError", "awaitSend", "workedBefore", "startHow"],
+    "keyOf", "hasSessions", "canDeleteSessions", "ticksAtFirst", "sendCheck", "hcError", "awaitSend", "workedBefore", "startHow", "linksOf", "helperTree", "helpersNow", "linkState"],
 );
 
 const NOW = Date.parse("2026-12-22T12:00:00Z");
@@ -316,6 +316,50 @@ test("a failed hc send is told by its JSON error's message, else its last line",
   assert.equal(hcError("warning\nno such terminal\n"), "no such terminal");
   assert.equal(hcError(""), "");
   assert.equal(hcError(undefined), "");
+});
+
+const link = (id, more = {}) => ({ id, terminal: `t-${id}`, parent: null, linked: daysAgo(1), ...more });
+
+test("helpers are listed under the session that started them, and none gets lost", () => {
+  const tree = (session, helpers) => plain(helperTree(card(1, "executing", { session, helpers })).map((x) => [x.link.id, x.depth]));
+  const helpers = [link("c", { parent: "t-b" }), link("hand"), link("b", { parent: "t-main" }), link("d", { parent: "t-hand" })];
+  assert.deepEqual(tree(link("main"), helpers), [["b", 1], ["c", 2], ["hand", 0], ["d", 1]]);
+  assert.deepEqual(tree(null, helpers), [["hand", 0], ["d", 1], ["b", 0], ["c", 1]], "its parent isn't linked any more");
+  assert.deepEqual(tree(null, [link("x", { parent: "t-y" }), link("y", { parent: "t-x" })]).length, 2, "a circle");
+  assert.deepEqual(tree(link("main"), undefined), []);
+});
+
+test("the tile counts the helpers that aren't closed, and names one that needs you", () => {
+  const states = { a: "working", b: "closed", c: "blocked" };
+  const now = (...ids) => helpersNow(card(1, "executing", { helpers: ids.map((i) => link(i)) }), (l) => states[l.id]);
+  assert.deepEqual(plain(now("a", "b")), { count: 1, blocked: null });
+  assert.equal(now("a", "c").blocked.id, "c");
+  assert.deepEqual(plain(helpersNow(card(1, "ideas"), () => "idle")), { count: 0, blocked: null }, "a card of an old board");
+});
+
+test("a helper in no tab has the status of its terminal", () => {
+  const space = { machine: null };
+  assert.equal(linkState(link("a"), space, [], [{ address: "t-a", status: "working" }], NOW), "working");
+  assert.equal(linkState(link("a"), space, [], [{ address: "t-a", status: null }], NOW), "closed");
+  assert.equal(linkState(link("a"), space, [{ address: "t-a", status: "idle" }], [{ address: "t-a", status: "working" }], NOW), "idle");
+});
+
+test("what is asked of the command for helpers", () => {
+  assert.deepEqual(plain(args.link(4, { terminal: "t2", helper: true, take: true })), ["link", "4", "--take", "--helper", "--terminal=t2"]);
+  assert.deepEqual(plain(args.unlink(4)), ["unlink", "4"]);
+  assert.deepEqual(plain(args.unlink(4, link("a"))), ["unlink", "4", "--session=a"]);
+  assert.deepEqual(plain(args.main(4, { terminal: "t2", id: null })), ["main", "4", "--session=t2"]);
+});
+
+test("a session that an unfinished card has as a helper can't be deleted from a finished one", () => {
+  const done = card(1, "done", { sessions: [{ id: "s", started: true }] });
+  assert.ok(canDeleteSessions(done, [done]));
+  assert.ok(!canDeleteSessions(done, [done, card(2, "executing", { helpers: [link("s")] })]));
+});
+
+test("children of a session the board started are ticked, unless they work or wait for an answer", () => {
+  const rows = [["idle", true], ["working", true], ["blocked", true], ["hand", false]].map(([id, started]) => ({ id, started, child: true, holder: null }));
+  assert.deepEqual([...ticksAtFirst(card(1, "done"), rows, (r) => (r.id === "hand" ? "idle" : r.id))], ["idle"]);
 });
 
 test("a send that takes longer than the wait is shown as held until it ends", async () => {

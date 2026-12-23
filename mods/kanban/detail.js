@@ -2,8 +2,8 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea, TextView } from "gpui-base";
-import { panes } from "herdr";
-import { COLUMNS, STATES, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, hasSessions, canDeleteSessions } from "./board.js";
+import { terminals, panes } from "herdr";
+import { COLUMNS, STATES, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, hasSessions, canDeleteSessions, helperTree } from "./board.js";
 import { setupChip, runningList } from "./start.js";
 import { icon, iconButton, button, bar, field, tint } from "./ui.js";
 
@@ -36,7 +36,7 @@ export function detail(view, t, card, width) {
       v_flex().id("kb-detail-body").flex_1().min_h(0).overflow_y_scroll().p(16).gap(16)
         .child(title(view, t, card))
         .child(moves(view, t, card))
-        .children(session(view, t, card))
+        .children(sessions(view, t, card))
         .when(canDeleteSessions(card, view.board.cards), (el) => el.child(button(t, { id: `kb-sessions-${card.id}`, label: "Delete sessions", name: "trash",
           run: (cx) => view.openSessions(card, false, cx) })))
         .when(!!card.stuck, (el) => el.child(box(t, t.blocked, "Why it is stuck", `kb-stuck-${card.id}`, card.stuck)))
@@ -70,8 +70,42 @@ function moves(view, t, card) {
   return v_flex().flex_none().gap(8).child(h_flex().gap(8).children(view.verdict(t, card, "detail"))).child(pills);
 }
 
-// The Claude session of the card: a new one to plan it or do it, the way to the one it has, or that
-// one again.
+// The Claude sessions of the card: the main one, the helpers, and one more to link.
+function sessions(view, t, card) {
+  if (card.column === "done") return session(view, t, card);
+  const helpers = helperTree(card);
+  if (!card.session && !helpers.length) return session(view, t, card);
+  return [
+    ...session(view, t, card),
+    ...(helpers.length ? [v_flex().flex_none().gap(4).child(label(t, "HELPERS"))
+      .child(v_flex().id("kb-helpers").gap(1).max_h(260).overflow_y_scroll().children(helpers.map((h) => helper(view, t, card, h))))] : []),
+    ...(card.session ? [linkMore(view, t, card, "helper", "Link another session")] : []),
+  ];
+}
+
+// The button that shows the running sessions, to link one.
+const linkMore = (view, t, card, kind, text) => v_flex().flex_none().gap(8)
+  .child(h_flex().child(button(t, { id: "kb-link", label: text, name: "link", on: view.linking,
+    run: (cx) => { view.linking = !view.linking; view.taking = null; cx.notify(); } })))
+  .when(view.linking, (el) => el.child(runningList(view, t, card, (how, cx) => { view.linking = false; view.give(card.id, how, cx); }, kind)));
+
+// One helper: its name and state, the way to it, and what can be done with it.
+function helper(view, t, card, { link, depth }) {
+  const state = view.linkState(link), { text, color } = STATES[state], key = link.id || link.terminal;
+  const at = link.terminal && address(view.space, link.terminal);
+  const here = at && terminals().find((x) => x.address === at);
+  const name = here?.name || here?.title || link.name || (link.cwd ? folderName(link.cwd) : "A session"); // as the command names it
+  return h_flex().id(`kb-helper-${key}`).flex_none().min_h(30).pl(depth * 14).gap(6).items_center()
+    .child(icon("chat", 12, color(t)))
+    .child(div().id(`kb-helper-name-${key}`).flex_1().min_w(0).truncate().text_color(state === "closed" ? t.dim : t.foreground)
+      .tooltip(link.parent ? `${name}: started by a session of this card` : `${name}: linked by hand`).child(name))
+    .child(div().flex_none().text_size(11).text_color(color(t)).child(text))
+    .when(state !== "closed" && !!at, (el) => el.child(button(t, { id: `kb-helper-go-${key}`, label: "Go to it", run: () => view.goToSession(link) })))
+    .child(iconButton(t, { id: `kb-helper-main-${key}`, name: "main", size: 13, tip: "Make main: this session moves the card", run: (cx) => view.makeMain(card.id, link, cx) }))
+    .child(iconButton(t, { id: `kb-helper-unlink-${key}`, name: "close", size: 12, tip: "Unlink this session. It keeps running.", run: (cx) => view.unlink(card.id, link, cx) }));
+}
+
+// The main session: a new one to plan the card or do it, the way to the one it has, or that one again.
 function session(view, t, card) {
   const state = view.sessionState(card), planning = canPlan(card);
   const small = (text) => div().flex_1().min_w(0).whitespace_normal().text_size(11).text_color(t.dim).child(text);
@@ -86,20 +120,18 @@ function session(view, t, card) {
           .child(button(t, { id: "kb-work", label: "Start with Claude", name: "executing", solid: true, run: (cx) => view.askToStart(card, {}, cx) })))
       )
       .when(planning, (el) => el.child(small("Asks you questions and fills in this card, in a tab of this space.")))
-      .child(h_flex().child(button(t, { id: "kb-link", label: "Link a running session", name: "link", on: view.linking,
-        run: (cx) => { view.linking = !view.linking; view.taking = null; cx.notify(); } })))
-      .when(view.linking, (el) => el.child(runningList(view, t, card, (how, cx) => { view.linking = false; view.give(card.id, how, cx); })))];
+      .child(linkMore(view, t, card, "link", "Link a running session"))];
   }
   const { text, color } = STATES[state], s = card.session;
   const branch = s?.terminal && panes().find((p) => p.terminal === address(view.space, s.terminal))?.branch;
   const facts = [s?.setup, s?.worktree ? `branch ${branch || branchOf(s.worktree)}` : null].filter(Boolean).join(", ");
   return [v_flex().flex_none().gap(4)
-    .child(h_flex().gap(8).items_center().child(label(t, "SESSION"))
+    .child(h_flex().gap(8).items_center().child(label(t, card.helpers?.length ? "MAIN SESSION" : "SESSION"))
       .child(icon("chat", 13, color(t))).child(div().text_color(color(t)).child(text)).child(div().flex_1())
-      .when(state !== "closed" && !!s?.terminal, (el) => el.child(button(t, { id: "kb-session-go", label: "Go to it", run: () => view.goToSession(card) })))
+      .when(state !== "closed" && !!s?.terminal, (el) => el.child(button(t, { id: "kb-session-go", label: "Go to it", run: () => view.goToSession(card.session) })))
       .when(state === "closed" && !!s.id, (el) => el.child(setupChip(view, t, planning ? "plan" : "work"))
         .child(button(t, { id: "kb-session-resume", label: "Resume", run: (cx) => view.give(card.id, { kind: "own" }, cx) })))
-      .when(state !== "starting" && state !== "held", (el) => el.child(iconButton(t, { id: "kb-session-unlink", name: "close", size: 12, tip: "Unlink this session. It keeps running.", run: (cx) => view.unlink(card.id, cx) }))))
+      .when(state !== "starting" && state !== "held", (el) => el.child(iconButton(t, { id: "kb-session-unlink", name: "close", size: 12, tip: "Unlink this session. It keeps running.", run: (cx) => view.unlink(card.id, card.session, cx) }))))
     .when(state === "held", (el) => el.child(small("You are typing in it: the message goes in once you stop.")))
     .when(!!facts, (el) => el.child(small(facts)))];
 }

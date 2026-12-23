@@ -230,7 +230,7 @@ class Sessions(Case):
         self.board("add", "a", "--column", "done")
         self.board("link", 1, "--session", A, "--terminal", "t1")
         r = self.run_kanban(["board", "--space", "sp1", "sessions", "1"])
-        self.assertIn(f"{A}  work, linked by hand, ended, current", r.stdout)
+        self.assertIn(f"{A}  work, linked by hand, ended, main", r.stdout)
         r = self.run_kanban(["board", "--space", "sp1", "erase", "1", "--session", A])
         self.assertEqual(r.stdout.strip(), f"Erased 1 session(s) of card #1.")
 

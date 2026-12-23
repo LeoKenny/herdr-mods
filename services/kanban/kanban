@@ -3,7 +3,8 @@
 
 A board has six columns: Ideas, Tasks, Executing, Stuck, Review, Done. The user sees all of it in
 Herdr. An agent sees one card: the one linked to its session. It writes the card; a Claude Code hook
-(`kanban hook`) moves it.
+(`kanban hook`) moves it. A card has one main session, and helpers: other sessions that work on it. A
+helper sees the card, ticks steps and adds them.
 
 For the agent working on a card:
   kanban                        your card, and what you can do with it now
@@ -34,6 +35,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from datetime import datetime, timezone
 
 # subprocess and tempfile are imported where they are used: the hook runs after every tool call of
@@ -115,8 +117,17 @@ Accept is the user's permission to merge and to push. Do it like this:
 {ASK}"""
 
 
-def next_text(card):
+HELPER = """\
+You help with this card. Its main session leads the work, so do only what you were asked to do.
+  kanban step done N            when you finished a step that is yours
+  kanban step add "TEXT"        for work that is missing in the list
+"""
+
+
+def next_text(card, helper=False):
     """What the session of a card is told, for the column it is in."""
+    if helper:
+        return HELPER + ASK
     if card["column"] == "executing" and card.get("merging"):
         return merging_text(card)
     return NEXT[card["column"]]
@@ -280,7 +291,11 @@ def add_card(board, by, title, description="", column="ideas", project=None, fro
         "feedback": None,
         "work": None,     # { branch, target, worktree, tip }: what the session wrote about its git work
         "merging": None,  # why an accepted card is back in Executing, until its work is cleaned up
-        "session": None,
+        "session": None,  # the main session; it moves the card
+        "helpers": [],    # the other sessions that work on it
+        "unlinked": [],   # what the user unlinked, so that it isn't linked again by itself
+        "asks": [],       # what a card in Stuck waits for: { id, name, note }, `id` null for the main session
+        "waiting": None,  # { said, at, helpers }: the main session stopped while helpers may still work
         "createdBy": by,
         "fromCard": from_card,
         "created": at,
@@ -355,6 +370,9 @@ def move_card(board, card, column, by, note=None, before=None, top=False, undo=F
     card["moved"] = at
     card["history"].append({"at": at, "by": by, "from": origin, "to": column, "note": note, **({"undo": True} if undo else {})})
     card["stuck"] = note if column == "stuck" else None
+    if by != "hook" or column not in ("executing", "stuck"):
+        card["asks"] = []
+        card["waiting"] = None
     # The merging mark goes when the user or an agent moves the card, and when it is Done; the hook
     # keeps it while the session is stuck or goes on.
     if column == "done" or (column != "executing" and by != "hook"):
@@ -598,11 +616,17 @@ def accept_card(board, card, mode=None):
 # --- Which card belongs to this session ----------------------------------------------------------
 
 
-def match(card, terminal, session_id):
-    """How surely a card is this session's: 0 is not at all."""
-    link = card.get("session")
-    if not link:
-        return 0
+def links(card):
+    """The sessions linked to a card now: the main one first, then the helpers."""
+    return ([card["session"]] if card.get("session") else []) + (card.get("helpers") or [])
+
+
+def is_main(card, link):
+    return link is card.get("session")
+
+
+def match(link, terminal, session_id):
+    """How surely a link is this session's: 0 is not at all."""
     here = bool(terminal) and link.get("terminal") == terminal
     if here and not link.get("id"):
         return 3  # the user linked this terminal and no session has answered yet
@@ -612,20 +636,22 @@ def match(card, terminal, session_id):
 
 
 def own_card(boards, terminal, session_id):
+    """This session's card, as (board, card, link)."""
     best, found = None, None
     for board in boards:
         for card in board["cards"]:
-            sure = match(card, terminal, session_id)
-            if sure:
-                rank = (card["column"] != "done", sure, card["session"].get("linked") or "")
-                if best is None or rank > best:
-                    best, found = rank, (board, card)
+            for link in links(card):
+                sure = match(link, terminal, session_id)
+                if sure:
+                    rank = (card["column"] != "done", sure, is_main(card, link), link.get("linked") or "")
+                    if best is None or rank > best:
+                        best, found = rank, (board, card, link)
     return found
 
 
 @contextlib.contextmanager
 def my_card(store, change=True):
-    """This session's card and its board, saved afterwards if something changed."""
+    """This session's card, its board and whether the session is a helper; saved afterwards if something changed."""
     terminal = os.environ.get("HC_TERMINAL_ID") or None
     session_id = os.environ.get("CLAUDE_CODE_SESSION_ID") or None
     none = Refused("no-card", "this session has no card; the user links one from the board in Herdr")
@@ -636,22 +662,21 @@ def my_card(store, change=True):
         found = own_card(boards, terminal, session_id)
         if not found:
             raise none
-        board, card = found
+        board, card, link = found
         if change and card["column"] == "done":
             raise Refused("done", f"card #{card['id']} is Done; the user accepted it")
         before = [json.dumps(b) for b in boards]
         if card["column"] != "done":
-            remember_session(boards, card, terminal, session_id)
+            remember_session(boards, link, terminal, session_id)
             keep_session(card)
-        yield board, card
+        yield board, card, not is_main(card, link)
         for b, text in zip(boards, before):
             if json.dumps(b) != text:
                 store.save(b)
 
 
-def remember_session(boards, card, terminal, session_id):
+def remember_session(boards, link, terminal, session_id):
     """Keeps the link current, so the board finds the terminal and can resume the conversation."""
-    link = card["session"]
     link["id"] = session_id or link.get("id")
     if terminal and link.get("terminal") != terminal:
         link["terminal"] = terminal
@@ -659,17 +684,18 @@ def remember_session(boards, card, terminal, session_id):
         return
     for board in boards:
         for other in board["cards"]:
-            s = other.get("session")
-            if other is not card and other["column"] != "done" and s and s.get("terminal") == terminal:
-                s["terminal"] = None  # its conversation isn't the one in this terminal any more
+            for s in links(other) if other["column"] != "done" else []:
+                if s is not link and s.get("terminal") == terminal:
+                    s["terminal"] = None  # its conversation isn't the one in this terminal any more
 
 
 # --- Every session of a card ---------------------------------------------------------------------
 #
-# `session` is the one the card is linked to now; `sessions` is every one it has had, so that they
-# can be found and erased later. Old boards have no `sessions`: their `session` is the only one known.
+# `session` is its main one now and `helpers` the others; `sessions` is every one it has had, so that
+# they can be found and erased later. Old boards have no `sessions`: their `session` is the only one known.
+# A helper has a `parent` when it was linked by itself: the terminal of the linked session it comes from.
 
-SESSION_FIELDS = ("id", "terminal", "cwd", "setup", "worktree", "linked")
+SESSION_FIELDS = ("id", "terminal", "cwd", "setup", "worktree", "linked", "parent")
 
 
 def role_of(card):
@@ -677,24 +703,30 @@ def role_of(card):
     return "plan" if card["column"] in ("ideas", "tasks") else "work"
 
 
-def keep_session(card):
-    """Remembers the card's current session among its sessions. A session is known by its id, or by
-    its terminal until it has one."""
-    link = card.get("session")
-    if not link or not (link.get("id") or link.get("terminal")):
-        return
-    sessions = card.setdefault("sessions", [])
+def entry_of(card, link):
+    """A linked session's place among the card's sessions. A session is known by its id, or by its
+    terminal until it has one."""
+    sessions = card.get("sessions") or []
     entry = next((s for s in sessions if link.get("id") and s.get("id") == link["id"]), None)
     if entry is None and link.get("terminal"):  # the session that answers for a terminal linked by hand
         entry = next((s for s in sessions if not s.get("id") and s.get("terminal") == link["terminal"]), None)
-    if entry is None:
-        entry = {f: None for f in SESSION_FIELDS}
-        entry.update({"role": role_of(card), "started": False})
-        sessions.append(entry)
-    for key in SESSION_FIELDS:
-        if link.get(key) is not None:
-            entry[key] = link[key]
-    entry["started"] = entry["started"] or bool(link.get("started"))
+    return entry
+
+
+def keep_session(card):
+    """Remembers the card's linked sessions among its sessions."""
+    for link in links(card):
+        if not (link.get("id") or link.get("terminal")):
+            continue
+        entry = entry_of(card, link)
+        if entry is None:
+            entry = {f: None for f in SESSION_FIELDS}
+            entry.update({"role": role_of(card), "started": False})
+            card.setdefault("sessions", []).append(entry)
+        for key in SESSION_FIELDS:
+            if link.get(key) is not None:
+                entry[key] = link[key]
+        entry["started"] = entry["started"] or bool(link.get("started"))
 
 
 def card_sessions(card):
@@ -769,18 +801,21 @@ def holder_of(boards, space_id, card_id, sid):
     """The other unfinished card that the session is linked to now, if any."""
     for b in boards:
         for other in b["cards"]:
-            link = other.get("session") or {}
             if b["space"]["id"] == space_id and other["id"] == card_id:
                 continue
-            if other["column"] != "done" and link.get("id") == sid:
+            if other["column"] != "done" and any(link.get("id") == sid for link in links(other)):
                 return other
     return None
 
 
 def session_rows(boards, space_id, card):
     """The card's sessions, as the board shows them: whether each one is running, and what holds it."""
-    current = card.get("session") or {}
+    main, helpers = card.get("session"), card.get("helpers") or []
     rows = []
+
+    def is_one(s, link):
+        return key_of(s) == key_of(link) if s.get("id") or s.get("terminal") else False
+
     for s in card_sessions(card):
         sid = s.get("id")
         holder = holder_of(boards, space_id, card["id"], sid) if sid else None
@@ -788,7 +823,8 @@ def session_rows(boards, space_id, card):
         rows.append({
             "id": sid, "terminal": s.get("terminal"), "role": s.get("role"), "started": bool(s.get("started")),
             "linked": s.get("linked"), "cwd": s.get("cwd"), "setup": s.get("setup"), "worktree": s.get("worktree"),
-            "current": bool(sid and sid == current.get("id")) or (not sid and bool(s.get("terminal")) and s.get("terminal") == current.get("terminal")),
+            "current": bool(main) and is_one(s, main), "helper": any(is_one(s, h) for h in helpers),
+            "child": bool(s.get("parent")),
             "pid": pid, "running": pid is not None,
             "holder": holder["id"] if holder else None,
         })
@@ -844,43 +880,70 @@ def erase_sessions(store, space, card_id, wanted):
                 c["sessions"] = [e for e in c.get("sessions") or [] if json.dumps(key_of(e)) not in gone]
                 if c.get("session") and json.dumps(key_of(c["session"])) in gone:
                     c["session"] = None
+                if c.get("helpers"):
+                    c["helpers"] = [h for h in c["helpers"] if json.dumps(key_of(h)) not in gone]
         for b, text in zip(boards, before):
             if json.dumps(b) != text:
                 store.save(b)
     return {"card": card_id, "erased": [e.get("id") or e.get("terminal") for e in erased], "failed": failed}
 
 
+def same_session(link, terminal, session_id):
+    return bool((terminal and link.get("terminal") == terminal) or (session_id and link.get("id") == session_id))
+
+
+def drop_link(card, link):
+    """Takes a session off a card: it stays among its sessions, and what it asked is not waited for."""
+    keep_session(card)
+    if is_main(card, link):
+        card["session"] = None
+        card["waiting"] = None
+    else:
+        card["helpers"] = [h for h in card["helpers"] if h is not link]
+        forget_ask(card, link.get("id"))
+
+
+def never_again(card, link):
+    """The user took the session off the card, so it isn't linked again by itself."""
+    card.setdefault("unlinked", []).append({"terminal": link.get("terminal"), "id": link.get("id")})
+
+
 def link_card(store, space, card_id, args):
-    """Links a session to a card. A session has one unfinished card at a time.
+    """Links a session to a card, as its main one or as a helper. A session has one unfinished card at a time.
 
     `cwd` is the folder the session was started in, to resume it there. `setup` (its model and so on)
-    and `worktree` are only shown.
+    and `worktree` are only shown. The sessions it started come along as helpers.
     """
     terminal, session_id = args.terminal, args.session
     if not terminal and not session_id:
         raise Refused("empty", "give --terminal, --session or both")
+    # A helper gets no message, so nothing makes it run `kanban` and tell its conversation soon.
+    known = session_in(terminal) if terminal and not session_id and args.helper else {}
+    session_id = session_id or known.get("id")
     with store.lock():
         board = store.load(space)
         card = find(board, card_id)
+        if args.helper and any(same_session(link, terminal, session_id) for link in links(card)):
+            raise Refused("linked", f"that session is already linked to card #{card_id}")
         boards = [board] + [b for b in store.load_all() if b["space"]["id"] != space]
         changed = [board]
         for b in boards:
             for other in b["cards"]:
-                s = other.get("session")
-                if other is card or other["column"] == "done" or not s:
+                if other is card or other["column"] == "done":
                     continue
-                if (terminal and s.get("terminal") == terminal) or (session_id and s.get("id") == session_id):
+                for s in [s for s in links(other) if same_session(s, terminal, session_id)]:
                     if not args.take:
                         raise Refused(
                             "linked",
                             f"that session already has card #{other['id']} ({other['title']})",
                             card={"space": b["space"]["id"], "id": other["id"], "title": other["title"]},
                         )
-                    keep_session(other)
-                    other["session"] = None
+                    drop_link(other, s)
+                    never_again(other, s)
+                    settle_asks(b, other)
                     if b not in changed:
                         changed.append(b)
-        card["session"] = {
+        link = {
             "terminal": terminal,
             "id": session_id,
             "cwd": args.cwd,
@@ -889,10 +952,172 @@ def link_card(store, space, card_id, args):
             "linked": now(),
             "started": bool(getattr(args, "started", False)),
         }
+        card["unlinked"] = [u for u in card.get("unlinked") or [] if not same_session(u, terminal, session_id)]
+        if args.helper:
+            card.setdefault("helpers", []).append({**link, "parent": None, "name": known.get("name"), "background": False})
+        else:
+            for h in [h for h in card.get("helpers") or [] if same_session(h, terminal, session_id)]:
+                drop_link(card, h)  # it becomes the main one
+            card["session"] = link
         keep_session(card)
         for b in changed:
             store.save(b)
-        return card
+    adopt_children(store, space, card_id)
+    return find(store.load(space), card_id)
+
+
+def linked_as(card, key):
+    """The link of a card with this session id or terminal."""
+    link = next((x for x in links(card) if key in (x.get("id"), x.get("terminal"))), None)
+    if not link:
+        raise Refused("no-session", f"{key} isn't a session linked to card #{card['id']}")
+    return link
+
+
+def unlink_card(board, card, key=None):
+    """Takes a session off a card, for good: it isn't linked again by itself. Without a key, the main one."""
+    link = linked_as(card, key) if key else card.get("session")
+    keep_session(card)
+    if link:
+        drop_link(card, link)
+        never_again(card, link)
+        settle_asks(board, card)
+
+
+def make_main(board, card, key):
+    """A helper becomes the main session, which moves the card; the one before it becomes a helper."""
+    link, old = linked_as(card, key), card.get("session")
+    if link is old:
+        return
+    keep_session(card)
+    was_asking = [a for a in card.get("asks") or [] if a["id"] == link.get("id")]
+    card["helpers"] = [h for h in card["helpers"] if h is not link]
+    if old:
+        card["helpers"].insert(0, {"parent": None, "name": None, "background": False, **old})
+    card["session"] = {k: v for k, v in link.items() if k != "background"}
+    card["waiting"] = None
+    for ask in was_asking:
+        ask.update({"id": None, "name": None})
+    settle_asks(board, card)
+
+
+# --- The sessions that a linked session started --------------------------------------------------
+#
+# Herdr's core keeps the terminal each terminal was started from. A Claude session in a terminal that
+# comes from a linked session's, however far down, is linked to its card as a helper.
+
+DEEPEST = 50
+
+
+def hc(*args, timeout=5):
+    """What herdr-core answers, as JSON; {} when it doesn't."""
+    import subprocess
+
+    # The board runs this command over ssh too, where PATH may not have it.
+    program = shutil.which("hc") or os.path.expanduser("~/.local/bin/hc")
+    try:
+        r = subprocess.run([program, *args, "--json"], capture_output=True, text=True, timeout=timeout)
+        answer = json.loads(r.stdout)
+        return answer if isinstance(answer, dict) and "error" not in answer else {}
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return {}
+
+
+def terminal_state(info):
+    """The status an agent in a terminal reports; None for a shell, or a terminal that ended."""
+    return (info.get("status") or {}).get("state") if info.get("state") == "live" else None
+
+
+def session_in(terminal):
+    """The Claude session in a terminal, as { id, name, cwd }; {} when it runs none."""
+    info = hc("get", terminal)
+    pid = (info.get("foreground") or {}).get("pid")
+    if not pid:
+        return {}
+    try:
+        with open(os.path.join(claude_home(), "sessions", f"{pid}.json"), encoding="utf-8") as f:
+            sid = json.load(f).get("sessionId")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {"id": sid, "name": name_of(info), "cwd": info.get("cwd")} if sid else {}
+
+
+def name_of(info):
+    """What a helper is called: the name its terminal was given, else its title."""
+    return info.get("name") or info.get("title") or info.get("address")
+
+
+def linked_above(boards, terminal, parent_of):
+    """The nearest linked session that a terminal comes from, as (board, card, link); None without one.
+
+    What the user unlinked from a card stays off it, and so does what comes from that.
+    """
+    below, at = [terminal], parent_of(terminal)
+    while at and at not in below and len(below) < DEEPEST:
+        for board in boards:
+            for card in board["cards"]:
+                if card["column"] == "done":
+                    continue
+                for link in links(card):
+                    if link.get("terminal") == at:
+                        off = {u.get("terminal") for u in card.get("unlinked") or []}
+                        return None if off & set(below) else (board, card, link)
+        below.append(at)
+        at = parent_of(at)
+    return None
+
+
+def link_child(store, terminal, session, parent_of):
+    """Links a session as a helper of the card its terminal comes from, unless it has an unfinished card."""
+
+    def place(boards):
+        for board in boards:
+            for card in board["cards"]:
+                if card["column"] != "done" and any(same_session(x, terminal, session["id"]) for x in links(card)):
+                    return None
+        found = linked_above(boards, terminal, parent_of)
+        if found and any(u.get("id") == session["id"] for u in found[1].get("unlinked") or []):
+            return None
+        return found
+
+    if not place(store.load_all()):
+        return
+    with store.lock():
+        found = place(store.load_all())
+        if not found:
+            return
+        board, card, link = found
+        entry = entry_of(card, link) or {}
+        card.setdefault("helpers", []).append({
+            "terminal": terminal, "id": session["id"], "cwd": session.get("cwd"), "setup": None, "worktree": None,
+            "linked": now(), "started": bool(entry.get("started") or link.get("started")),
+            "parent": link["terminal"], "name": session.get("name"), "background": False,
+        })
+        keep_session(card)
+        store.save(board)
+
+
+def adopt_children(store, space, card_id):
+    """Links the sessions that already run in terminals started from the card's sessions."""
+    card = next((c for c in store.load(space)["cards"] if c["id"] == card_id), None)
+    if not card or card["column"] == "done":
+        return
+    mine = {link["terminal"] for link in links(card) if link.get("terminal")}
+    if not mine:
+        return
+    listed = hc("ls", "--all").get("terminals") or []
+    parents = {t.get("address"): t.get("parent") for t in listed}
+    if not mine & set(parents.values()):
+        return
+    for t in listed:
+        at = t.get("address")
+        if t.get("state") != "live" or at in mine or not parents.get(at):
+            continue
+        found = linked_above(store.load_all(), at, parents.get)
+        if found and found[0]["space"]["id"] == space and found[1]["id"] == card_id:
+            session = session_in(at)
+            if session:
+                link_child(store, at, session, parents.get)
 
 
 # --- Text ----------------------------------------------------------------------------------------
@@ -946,18 +1171,20 @@ def agent_command(store, args):
             "only the user accepts a card into Done",
         )
     if command == "show":
-        with my_card(store, change=False) as (_, card):
-            print(render(card) + "\n\n" + next_text(card))
+        with my_card(store, change=False) as (_, card, helper):
+            print(render(card) + "\n\n" + next_text(card, helper))
         return
 
     if command == "idea":  # an agent whose card is done can still file what it found
-        with my_card(store, change=False) as (board, card):
+        with my_card(store, change=False) as (board, card, helper):
+            helpers_may(helper, args)
             new = add_card(board, "agent", args.title, args.desc, project=args.project or card["project"],
                            from_card=card["id"])
         print(f"Filed #{new['id']} in Ideas: {new['title']}")
         return
 
-    with my_card(store) as (board, card):
+    with my_card(store) as (board, card, helper):
+        helpers_may(helper, args)
         if command == "edit":
             edit_card(card, args)
             message = f"Saved card #{card['id']}."
@@ -967,6 +1194,13 @@ def agent_command(store, args):
         else:
             message = agent_move(board, card, command, args)
     print(message)
+
+
+def helpers_may(helper, args):
+    """Refuses what only the main session of a card does."""
+    if helper and not (args.command == "step" and args.step in ("add", "done", "undo")):
+        raise Refused("helper", "this session helps with the card: it can tick steps and add them; "
+                                "the rest is for the card's main session")
 
 
 def agent_move(board, card, command, args):
@@ -1000,24 +1234,107 @@ PERMISSION = "Needs your permission"
 
 def terminal_info(timeout):
     """What herdr-core knows of this terminal; {} without it."""
-    import subprocess
-
     terminal = os.environ.get("HC_TERMINAL_ID")
-    if not terminal:
-        return {}
+    return hc("get", terminal, timeout=timeout) if terminal else {}
+
+
+class Facts:
+    """What an event's move needs to ask of herdr-core or git: only when needed, and once."""
+
+    def __init__(self):
+        self.known = {}
+
+    def once(self, key, find_out):
+        if key not in self.known:
+            self.known[key] = find_out()
+        return self.known[key]
+
+    def here(self):
+        return self.once("here", lambda: terminal_info(3))
+
+    def permission(self):
+        """Claude Code doesn't tell the hook what the permission is for; herdr-core knows."""
+        status = self.here().get("status") or {}
+        what = status.get("msg") if status.get("kind") == "permission" else None
+        return f"{PERMISSION}: {what}" if what else PERMISSION
+
+    def state(self, terminal):
+        return self.once(("state", terminal), lambda: terminal_state(hc("get", terminal)))
+
+    def problems(self, card):
+        return self.once("problems", lambda: work_problems(card, cleaned=True))
+
+
+# What a card in Stuck waits for is a list, `asks`: the main session and the helpers can each ask
+# something at the same time. The card leaves Stuck when nothing is left in it.
+
+
+def asks_of(card):
+    """Also of a card that an older command put in Stuck, which has no list."""
+    if card["column"] == "stuck" and not card.get("asks") and card["stuck"]:
+        return [{"id": None, "name": None, "note": card["stuck"]}]
+    return card.get("asks") or []
+
+
+def asks_text(asks):
+    return "\n\n".join(f"{a['name']}: {a['note']}" if a["name"] else a["note"] for a in asks)
+
+
+def forget_ask(card, who):
+    card["asks"] = [a for a in asks_of(card) if a["id"] != who]
+
+
+def add_ask(card, who, name, note):
+    forget_ask(card, who)
+    card["asks"].append({"id": who, "name": name, "note": note})
+
+
+def by_hook(card):
+    """A card that the user or the agent put in Stuck stays until the user writes to the session."""
+    return bool(card["history"]) and card["history"][-1].get("by") == "hook"
+
+
+def settle_asks(board, card):
+    """Puts the card where its asks say: in Stuck with them, or back in Executing without any."""
+    asks = card.get("asks") or []
+    if card["column"] == "executing" and asks:
+        move_card(board, card, "stuck", "hook", asks_text(asks))
+    elif card["column"] == "stuck" and by_hook(card):
+        if asks:
+            card["stuck"] = asks_text(asks)
+        else:
+            move_card(board, card, "executing", "hook")
+
+
+def finish(board, card, said, facts):
+    """The main session stopped, and nothing goes on by itself: the card leaves Executing."""
+    card["waiting"] = None
+    if card.get("merging"):  # git decides, not the steps
+        if not facts.problems(card):
+            return move_card(board, card, "done", "hook", "Merged, pushed and cleaned up.")
+        said = said or "Stopped before the work was merged, pushed and cleaned up."
+    elif all(s["done"] for s in card["checklist"]):
+        return move_card(board, card, "review", "hook", said or "Finished.")
+    add_ask(card, None, None, said or "Stopped with open steps.")
+    settle_asks(board, card)
+
+
+# A helper that just started may not report a status yet.
+STARTING = 20
+
+
+def seconds_since(at):
     try:
-        r = subprocess.run(["hc", "get", terminal, "--json"], capture_output=True, text=True, timeout=timeout)
-        info = json.loads(r.stdout)
-        return info if isinstance(info, dict) else {}
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return {}
+        return (datetime.now(timezone.utc) - datetime.fromisoformat(at.replace("Z", "+00:00"))).total_seconds()
+    except (AttributeError, ValueError):
+        return float("inf")
 
 
-def permission_reason():
-    """Claude Code doesn't tell the hook what the permission is for; herdr-core knows."""
-    status = terminal_info(3).get("status") or {}
-    what = status.get("msg") if status.get("kind") == "permission" else None
-    return f"{PERMISSION}: {what}" if what else PERMISSION
+def helper_busy(helper, state):
+    """Whether a helper still works, by the status its terminal reports: None once it is closed."""
+    if seconds_since(helper.get("linked")) < STARTING:
+        return True
+    return state in ("working", "blocked") or bool(state and helper.get("background"))
 
 
 def agreed(event):
@@ -1027,63 +1344,108 @@ def agreed(event):
     )
 
 
-def hook_move(card, event):
-    """Where an event of its session moves a card, as (column, note); None leaves it.
-
-    The note can be a function, for one that takes time to find out.
-    """
+def hook_event(board, card, link, event, facts):
+    """Changes a card by an event of a session linked to it. This is the whole table of moves."""
     name, tool, column = event.get("hook_event_name"), event.get("tool_name"), card["column"]
-    last = card["history"][-1] if card["history"] else {}
-    # A card that the user or the agent put in Stuck stays until the user writes to the session.
-    held = column == "stuck" and last.get("by") == "hook"
+    main = is_main(card, link)
+    who = None if main else event["session_id"]
     used_tool = name in ("PostToolUse", "PostToolUseFailure")
+    if not main:
+        if not link.get("id"):  # linked by hand, and this is the first that is heard of its conversation
+            link["id"] = who
+            keep_session(card)
+        if name in ("Stop", "UserPromptSubmit"):
+            link["background"] = name == "Stop" and bool(event.get("background_tasks") or event.get("session_crons"))
+        if name == "Stop" and card.get("waiting"):  # the main session may not hear of it
+            said = (event.get("last_assistant_message") or "").strip()
+            if said:
+                card["waiting"].setdefault("helpers", {})[who] = f"{name_of(facts.here()) or link.get('name') or 'A helper'}: {said}"
 
     if column == "ideas":
-        return ("tasks", None) if used_tool and tool == "AskUserQuestion" and agreed(event) else None
+        if main and used_tool and tool == "AskUserQuestion" and agreed(event):
+            move_card(board, card, "tasks", "hook")
+        return
+    if column not in ("executing", "stuck"):
+        return
+    if column == "stuck" and not by_hook(card):
+        if main and name == "UserPromptSubmit":
+            move_card(board, card, "executing", "hook")
+        return
 
-    if column == "executing":
-        if name == "PreToolUse" and tool == "AskUserQuestion":
-            asked = [q.get("question", "") for q in (event.get("tool_input") or {}).get("questions") or []]
-            return "stuck", "\n".join(filter(None, asked)) or "Asks you something."
-        if name == "Notification" and event.get("notification_type") == "permission_prompt":
-            return "stuck", permission_reason
+    if main and (used_tool or name in ("UserPromptSubmit", "PreToolUse")):
+        card["waiting"] = None  # it goes on
+    mine = next((a for a in asks_of(card) if a["id"] == who), None)
+    asked = None
+    if name == "PreToolUse" and tool == "AskUserQuestion":
+        questions = [q.get("question", "") for q in (event.get("tool_input") or {}).get("questions") or []]
+        asked = "\n".join(filter(None, questions)) or "Asks you something."
+    elif name == "Notification" and event.get("notification_type") == "permission_prompt":
+        asked = facts.permission()
+    # A question while its own reason to be stuck stands changes nothing: the user has to write first.
+    if asked and not mine:
+        add_ask(card, who, None if main else name_of(facts.here()) or link.get("name") or "A helper", asked)
+        return settle_asks(board, card)
 
-    if column == "stuck":
-        if name == "UserPromptSubmit":
-            return "executing", None
-        if held and used_tool and (not event.get("agent_id") or (card["stuck"] or "").startswith(PERMISSION)):
-            return "executing", None
-
-    if column == "executing" or held:
-        said = (event.get("last_assistant_message") or "").strip()
-        if name == "StopFailure":
-            return "stuck", said or event.get("error") or "Stopped by an error."
-        # With work in the background, or a wake-up planned, the session goes on by itself.
-        if name == "Stop" and not event.get("background_tasks") and not event.get("session_crons"):
-            if card.get("merging"):  # git decides, not the steps
-                if work_problems(card, cleaned=True):
-                    return "stuck", said or "Stopped before the work was merged, pushed and cleaned up."
-                return "done", "Merged, pushed and cleaned up."
-            if all(s["done"] for s in card["checklist"]):
-                return "review", said or "Finished."
-            return "stuck", said or "Stopped with open steps."
-    return None
+    goes_on = name == "UserPromptSubmit" or (
+        used_tool and (not event.get("agent_id") or (mine or {}).get("note", "").startswith(PERMISSION)))
+    # With work in the background, or a wake-up planned, the session goes on by itself.
+    stopped = name == "Stop" and not event.get("background_tasks") and not event.get("session_crons")
+    said = (event.get("last_assistant_message") or "").strip()
+    if mine and (goes_on or stopped or name == "StopFailure"):
+        forget_ask(card, who)
+    if main and name == "StopFailure":
+        add_ask(card, None, None, said or event.get("error") or "Stopped by an error.")
+    elif main and stopped:
+        # Helpers still work, or one just stopped and wakes this session in a moment: `watch` finds out.
+        helpers = card.get("helpers") or []
+        if card.get("asks") or any(helper_busy(h, None) or (h.get("terminal") and facts.state(h["terminal"])) for h in helpers):
+            card["waiting"] = {"said": said, "at": now()}
+        else:
+            return finish(board, card, said, facts)
+    if mine or card.get("asks"):
+        settle_asks(board, card)
 
 
 def hook_card(boards, terminal, session_id):
-    """The unfinished card of this conversation.
+    """The unfinished card of this conversation, as (board, card, link).
 
     Stricter than own_card(): a `claude -p` that the session runs has the same terminal, and must not
     move the card.
     """
+    found = None
     for board in boards:
         for card in board["cards"]:
-            link = card.get("session")
-            if link and card["column"] != "done" and (
-                link.get("id") == session_id or (not link.get("id") and terminal and link.get("terminal") == terminal)
-            ):
-                return board, card
-    return None
+            for link in links(card) if card["column"] != "done" else []:
+                if link.get("id") == session_id or (not link.get("id") and terminal and link.get("terminal") == terminal):
+                    if is_main(card, link):
+                        return board, card, link
+                    found = found or (board, card, link)
+    return found
+
+
+def session_started(store, event, terminal):
+    session_id = event["session_id"]
+    boards = store.load_all()
+    found = own_card(boards, terminal, session_id)
+    if found and found[1]["column"] != "done":
+        cleared = event.get("source") == "clear"  # the same card, a new conversation
+        moved = found[2].get("id") == session_id and terminal and found[2].get("terminal") != terminal  # resumed elsewhere
+        if cleared or moved:
+            with store.edit(found[0]["space"]["id"]) as board:
+                again = own_card([board], terminal, session_id)
+                if again and again[1]["id"] == found[1]["id"]:
+                    keep_session(again[1])
+                    again[2]["id"] = session_id
+                    if moved:
+                        again[2]["terminal"] = terminal
+                    keep_session(again[1])
+        return
+    # A child of a linked session. Herdr's core is asked only when a card is linked to something.
+    if terminal and any(links(c) for b in boards for c in b["cards"] if c["column"] != "done"):
+        here = terminal_info(3)
+        parent = lambda t: (here if t == terminal else hc("get", t, timeout=3)).get("parent")  # noqa: E731
+        if here.get("parent"):
+            link_child(store, terminal, {"id": session_id, "name": name_of(here), "cwd": event.get("cwd")}, parent)
 
 
 def hook(store):
@@ -1093,34 +1455,140 @@ def hook(store):
     terminal = os.environ.get("HC_TERMINAL_ID") or None
     if not session_id:
         return
-    if event.get("hook_event_name") == "SessionStart":  # after /clear: the same card, a new conversation
-        found = own_card(store.load_all(), terminal, session_id)
-        if event.get("source") == "clear" and found and found[1]["column"] != "done":
-            with store.edit(found[0]["space"]["id"]) as board:
-                card = find(board, found[1]["id"])
-                keep_session(card)
-                card["session"]["id"] = session_id
-                keep_session(card)
-        return
+    if event.get("hook_event_name") == "SessionStart":
+        return session_started(store, event, terminal)
 
     found = hook_card(store.load_all(), terminal, session_id)
-    move = found and hook_move(found[1], event)
-    if not move:
+    if not found:
         return
-    note = move[1]() if callable(move[1]) else move[1]
-    with store.edit(found[0]["space"]["id"]) as board:
-        card = find(board, found[1]["id"])
-        if not hook_move(card, event):  # it was moved in the meantime
+    board, card, link = found
+    space, facts = board["space"]["id"], Facts()
+    if event.get("hook_event_name") == "Stop" and is_main(card, link) and card["column"] in ("executing", "stuck"):
+        adopt_children(store, space, card["id"])  # one that was started a moment ago
+        found = hook_card(store.load_all(), terminal, session_id)
+        if not found:
             return
-        keep_session(card)
-        card["session"]["id"] = session_id
-        if terminal:
-            card["session"]["terminal"] = terminal
-        keep_session(card)
-        if card["column"] == "stuck" and move[0] == "stuck":
-            card["stuck"] = note
-        else:
-            move_card(board, card, move[0], "hook", note)
+        board, card, link = found
+    before = json.dumps(card)
+    hook_event(board, card, link, event, facts)  # on a copy, so that most events take no lock
+    if json.dumps(card) != before:
+        with store.edit(space) as board:
+            found = hook_card([board], terminal, session_id)
+            if not found:
+                return
+            _, card, link = found
+            before = json.dumps(card)
+            hook_event(board, card, link, event, facts)
+            if json.dumps(card) != before:
+                keep_session(card)
+                link["id"] = session_id
+                if terminal:
+                    link["terminal"] = terminal
+                keep_session(card)
+    elif event.get("hook_event_name") != "Stop":
+        return
+    if to_watch(card):
+        start_watch(space, card["id"])
+
+
+# --- Watching a card whose helpers work ----------------------------------------------------------
+#
+# A hook hears of a session that stops, but not of one that is killed, nor whether a main session that
+# stopped is about to be woken: herdr-core types a note into it when a child of it stops. So while a
+# card waits for its helpers, one small process looks at their terminals.
+
+LOOK_EVERY = 3
+QUIET = 10  # seconds without anyone working, before the card moves
+
+
+def to_watch(card):
+    return card["column"] in ("executing", "stuck") and bool(
+        card.get("waiting") or any(a["id"] for a in card.get("asks") or []))
+
+
+def start_watch(space, card_id):
+    import subprocess
+
+    subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "watch", space, str(card_id)],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, cwd="/")
+
+
+class Watch:
+    """One look at a time at a card; `quiet` has since when each thing it waits for is over."""
+
+    def __init__(self, store, space, card_id):
+        self.store, self.space, self.card_id = store, space, card_id
+        self.quiet = {}
+
+    def card(self, board):
+        return next((c for c in board["cards"] if c["id"] == self.card_id), None)
+
+    def over(self, key, is_over, at):
+        """Whether something has been over for long enough."""
+        if not is_over:
+            self.quiet.pop(key, None)
+            return False
+        return at - self.quiet.setdefault(key, at) >= QUIET
+
+    def look(self, at):
+        card = self.card(self.store.load(self.space))
+        if not card or not to_watch(card):
+            return
+        facts, helpers = Facts(), card.get("helpers") or []
+
+        def state(link):
+            return facts.state(link["terminal"]) if link.get("terminal") else None
+
+        asking = {a["id"]: a["note"] for a in card.get("asks") or [] if a["id"]}
+        waits = {h.get("id") for h in helpers if h.get("id") in asking and state(h) == "blocked"}
+        answered = [who for who, note in asking.items() if self.over(("ask", who, note), who not in waits, at)]
+        waiting = card.get("waiting")
+        still = bool(waiting) and not card.get("asks") and not any(helper_busy(h, state(h)) for h in helpers) \
+            and state(card.get("session") or {}) not in ("working", "blocked")
+        settled = self.over(("waiting", (waiting or {}).get("at")), still, at)
+        if not answered and not settled:
+            return
+        with self.store.edit(self.space) as board:
+            card = self.card(board)
+            if not card or not to_watch(card):
+                return
+            for who in answered:
+                forget_ask(card, who)
+            settle_asks(board, card)
+            if settled and card.get("waiting") == waiting and not card.get("asks"):
+                finish(board, card, "\n\n".join(filter(None, [waiting["said"], *waiting.get("helpers", {}).values()])), facts)
+
+
+def watch(store, space, card_id):
+    """Looks until there is nothing to wait for. One process for a card: a second one ends at once."""
+    look = Watch(store, space, card_id)
+    with open(os.path.join(store.folder, f".watch-{space}-{card_id}"), "a") as mine:
+        try:
+            fcntl.flock(mine, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        while True:
+            look.look(time.monotonic())
+            with store.lock():  # so that no hook starts another one between this look and the end
+                card = look.card(store.load(space))
+                if not card or not to_watch(card):
+                    os.unlink(mine.name)
+                    return
+            time.sleep(LOOK_EVERY)
+
+
+def run_watch(space, card_id):
+    try:
+        watch(Store(boards_folder()), space, int(card_id))
+    except Exception as e:
+        report(e)
+
+
+def report(e):
+    with contextlib.suppress(OSError):
+        with open(os.path.join(boards_folder(), ".hook-error"), "w", encoding="utf-8") as f:
+            f.write(f"{now()} {type(e).__name__}: {e}\n")
 
 
 def run_hook():
@@ -1129,9 +1597,7 @@ def run_hook():
         with open(os.devnull, "w") as quiet, contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
             hook(Store(boards_folder()))
     except Exception as e:
-        with contextlib.suppress(OSError):
-            with open(os.path.join(boards_folder(), ".hook-error"), "w", encoding="utf-8") as f:
-                f.write(f"{now()} {type(e).__name__}: {e}\n")
+        report(e)
 
 
 # --- Commands of the user, also run by the Herdr board -------------------------------------------
@@ -1216,8 +1682,9 @@ def board_command(store, args):
         elif action == "accept":
             accept_card(board, card, args.mode)
         elif action == "unlink":
-            keep_session(card)
-            card["session"] = None
+            unlink_card(board, card, args.session)
+        elif action == "main":
+            make_main(board, card, args.session)
         elif action == "rm":
             board["cards"].remove(card)
             return card, f"Deleted #{card['id']}: {card['title']}"
@@ -1230,9 +1697,9 @@ def render_sessions(rows):
     lines = []
     for r in rows:
         state = "running" if r["running"] else "ended"
-        who = "started by the board" if r["started"] else "linked by hand"
+        who = "a child session" if r["child"] else "started by the board" if r["started"] else "linked by hand"
         held = f", held by card #{r['holder']}" if r["holder"] else ""
-        now_ = ", current" if r["current"] else ""
+        now_ = ", main" if r["current"] else ", helper" if r["helper"] else ""
         lines.append(f"{r['id'] or r['terminal'] or '?'}  {r['role']}, {who}, {state}{held}{now_}")
     return "\n".join(lines)
 
@@ -1330,7 +1797,11 @@ def parser():
     p.add_argument("--worktree", metavar="NAME", help="the git worktree it works in")
     p.add_argument("--take", action="store_true", help="even if the session has another unfinished card")
     p.add_argument("--started", action="store_true", help="the board started this session")
-    on_card("unlink", "remove the link")
+    p.add_argument("--helper", action="store_true", help="beside the main session, not in its place")
+    p = on_card("unlink", "take a session off a card, for good")
+    p.add_argument("--session", metavar="S", help="its id or terminal (default: the main session)")
+    p = on_card("main", "make a helper the main session, which moves the card")
+    p.add_argument("--session", metavar="S", required=True, help="its id or terminal")
     on_card("sessions", "the sessions of a card, and whether each one can be erased")
     p = on_card("erase", "erase the chosen sessions of a card: their files only, the board ends them first")
     p.add_argument("--session", action="append", required=True, metavar="UUID",
@@ -1342,6 +1813,8 @@ def parser():
 def main():
     if sys.argv[1:] == ["hook"]:
         return run_hook()
+    if sys.argv[1:2] == ["watch"] and len(sys.argv) == 4:  # started by the hook
+        return run_watch(*sys.argv[2:])
     args = parser().parse_args()
     store = Store(boards_folder())
     as_json = args.command == "board" and args.json
