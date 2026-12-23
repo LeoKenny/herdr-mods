@@ -6,11 +6,11 @@ const { load, mod } = require("../support/load.cjs");
 
 const { COLUMNS, STATES, readBoard, localId, matches, columnCards, dropBefore, place, noteFor, progress, folderName, ago, args,
   canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart, waitingGroups, acceptsNow, workLine, noteOf,
-  keyOf, hasSessions, canDeleteSessions, ticksAtFirst } = load(
+  keyOf, hasSessions, canDeleteSessions, ticksAtFirst, sendCheck, hcError } = load(
   mod("kanban", "board.js"),
   ["COLUMNS", "STATES", "readBoard", "localId", "matches", "columnCards", "dropBefore", "place", "noteFor", "progress", "folderName", "ago", "args",
     "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart", "waitingGroups", "acceptsNow", "workLine", "noteOf",
-    "keyOf", "hasSessions", "canDeleteSessions", "ticksAtFirst"],
+    "keyOf", "hasSessions", "canDeleteSessions", "ticksAtFirst", "sendCheck", "hcError"],
 );
 
 const NOW = Date.parse("2026-12-22T12:00:00Z");
@@ -284,4 +284,19 @@ test("a card's note: why it waits, its result, or why it is merged after Accept;
   assert.equal(noteOf(card(1, "executing", { merging: "feat isn't merged into main" })), "Merging: feat isn't merged into main");
   assert.equal(noteOf(card(1, "tasks", { feedback: "more tests" })), "more tests");
   assert.equal(noteOf(card(1, "executing", { merging: null, feedback: null })), null);
+});
+
+test("a message is typed with the check that herdr-core's status allows; done goes without one", () => {
+  assert.deepEqual(plain(sendCheck("idle")), ["--if", "idle"]);
+  assert.deepEqual(plain(sendCheck("working")), ["--if", "working"]);
+  assert.deepEqual(plain(sendCheck("done")), [], "hc send --if knows no done");
+  for (const status of ["blocked", "error", null, undefined]) assert.equal(sendCheck(status), null, String(status));
+});
+
+test("a failed hc send is told by its JSON error's message, else its last line", () => {
+  const refused = '{"error":{"hint":"nothing was typed","kind":"status_mismatch","message":"t104 is done, not idle"}}\n';
+  assert.equal(hcError(refused), "t104 is done, not idle");
+  assert.equal(hcError("warning\nno such terminal\n"), "no such terminal");
+  assert.equal(hcError(""), "");
+  assert.equal(hcError(undefined), "");
 });

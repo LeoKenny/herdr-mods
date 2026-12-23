@@ -3,7 +3,7 @@
 
 import { randomUUID } from "crypto";
 import { run, exec, home, agents, terminals, panes, shared, setShared } from "herdr";
-import { args, address, sessionState, canPlan, tabName, planTask, workTask, claudeArgv, readSetup, setupText, worktreeName } from "./board.js";
+import { args, address, sessionState, sendCheck, hcError, canPlan, tabName, planTask, workTask, claudeArgv, readSetup, setupText, worktreeName } from "./board.js";
 import { kanban } from "./store.js";
 
 const APPEAR = 15_000; // how long a new terminal, or the agent in it, may take on a slow machine
@@ -112,14 +112,28 @@ async function tell(terminal, text, cx) {
   let problem = "The session isn't running.";
   for (const until = Date.now() + APPEAR; Date.now() < until;) {
     const status = agents().find((a) => a.address === terminal)?.status;
-    if (status === "blocked") throw new Error("The session is waiting for an answer from you. Answer it, then try again.");
-    if (status) {
+    const core = status ? await coreStatus(terminal) : null;
+    if (status === "blocked" || core === "blocked") throw new Error("The session is waiting for an answer from you. Answer it, then try again.");
+    const check = sendCheck(core);
+    if (check) {
       // `--if` checks again at the moment of typing. The wait is for a draft of the user's there.
-      const r = await exec("hc", ["send", "--if", status === "working" ? "working" : "idle", terminal, text], { timeout: 90_000 });
+      const r = await exec("hc", ["send", ...check, terminal, text], { timeout: 90_000 });
       if (r.code === 0) return;
-      problem = r.stderr.trim().split("\n").pop() || "The message could not be sent.";
+      problem = hcError(r.stderr) || "The message could not be sent.";
+    } else if (core) {
+      problem = `The session reports "${core}", so nothing was typed.`;
     }
     await cx.sleep(400);
   }
   throw new Error(problem);
+}
+
+// The terminal's status in herdr-core, the one `hc send --if` compares; null when it has none.
+async function coreStatus(terminal) {
+  try {
+    const r = await exec("hc", ["get", terminal, "--json"], { timeout: 5_000 });
+    return JSON.parse(r.stdout)?.status?.state ?? null;
+  } catch {
+    return null;
+  }
 }
