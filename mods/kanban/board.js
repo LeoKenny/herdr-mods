@@ -313,6 +313,36 @@ export function asksToStart(card, state, busy) {
   return state === "closed" && !card.session.id; // nothing to resume
 }
 
+// Something that isn't done, and why; `code` is for the agent that asked.
+export const refusal = (code, message) => Object.assign(new Error(message), { code });
+
+// How the work of a card starts when the Kanban agent asks for it: what giveSession() takes. Where the
+// board would show a dialog because the answer isn't obvious, it is refused with the choices.
+export function startAs(card, state, busy, repo, { fresh, own, worktree, same } = {}) {
+  const id = card.id;
+  if (card.column === "done") throw refusal("wrong-column", `Card #${id} is Done.`);
+  if (card.column === "executing" && !fresh && ["working", "starting"].includes(state)) {
+    throw refusal("running", `Card #${id} is already being worked on (${STATES[state].text}).`);
+  }
+  if (own && !card.session?.id && (!state || state === "closed")) throw refusal("no-session", `Card #${id} has no session to go on in. Without --own it gets a new one.`);
+  if (state === "blocked" && !fresh) {
+    throw refusal("choose", `The session of card #${id} is waiting for an answer from the user. Choose: the user answers it first, or --new (a new session does the work).`);
+  }
+  if (worktree && !repo) throw refusal("no-git", `The folder of card #${id} isn't in a git repository, so it can't have a worktree.`);
+  if (busy && !worktree && !same) {
+    throw refusal("choose", `Card #${busy.id} (${busy.title}) is being worked on in the same folder, ${card.project}. Choose: `
+      + `${repo ? "--worktree (this one gets a new git worktree), " : ""}--same-folder (both work there), or wait for #${busy.id}.`);
+  }
+  const goOn = !fresh && (own || card.column === "executing" || workedBefore(card)) && (state && state !== "closed" ? true : !!card.session?.id);
+  return { kind: goOn ? "own" : "new", worktree: !!worktree };
+}
+
+// Where a card is, to put it back there.
+export function placeOf(cards, card) {
+  const column = cards.filter((c) => c.column === card.column);
+  return { column: card.column, before: column[column.findIndex((c) => c.id === card.id) + 1]?.id ?? null, note: card.stuck ?? card.feedback ?? "" };
+}
+
 // The hook of the `kanban` command moves the card. It sees a dialog, but not a question in plain text,
 // and it looks for exactly this agreement (AGREE_QUESTION and AGREE_ANSWER in the command).
 const ASK = "Ask me everything with the AskUserQuestion dialog, never in plain text. ";
@@ -367,6 +397,6 @@ export function canDeleteSessions(card, cards) {
 export function ticksAtFirst(card, rows, stateOf) {
   if (card.column !== "done") return new Set();
   return new Set(rows
-    .filter((r) => r.started && !r.holder && !["working", "blocked"].includes(stateOf(r)))
+    .filter((r) => r.started && !r.holder && !r.agent && !["working", "blocked"].includes(stateOf(r)))
     .map(keyOf));
 }

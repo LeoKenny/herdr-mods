@@ -11,7 +11,7 @@ const MISSING = 127;
 const RUN = `unset CLAUDECODE; k="$HOME/.local/bin/kanban"; [ -x "$k" ] || exit ${MISSING}; exec "$k" board "$@"`;
 
 // Runs `kanban board` on a machine. Rejects with what the user should read.
-async function runOn(machine, args, timeout = 30_000) {
+export async function runOn(machine, args, timeout = 30_000) {
   const r = await exec("sh", ["-c", RUN, "kanban", "--json", ...args], { on: machine, timeout });
   if (r.code === MISSING) {
     const e = new Error(`The kanban command isn't installed on ${machine ?? "this computer"}. Run services/kanban/install.sh there.`);
@@ -41,8 +41,8 @@ export async function loadBoard(space) {
 
 // Accept of a card in Review: the command's answer is the card as it is then. `mode` answers a card
 // with no branch: "check" or "just". It rejects with code "no-branch" when it needs that answer.
-export const acceptCard = (space, id, mode) =>
-  kanban(space, [`--name=${space.name ?? ""}`, `--folder=${space.folder ?? ""}`, "accept", String(id), ...(mode ? [`--${mode}`] : [])]);
+export const acceptCard = (space, id, mode, by = "you") =>
+  kanban(space, [`--name=${space.name ?? ""}`, `--folder=${space.folder ?? ""}`, "accept", String(id), `--by=${by}`, ...(mode ? [`--${mode}`] : [])]);
 
 // Every change also keeps the space's name and folder in its board.
 export const change = (space, args) =>
