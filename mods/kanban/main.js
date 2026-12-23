@@ -294,7 +294,7 @@ export default class Kanban extends View {
     const id = card.id;
     if (asksToStart(card, this.sessionState(card), busy)) return this.askToStart(card, { before, note, busy: sameFolder(this.board.cards, card) }, cx);
     this.soon.push({ id, back: placeOf(this.board.cards, card), until: Date.now() + UNDO, how: startHow(card) });
-    this.moveNow(id, column, before, note, cx);
+    this.moveNow(id, "executing", before, note, cx);
   }
 
   askToStart(card, more, cx) {
