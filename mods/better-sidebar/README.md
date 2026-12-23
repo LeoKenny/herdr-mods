@@ -3,10 +3,12 @@
 A sidebar for Herdr desktop with three things in one place:
 
 - **Spaces:** each space with its branch, its pull request status, its worktrees, its tabs and
-  agents, and the Claude Code sessions in it that aren't running (interrupted, closed, claude.ai).
-  Each space's tabs and sessions fold away from a chevron on its row.
-- **Agents (the agent manager):** Claude Code sessions that aren't running, grouped or by priority,
-  with resume, hide, delete and kill. A sub-agent gets its parent's Close and Delete actions.
+  agents, and the Claude Code sessions in it that aren't running (interrupted, closed). Sessions
+  without a space and those on claude.ai are in an Offline group below. Each space's tabs and
+  sessions fold away from a chevron on its row. A sub-agent gets its parent's Close and Delete
+  actions.
+- **Agents (the agent manager):** the running agents, grouped or by priority, and the Claude Code
+  sessions that aren't running, with resume, hide, delete and kill.
 - **Footer** and a panel toggle.
 
 Sessions keep their Herdr space: a `SessionStart` / `SessionEnd` hook writes a record per session,

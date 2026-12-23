@@ -2,13 +2,13 @@
 // Claude Code hook -> herdr filetree mod. Appends one JSON line per file activity to
 // ~/.local/state/herdr-filetree/activity.jsonl; the mod watches that folder.
 // Command parsing is a trimmed port of claude-code-filetree's hooks/git.ts (MIT, Kurt Buhler).
-import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from "fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "fs";
 import { spawnSync } from "child_process";
 
 const HOME = process.env.HOME ?? "";
 const DIR = `${HOME}/.local/state/herdr-filetree`;
 const FILE = `${DIR}/activity.jsonl`;
-const KEEP = 400;
+const KEEP = 400, MAX_BYTES = 256 * 1024;
 
 type Action = { verb: string; running: string; done: string; tone: string };
 
@@ -160,7 +160,28 @@ function readTargets(command: string, start: string, stdout: string): string[] {
     const path = line.match(/^([^:\0]+?)(?::\d+[:-]|$|:)/)?.[1]?.trim();
     if (path && !path.includes(" ")) out.add(resolve(cwd, path));
   }
-  return [...out].slice(0, 60);
+  // Words of a pattern, an option or a here-document can look like paths; only files are read.
+  return [...out].filter(p => existsSync(p)).slice(0, 60);
+}
+
+// The folder a `git commit` in the command ran in, after its `cd`s and git's own -C. The hook may
+// get the folder from before the `cd` or after it, so the hash git printed ("[main 3f9a2c1] …")
+// decides between that and `start`.
+function commitDir(command: string, start: string, stdout: string): string {
+  let cwd = start, dir = start;
+  for (const raw of segments(command)) {
+    const tokens = stripGlobals(raw), head = tokens[0]?.split("/").pop();
+    if (head === "cd" && tokens[1]) cwd = resolve(cwd, tokens[1]);
+    if (head !== "git") continue;
+    const i = gitVerb(tokens);
+    if (tokens[i] !== "commit") continue;
+    dir = cwd;
+    for (let j = 1; j < i; j++) if (tokens[j] === "-C" && tokens[j + 1]) dir = resolve(dir, tokens[++j]);
+  }
+  if (!existsSync(dir)) return start;
+  const hash = /^\[.*?([0-9a-f]{7,40})\]/m.exec(stdout)?.[1];
+  const has = (d: string) => Boolean(hash && git(d, ["rev-parse", "HEAD"]).startsWith(hash));
+  return dir !== start && !has(dir) && has(start) ? start : dir;
 }
 
 function git(cwd: string, args: string[]): string {
@@ -171,9 +192,16 @@ function git(cwd: string, args: string[]): string {
 function emit(events: Record<string, unknown>[]) {
   if (!events.length) return;
   mkdirSync(DIR, { recursive: true });
-  appendFileSync(FILE, events.map(e => JSON.stringify(e)).join("\n") + "\n");
+  // Stamped when written, not when the hook started: the mod takes what is newer than the last it
+  // saw, and a slow hook may write after a later one.
+  appendFileSync(FILE, events.map(e => JSON.stringify({ ...e, at: Date.now() })).join("\n") + "\n");
   try {
-    if (statSync(FILE).size > 256 * 1024) writeFileSync(FILE, readFileSync(FILE, "utf8").trimEnd().split("\n").slice(-KEEP).join("\n") + "\n");
+    if (statSync(FILE).size <= MAX_BYTES) return;
+    const lines = readFileSync(FILE, "utf8").trimEnd().split("\n").slice(-KEEP);
+    // Half the limit at most, so the next hooks have room before the next trim.
+    let bytes = 0, from = lines.length;
+    while (from > 0 && (bytes += Buffer.byteLength(lines[from - 1]) + 1) <= MAX_BYTES / 2) from--;
+    writeFileSync(FILE, lines.slice(Math.min(from, lines.length - 1)).join("\n") + "\n");
   } catch {}
 }
 
@@ -190,7 +218,7 @@ try {
   const list = (v: unknown) => (Array.isArray(v) ? v.map(abs).filter(Boolean).slice(0, 60) : []);
 
   if (hook === "UserPromptSubmit") {
-    const paths = [...String(input.prompt ?? "").matchAll(/(?:^|\s)@([^\s@]+)/g)].map(m => abs(m[1].replace(/^["'`]|["'`),.;:?!]+$/g, ""))).filter(Boolean);
+    const paths = [...String(input.prompt ?? "").matchAll(/(?:^|\s)@(?:"([^"\n]+)"|(\S+))/g)].map(m => abs(m[1] ?? m[2].replace(/^["'`]|["'`),.;:?!]+$/g, ""))).filter(Boolean);
     if (paths.length) events.push({ ...base, kind: "mention", paths: paths.slice(0, 20) });
   } else if (hook === "PreToolUse" && tool === "Bash") {
     const command = String(ti.command ?? ""), actions = gitActions(command);
@@ -211,9 +239,10 @@ try {
       if (!readOnly(command)) events.push({ ...base, kind: "bash-end" });
       if (actions.length) {
         const commit = ok && actions.some(a => a.verb === "git commit");
-        const detail = commit ? git(cwd, ["log", "-1", "--format=%h %s"]) : "";
-        const top = commit ? git(cwd, ["rev-parse", "--show-toplevel"]) : "";
-        const paths = commit && top ? git(cwd, ["show", "--name-only", "--format=", "HEAD"]).split("\n").filter(Boolean).slice(0, 60).map(p => `${top}/${p}`) : [];
+        const where = commit ? commitDir(command, cwd, typeof tr.stdout === "string" ? tr.stdout : "") : cwd;
+        const detail = commit ? git(where, ["log", "-1", "--format=%h %s"]) : "";
+        const top = commit ? git(where, ["rev-parse", "--show-toplevel"]) : "";
+        const paths = commit && top ? git(where, ["show", "-z", "--name-only", "--format=", "HEAD"]).split("\0").filter(Boolean).slice(0, 60).map(p => `${top}/${p}`) : [];
         events.push({ ...base, kind: "git", state: ok ? "done" : "failed", detail, paths, actions: actions.map(a => ({ verb: a.verb, label: ok ? a.done : `${a.verb.replace(/^(git|gh) /, "")} failed`, tone: ok ? a.tone : "red" })) });
       }
     }

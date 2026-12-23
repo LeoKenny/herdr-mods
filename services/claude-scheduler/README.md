@@ -50,7 +50,8 @@ Nothing takes effect until you press **Save**.
   herdr terminal from its process.
 - If the session's input box holds text you haven't sent, it is skipped and
   you are notified: sending would glue the message onto your text and submit
-  both. It is resumed on a later pass once you send or clear it.
+  both. It is resumed on a later pass once you clear it; if you send it, the
+  session has gone on by itself and is left alone.
 - Sessions that are not running in a herdr terminal can't be resumed.
 
 ### Notifications

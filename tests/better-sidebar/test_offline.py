@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -30,7 +31,7 @@ class Records(unittest.TestCase):
         spec.loader.exec_module(self.off)
         # Terminals and their spaces, as `hc get` reports them.
         self.terms = {}
-        self.off.hc_get = lambda term: self.terms.get(term)
+        self.off.hc_get = lambda term, timeout=10: self.terms.get(term)
 
     def tearDown(self):
         os.environ.clear()
@@ -43,10 +44,10 @@ class Records(unittest.TestCase):
         with open(os.path.join(d, sid + ".jsonl"), "w") as f:
             f.write(json.dumps({"type": "user", "cwd": cwd, "entrypoint": "cli", "message": {"content": "hello"}}) + "\n")
 
-    def track(self, action, sid, term, space="sp1"):
+    def track(self, action, sid, term, space="sp1", source="startup"):
         self.terms[term] = {"labels": {"herdr.space": space}, "foreground": {"name": "zsh"}, "state": "live"}
         os.environ["HC_TERMINAL_ID"] = term
-        sys.stdin = io.StringIO(json.dumps({"session_id": sid, "cwd": "/w"}))
+        sys.stdin = io.StringIO(json.dumps({"session_id": sid, "cwd": "/w", "source": source}))
         try:
             self.off.track(action)
         finally:
@@ -175,6 +176,79 @@ class Records(unittest.TestCase):
         self.assertEqual(len(sent), 1)
         self.assertIn(f"claude --resume {A}", sent[0])
         self.assertEqual(self.records("open"), [])
+        # Until its own SessionStart (or if that never comes) it is closed in its space.
+        s = self.listing()[A]
+        self.assertEqual((s["kind"], s["space"]), ("closed", "sp9"))
+
+    def test_restore_leaves_a_session_that_is_running(self):
+        # Suspended with Ctrl-Z: its terminal's foreground is a shell.
+        self.transcript(A)
+        self.track("start", A, "t1", "sp9")
+        self.point_record_at_home(A, "t1")
+        self.off.running_ids = lambda: {A}
+        sent = []
+        self.off.hc_send = lambda term, text: (sent.append(text), (True, ""))[1]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.off.restore()
+        self.assertEqual(sent, [])
+        self.assertEqual(self.records("open"), [A])
+
+    def test_two_restores_at_once_type_one_command(self):
+        self.transcript(A)
+        self.track("start", A, "t1", "sp9")
+        self.point_record_at_home(A, "t1")
+        sent = []
+
+        def send(term, text):
+            sent.append(text)
+            self.off.restore()  # another one, while this one still sends
+            return True, ""
+
+        self.off.hc_send = send
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.off.restore()
+        self.assertEqual(len(sent), 1)
+
+    def test_a_claude_started_inside_a_session_leaves_its_record_alone(self):
+        self.transcript(A)
+        self.track("start", A, "t1", "sp9")
+        self.off.running_ids = lambda: {A}
+        self.track("start", B, "t1", "sp9")
+        self.track("end", B, "t1")
+        self.assertEqual(self.records("open"), [A])
+        self.assertEqual(self.records("closed"), [])
+
+    def test_clear_moves_the_terminal_to_the_new_session(self):
+        # Same Claude, new id: the old one may still read as running for a moment.
+        self.transcript(A)
+        self.track("start", A, "t1", "sp9")
+        self.off.running_ids = lambda: {A}
+        self.track("start", B, "t1", "sp9", source="clear")
+        self.assertEqual(self.records("open"), [B])
+        self.assertEqual(self.records("closed"), [A])
+
+    def test_a_running_sessions_earlier_claude_ai_ids_still_count(self):
+        self.transcript(A)
+        path = os.path.join(self.home, ".claude", "projects", "-w", A + ".jsonl")
+        with open(path, "a") as f:
+            f.write(json.dumps({"type": "bridge-session", "bridgeSessionId": "cse_X1"}) + "\n")
+
+        def bridges():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.off.listing()
+            return json.loads(out.getvalue())["bridges"]
+
+        self.assertEqual(bridges(), ["X1"])
+        self.off.running_ids = lambda: {A}
+        self.assertEqual(bridges(), ["X1"])
+        self.assertEqual(bridges(), ["X1"])
+
+    def test_refresh_prints_only_the_list(self):
+        r = subprocess.run([sys.executable, "-I", SCRIPT, "refresh"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["sessions"], [])
+        self.assertIn("restored", r.stderr)
 
 
 if __name__ == "__main__":

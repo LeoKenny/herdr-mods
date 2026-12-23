@@ -38,7 +38,7 @@ export default class MoveTab extends View {
 
   rows() {
     const src = this.source();
-    if (!src) return [];
+    if (!src || src.space.machine) return []; // the helper moves this computer's tabs only
     const f = this.filter.toLowerCase();
     const out = spaces()
       .filter((s) => s.id !== src.space.id && s.machine === src.space.machine)
@@ -53,7 +53,7 @@ export default class MoveTab extends View {
     if (!r || !src || this.busy) return;
     this.busy = true;
     cx.notify();
-    const args = [src.tab.id, r.kind === "new" ? "new" : r.space.id, "--name", src.tab.named ? src.tab.name : ""];
+    const args = [src.tab.id, r.kind === "new" ? "new" : r.space.id, `--name=${src.tab.named ? src.tab.name : ""}`];
     cx.spawn(async () => {
       let err = null;
       try {
@@ -95,7 +95,7 @@ export default class MoveTab extends View {
         .child(div().text_size(11).text_color(t.dim).child(tabs));
     };
 
-    const title = src ? `Move “${src.tab.name}” from ${src.space.name} to…` : "No tab to move";
+    const title = src?.space.machine ? "Tabs on other machines can't be moved yet" : src ? `Move “${src.tab.name}” from ${src.space.name} to…` : "No tab to move";
 
     return v_flex()
       .id("move-tab")

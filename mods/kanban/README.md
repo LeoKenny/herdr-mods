@@ -372,11 +372,11 @@ Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the m
 
 ## Tests
 
-`tests/kanban/board.test.cjs` (the logic), `tests/kanban/test_kanban.py` (the command),
+`tests/kanban/board.test.cjs` (the logic), `tests/kanban/edit.test.cjs` (what is typed on the board and what a session's row says), `tests/kanban/test_kanban.py` (the command),
 `tests/kanban/test_accept.py` (Accept, what it merges by itself, and the hook's answer, in temporary git repositories with a bare
 folder as origin), `tests/kanban/test_sessions.py` (the sessions of a card and erasing them, in a temporary
 Claude folder, never the real one), `tests/kanban/test_helpers.py` (helpers, children and waiting for them), `tests/kanban/test_own_card.py` (parts of
-the description, steps and `--json`), `tests/kanban/test_needs.py` and `tests/kanban/needs.test.cjs` (cards that wait for others, in the command and on the board), `tests/kanban/test_quick.py` and `tests/kanban/quick.test.cjs` (model and effort by task, and "Just do it"), `tests/kanban/test_agent.py` (the Kanban agent and its requests),
+the description, steps and `--json`), `tests/kanban/test_needs.py` and `tests/kanban/needs.test.cjs` (cards that wait for others, in the command and on the board), `tests/kanban/test_quick.py` and `tests/kanban/quick.test.cjs` (model and effort by task, and "Just do it"), `tests/kanban/test_agent.py` (the Kanban agent and its requests), `tests/kanban/test_close.py` (closing the sessions of a card in Done), `tests/kanban/tabs.test.cjs` (the board's tab),
 `tests/kanban/requests.test.cjs` (how the mod carries them out), `tests/kanban/session.test.cjs` (which session a card gets, and its worktree), `tests/kanban/chat.test.cjs` (its chat and
 the narrow board) and `tests/kanban/install.test.cjs` (its installer).
 

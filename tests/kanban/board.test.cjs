@@ -86,7 +86,7 @@ test("only moving to Stuck and leaving Review ask for a note", () => {
 });
 
 test("texts can't be taken for options of the command", () => {
-  assert.deepEqual(plain(args.add("-x", "ideas")), ["add", "-x ", "--column=ideas"]);
+  assert.deepEqual(plain(args.add("-x", "ideas")), ["add", "--column=ideas", "--", "-x "]);
   assert.deepEqual(plain(args.move(3, "tasks", 4, " ")), ["move", "3", "tasks", "--before=4"]);
   assert.deepEqual(plain(args.move(3, "stuck", null, "-")), ["move", "3", "stuck", "--note=- "], "a lone dash would read standard input");
   assert.deepEqual(plain(args.move(3, "tasks", null, "", true)), ["move", "3", "tasks", "--undo"]);

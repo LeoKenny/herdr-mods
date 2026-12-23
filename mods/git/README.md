@@ -9,6 +9,9 @@ Changes, history and branches for the repository of the focused pane, in one ove
   confirmation for anything that rewrites history.
 - **Workspaces** and a command catalog (the same actions from a dialog).
 
+Unlike upstream's, it never fetches by itself: the timed refresh reads only this computer, and Fetch
+and Pull reach the remote.
+
 ## Requirements
 
 - Herdr desktop app, git.
@@ -22,8 +25,8 @@ Changes, history and branches for the repository of the focused pane, in one ove
 
 ## Tests
 
-Smoke only: `tests/smoke` checks that `main.js` parses. The bundle is not tested function by
-function (see RECIPE).
+`tests/smoke` checks that `main.js` parses, and `tests/git/vendor.test.cjs` that it is upstream's
+build plus our patch. The bundle is not tested function by function here (upstream has its own tests).
 
 ## License
 

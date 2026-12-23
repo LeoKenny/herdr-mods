@@ -72,6 +72,21 @@ class Needs(Case):
 
 
 class Dependencies(Needs):
+    def test_waiting_for_done_after_it_was_built_on_in_review_isnt_sent_back(self):
+        project = os.path.join(self.home, "repo")
+        subprocess.run(["git", "init", "-q", "-b", "main", project], check=True, env=GIT_ENV)
+        git(project, "commit", "-q", "--allow-empty", "-m", "first")
+        git(project, "branch", "feat")
+        self.cards("review", "tasks", project=project)
+        self.board("edit", 1, "--branch", "feat", "--target", "main")
+        self.needs(2, 1, review=True)
+        self.board("move", 2, "executing")
+        self.assertTrue(self.need(2)["base"])
+        self.needs(2, 1)
+        self.assertEqual((self.need(2)["when"], self.need(2)["back"]), ("done", False))
+        self.board("move", 1, "tasks")
+        self.assertTrue(self.need(2)["back"])
+
     def test_done_is_the_default_and_it_can_change(self):
         self.cards("tasks", "tasks", "tasks")
         self.needs(3, 1, 2)

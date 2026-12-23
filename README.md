@@ -12,6 +12,7 @@ My [Herdr](https://herdr.dev) mods, shared by every machine I run Herdr on.
 | `upstream/` | an untouched copy of an upstream project, with `update.sh` to bring in a newer one |
 | `.claude-plugin/marketplace.json` | lets Claude Code install `session-bar`'s plugin from this repo |
 | `tests/<name>/` | the tests of a mod (Node `node:test` or Python `unittest`) |
+| `tests/sync-mods/` | checks what `sync-mods.sh` copies, deletes and leaves alone |
 | `tests/smoke/` | checks every mod: `mod.json` is valid and every JavaScript file parses |
 | `tests/support/` | the loader the Node tests use to run a mod's pure functions without Herdr, and the sandbox the installer tests run in |
 | `sync-mods.sh` | copies `mods/` into Herdr's mods folder on this machine |
@@ -34,8 +35,8 @@ Left out of the repo: backup files (`*.bak*`), generated type files (`*.d.ts`), 
 | `better-sidebar` | sidebar with spaces, the agent manager and footer; a modified copy of Better Sidebar | Apache-2.0 |
 | `claude-scheduler` | keeps Claude's usage windows open on a schedule, and resumes limit stops | MIT |
 | `git` | changes, history and branches for the focused repository | MIT |
-| `herdr-nvim` | a real nvim per tab, with a file tree beside it | Apache-2.0 (parts from Herdr Desktop) |
-| `herdr-nvim-header` | the pane header for herdr-nvim's panes, with Preview and Source | Apache-2.0 (Herdr Desktop code) |
+| `herdr-nvim` | a real nvim per tab, with a file tree beside it | MIT (parts from Herdr Desktop, Apache-2.0) |
+| `herdr-nvim-header` | the pane header for herdr-nvim's panes, with Preview and Source | MIT (Herdr Desktop code, Apache-2.0) |
 | `kanban` | a task board per space, shared with the agents working there, and a count of what waits for you in the sidebar | MIT |
 | `move-tab` | moves a tab and its terminals to another space | MIT |
 | `nvim-links` | Ctrl-click a file path in a terminal to open it in herdr-nvim | MIT |

@@ -28,6 +28,10 @@ The list is `data/server-status/hosts.json` in the app home, read on every sampl
 gateway's own ssh keys and names. The same can be written as `{ "host": "dgx01", "via": "hypnos" }`.
 A file that is missing or unreadable means `["local"]`.
 
+The dialog's Servers panel edits the list, and sets for each server whether going online or offline
+notifies you and whether its metrics are hidden. A server that has been silent for some minutes (2
+unless you set another number there) is left out until it answers again.
+
 ## Files
 
 | Path | What it is |

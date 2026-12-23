@@ -5,7 +5,7 @@
 # Uses the endpoint Claude Code itself uses (/v1/code/sessions); it isn't documented and may change.
 #   probe   prints the response's shape (field names, a few titles) to build the list from
 #   list    prints {"sessions": [...]} or {"error": "..."} as JSON
-import json, os, sys, urllib.error, urllib.parse, urllib.request
+import http.client, json, os, sys, urllib.error, urllib.parse, urllib.request
 
 HOME = os.path.expanduser("~")
 API = "https://api.anthropic.com"
@@ -109,6 +109,6 @@ if __name__ == "__main__":
             listing()
         else:
             raise SystemExit("usage: claude_ai.py probe | list")
-    except (PermissionError, RuntimeError, OSError) as e:
+    except (RuntimeError, OSError, ValueError, http.client.HTTPException) as e:
         print(json.dumps({"error": str(e)}))
         sys.exit(1)

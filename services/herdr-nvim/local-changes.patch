@@ -1,7 +1,28 @@
+diff -ruN a/mods/herdr-nvim/card.js b/mods/herdr-nvim/card.js
+--- a/herdr-app/mods/herdr-nvim/card.js
++++ b/herdr-app/mods/herdr-nvim/card.js
+@@ -12,6 +12,7 @@
+ import { v_flex, h_flex } from "gpui-base";
+ import { appHome, closeOverlay, openOverlay, props, readTextFile, run, setShared, shared, theme } from "herdr";
+ import { appConfig } from "./ops.js";
++import { binArgv } from "./lib.js";
+ 
+ // The last time the "Neovim is needed" card opened: several requests failing
+ // at once (the tree and the controller) open one.
+@@ -78,7 +79,8 @@
+     this.close();
+     if (card.kind === "nvim") {
+       run("terminal.open", {
+-        argv: [`${appHome()}/mods/herdr-nvim/bin/herdr-nvim`, "app-install-nvim", "--pause"],
++        // The terminal opens on the shown space's machine (local patch): its own herdr-nvim.
++        argv: binArgv(["app-install-nvim", "--pause"], card.machine),
+         place: "tab", name: "Install Neovim",
+       });
+     }
 diff -ruN a/mods/herdr-nvim/lib.js b/mods/herdr-nvim/lib.js
---- a/herdr-app/mods/herdr-nvim/lib.js	2026-12-15 22:41:08.130428167 -0300
-+++ b/mods/herdr-nvim/lib.js	2026-12-15 22:41:08.149678002 -0300
-@@ -10,6 +10,43 @@
+--- a/herdr-app/mods/herdr-nvim/lib.js
++++ b/herdr-app/mods/herdr-nvim/lib.js
+@@ -10,6 +10,49 @@
    return `${appHome()}/mods/herdr-nvim/bin/herdr-nvim`;
  }
  
@@ -27,8 +48,14 @@ diff -ruN a/mods/herdr-nvim/lib.js b/mods/herdr-nvim/lib.js
 +// Runs the helper with `args` here, or on `machine` (its own install there,
 +// under that machine's home).
 +export function runBin(args, machine = null) {
-+  if (!machine) return exec(bin(), args);
-+  return exec("sh", ["-c", 'exec "$HOME/.config/herdr-app/mods/herdr-nvim/bin/herdr-nvim" "$@"', "herdr-nvim", ...args], { on: machine });
++  const [cmd, ...rest] = binArgv(args, machine);
++  return machine ? exec(cmd, rest, { on: machine }) : exec(cmd, rest);
++}
++
++// The command line runBin runs, for a terminal of that machine too (card.js).
++export function binArgv(args, machine = null) {
++  if (!machine) return [bin(), ...args];
++  return ["sh", "-c", 'exec "$HOME/.config/herdr-app/mods/herdr-nvim/bin/herdr-nvim" "$@"', "herdr-nvim", ...args];
 +}
 +
 +// The ids in a remote answer (`toggle`, `app-preview`, `pick-file`), with
@@ -45,7 +72,7 @@ diff -ruN a/mods/herdr-nvim/lib.js b/mods/herdr-nvim/lib.js
  // The focused tab as `herdr-nvim --ctx` takes it (parsed), or null without
  // one. Capture it before any await: the person may switch tabs meanwhile.
  export function place(f = focused()) {
-@@ -40,16 +77,20 @@
+@@ -40,28 +83,34 @@
  // wrong. No Neovim to start the tab's nvim with (exit 3): the card that
  // offers to install it instead, unless `quiet`.
  export async function nvim(command, args = [], tab = null, { quiet = false } = {}) {
@@ -70,9 +97,25 @@ diff -ruN a/mods/herdr-nvim/lib.js b/mods/herdr-nvim/lib.js
      }
      if (r.code === 3) {
        let missing = null;
+       try { missing = JSON.parse(r.stdout).nvim_missing; } catch {}
+       if (missing) {
+-        if (!quiet) openCard({ kind: "nvim", ...missing });
++        if (!quiet) openCard({ kind: "nvim", machine, ...missing });
+         return null;
+       }
+     }
+     notify({ title: `herdr-nvim ${command} failed`, body: (r.stderr || r.stdout).trim().slice(-400), level: "error" });
+   } catch (e) {
+-    notify({ title: "herdr-nvim is not installed here", body: `${bin()}: ${e}`, level: "error" });
++    notify(machine
++      ? { title: `herdr-nvim could not run on ${machine}`, body: String(e), level: "error" }
++      : { title: "herdr-nvim is not installed here", body: `${bin()}: ${e}`, level: "error" });
+   }
+   return null;
+ }
 diff -ruN a/mods/herdr-nvim/ops.js b/mods/herdr-nvim/ops.js
---- a/herdr-app/mods/herdr-nvim/ops.js	2026-12-15 22:41:08.130813038 -0300
-+++ b/mods/herdr-nvim/ops.js	2026-12-15 22:41:08.148146409 -0300
+--- a/herdr-app/mods/herdr-nvim/ops.js
++++ b/herdr-app/mods/herdr-nvim/ops.js
 @@ -4,7 +4,7 @@
  // where a path may go.
  
@@ -108,8 +151,8 @@ diff -ruN a/mods/herdr-nvim/ops.js b/mods/herdr-nvim/ops.js
    const r = await exec(opener, [path]).catch((e) => ({ code: 1, stderr: String(e) }));
    if (r.code !== 0) notify({ title: "Cannot open", body: r.stderr || path, level: "error" });
 diff -ruN a/mods/herdr-nvim/panel.js b/mods/herdr-nvim/panel.js
---- a/herdr-app/mods/herdr-nvim/panel.js	2026-12-15 22:41:08.130966264 -0300
-+++ b/mods/herdr-nvim/panel.js	2026-12-15 22:41:08.148904353 -0300
+--- a/herdr-app/mods/herdr-nvim/panel.js
++++ b/herdr-app/mods/herdr-nvim/panel.js
 @@ -2,6 +2,7 @@
  // the commands the tab bar's Files button runs on it (mods/tabs/main.js).
  
@@ -134,19 +177,29 @@ diff -ruN a/mods/herdr-nvim/panel.js b/mods/herdr-nvim/panel.js
  
  // The ones a pane of the tab shows: the tab's nvim pane.
 diff -ruN a/mods/herdr-nvim/preview.js b/mods/herdr-nvim/preview.js
---- a/herdr-app/mods/herdr-nvim/preview.js	2026-12-15 22:41:08.131393867 -0300
-+++ b/mods/herdr-nvim/preview.js	2026-12-15 22:41:08.148367190 -0300
+--- a/herdr-app/mods/herdr-nvim/preview.js
++++ b/herdr-app/mods/herdr-nvim/preview.js
 @@ -11,7 +11,8 @@
  
  import { div, image } from "gpui-kit";
  import { v_flex, TextView } from "gpui-base";
 -import { appHome, exec, panes, setShared, shared, theme, watchFolder } from "herdr";
 +import { appHome, exec, panes, readTextFile, setShared, shared, theme, watchFolder } from "herdr";
-+import { machineOf } from "./lib.js";
++import { bare, machineOf } from "./lib.js";
  import * as fs from "fs/promises";
  
  const KINDS = {
-@@ -83,13 +84,39 @@
+@@ -19,6 +20,9 @@
+   png: "image", jpg: "image", jpeg: "image", gif: "image", webp: "image", bmp: "image", ico: "image", svg: "image",
+ };
+ const MAX_BYTES = { markdown: 2 * 1024 * 1024, image: 30 * 1024 * 1024 };
++// What can be read of another machine's file: text stops at 1 MiB, and exec's output at 8 MiB,
++// which is a little under 6 MiB of a file as base64 with its line ends.
++const MAX_REMOTE = { markdown: 1024 * 1024, image: 5.5 * 1024 * 1024 };
+ const CACHE = "mods/herdr-nvim/.cache";
+ const CACHE_KEEP = 40;
+ // shared(): which file each tab's preview shows, for its pane header.
+@@ -83,17 +87,49 @@
    }
  }
  
@@ -164,6 +217,8 @@ diff -ruN a/mods/herdr-nvim/preview.js b/mods/herdr-nvim/preview.js
 +  }
 +  return out.subarray(0, o);
 +}
++
++const tooBig = (bytes) => ({ error: `Too big to preview (${(bytes / 1048576).toFixed(1)} MB).` });
 +
 +async function readRemote(file, kind, on) {
 +  if (kind === "markdown") {
@@ -184,24 +239,46 @@ diff -ruN a/mods/herdr-nvim/preview.js b/mods/herdr-nvim/preview.js
    let data;
    try {
 -    data = kind === "markdown" ? await readText(file) : await readBytes(file);
++    if (on) {
++      const size = Number((await exec("stat", ["-L", "-c", "%s", file], { on })).stdout);
++      if (size > MAX_REMOTE[kind]) return tooBig(size);
++    }
 +    data = on ? await readRemote(file, kind, on) : kind === "markdown" ? await readText(file) : await readBytes(file);
    } catch {
      return { error: "The file is gone." };
    }
-@@ -111,9 +138,18 @@
+-  if (data.length > MAX_BYTES[kind]) return { error: `Too big to preview (${(data.length / 1048576).toFixed(1)} MB).` };
++  if (data.length > MAX_BYTES[kind]) return tooBig(data.length);
+   if (kind === "markdown") return { kind, text: data };
+   const ext = /\.([^./]+)$/.exec(file)[1].toLowerCase();
+   return { kind, src: await cached(data, ext) };
+@@ -102,18 +138,30 @@
+ export class Preview {
+   constructor(props, cx) {
+     this.file = props.preview;
+-    this.tab = props.tab;
+     this.shown = null;
+     // Only tabs that still show a preview keep their entry.
+     const showing = new Set(panes().filter((p) => p.terminal === null && p.mod === "herdr-nvim").map((p) => p.tab));
++    // herdr-nvim on another machine gives the tab as it knows it, without the machine (local
++    // patch): the pane has it whole.
++    this.tab = showing.has(props.tab) ? props.tab : [...showing].find((tab) => bare(tab) === bare(props.tab)) ?? props.tab;
+     const kept = Object.fromEntries(Object.entries(shared(SHOWN) ?? {}).filter(([tab]) => showing.has(tab)));
+     setShared(SHOWN, { ...kept, [this.tab]: this.file });
      cx.spawn(async (cx) => {
        // A changed path of the folder's root means "anything may have changed".
        const ours = (changed) => !changed.length || changed.some((p) => p === this.file || p === dirname(this.file));
 +      const on = machineOf(this.tab);
++      const stamp = async () => (await exec("stat", ["-L", "-c", "%y %s", this.file], { on }).catch(() => null))?.stdout ?? null;
        while (!this.closed) {
 -        this.shown = await load(this.file);
++        // Taken before the file is read: a save in between shows at the next look.
++        const was = on ? await stamp() : null;
 +        this.shown = await load(this.file, on);
          cx.notify();
 +        // Another machine's folder can't be watched from here: its size and
 +        // time are looked at every 2 s, and it loads again when they change.
 +        if (on) {
-+          const stamp = async () => (await exec("stat", ["-c", "%Y %s", this.file], { on }).catch(() => null))?.stdout ?? null;
-+          const was = await stamp();
 +          while (!this.closed && (await cx.sleep(2000), await stamp()) === was);
 +          continue;
 +        }
@@ -209,8 +286,8 @@ diff -ruN a/mods/herdr-nvim/preview.js b/mods/herdr-nvim/preview.js
        }
      });
 diff -ruN a/mods/herdr-nvim/sync.js b/mods/herdr-nvim/sync.js
---- a/herdr-app/mods/herdr-nvim/sync.js	2026-12-15 22:41:08.131763531 -0300
-+++ b/mods/herdr-nvim/sync.js	2026-12-15 22:41:08.147932185 -0300
+--- a/herdr-app/mods/herdr-nvim/sync.js
++++ b/herdr-app/mods/herdr-nvim/sync.js
 @@ -186,7 +186,8 @@
      if (prev?.files && !cur.files) t.keepAt = 0;
      const want = wanted(cur, prev, {
@@ -222,9 +299,9 @@ diff -ruN a/mods/herdr-nvim/sync.js b/mods/herdr-nvim/sync.js
        hidByTreeKey,
      });
 diff -ruN a/mods/herdr-nvim/tree-model.js b/mods/herdr-nvim/tree-model.js
---- a/herdr-app/mods/herdr-nvim/tree-model.js	2026-12-15 22:41:08.132188410 -0300
-+++ b/mods/herdr-nvim/tree-model.js	2026-12-15 22:41:08.149134870 -0300
-@@ -33,9 +33,11 @@
+--- a/herdr-app/mods/herdr-nvim/tree-model.js
++++ b/herdr-app/mods/herdr-nvim/tree-model.js
+@@ -33,9 +33,12 @@
      this.showIgnored = false;
    }
  
@@ -232,32 +309,43 @@ diff -ruN a/mods/herdr-nvim/tree-model.js b/mods/herdr-nvim/tree-model.js
 +  // `machine`: the machine the root is on (a remote space's), null for this one.
 +  reset(root, machine = null) {
      this.version = (this.version ?? 0) + 1;
++    this.gen = (this.gen ?? 0) + 1; // an answer for an earlier root is dropped, also one with the same path on another machine
      this.root = root;
 +    this.machine = machine;
      this.marksAt = 0;
      this.entries = new Map(); // folder -> [{name, dir}]
      this.loads = new Map(); // folder -> the latest listing's number
-@@ -50,7 +52,7 @@
+@@ -48,10 +51,10 @@
+   // The latest listing of a folder wins, whichever finishes first; one that
+   // changed nothing changes no rows. Returns whether it changed any.
    async load(folder) {
-     const root = this.root, seq = (this.loads.get(folder) ?? 0) + 1;
+-    const root = this.root, seq = (this.loads.get(folder) ?? 0) + 1;
++    const gen = this.gen, seq = (this.loads.get(folder) ?? 0) + 1;
      this.loads.set(folder, seq);
 -    const { entries, ignored } = await listFolder(folder);
+-    if (this.root !== root || this.loads.get(folder) !== seq) return false;
 +    const { entries, ignored } = await listFolder(folder, this.machine);
-     if (this.root !== root || this.loads.get(folder) !== seq) return false;
++    if (this.gen !== gen || this.loads.get(folder) !== seq) return false;
      const same = (a, b) => a && a.length === b.length && a.every((e, i) => e.name === b[i].name && e.dir === b[i].dir);
      const was = this.ignored.get(folder);
-@@ -69,7 +71,7 @@
-   async refreshMarks() {
-     const root = this.root;
-     this.marksAt = Date.now();
--    const marks = await gitMarks(root);
-+    const marks = await gitMarks(root, this.machine);
-     if (this.root === root) this.marks = marks;
+     if (same(this.entries.get(folder), entries) && was && was.size === ignored.size && [...ignored].every((n) => was.has(n))) return false;
+@@ -67,10 +70,10 @@
    }
  
+   async refreshMarks() {
+-    const root = this.root;
++    const gen = this.gen;
+     this.marksAt = Date.now();
+-    const marks = await gitMarks(root);
+-    if (this.root === root) this.marks = marks;
++    const marks = await gitMarks(this.root, this.machine);
++    if (this.gen === gen) this.marks = marks;
+   }
+ 
+   // After a watch batch (absolute paths; one that holds the root means
 diff -ruN a/mods/herdr-nvim/tree-view.js b/mods/herdr-nvim/tree-view.js
---- a/herdr-app/mods/herdr-nvim/tree-view.js	2026-12-15 22:41:08.132482552 -0300
-+++ b/mods/herdr-nvim/tree-view.js	2026-12-15 22:41:08.149335060 -0300
+--- a/herdr-app/mods/herdr-nvim/tree-view.js
++++ b/herdr-app/mods/herdr-nvim/tree-view.js
 @@ -25,6 +25,18 @@
  
  const HINT = "? keys";
@@ -318,16 +406,19 @@ diff -ruN a/mods/herdr-nvim/tree-view.js b/mods/herdr-nvim/tree-view.js
        this.readTreeKey();
        if (file) await this.reveal(file, cx);
        if (!watch) return;
-@@ -199,7 +214,7 @@
+@@ -199,8 +214,10 @@
        // only for a new file or a new FocusGained.
        let seen = await this.nvimState();
        while (this.currentGen === gen) {
 -        const changed = await watchFolder(dirname(watch));
 +        const changed = await watchOn(dirname(watch), where.machine, cx, REMOTE_STATE_MS);
          if (this.currentGen !== gen) return;
++        // Files closed: another machine isn't asked again and again for a tree no one sees.
++        if (where.machine && !panelState(layout())?.files) continue;
          // Its own file, or the temp file nvim renames over it.
          if (changed.length && !changed.some((p) => p.startsWith(watch) || p === dirname(watch))) continue;
-@@ -219,7 +234,7 @@
+         const now = await this.nvimState();
+@@ -219,7 +236,7 @@
      // Only the shown tab's file: right after a switch the old one is no
      // answer for this tab.
      const ours = this.watching && this.watchingTab === this.place?.tab;
@@ -336,7 +427,7 @@ diff -ruN a/mods/herdr-nvim/tree-view.js b/mods/herdr-nvim/tree-view.js
      try { return (text && JSON.parse(text)) || {}; } catch { return {}; }
    }
  
-@@ -447,7 +462,7 @@
+@@ -447,7 +464,7 @@
        delete: (row, _rows, cx) => this.action("delete", row, cx),
        yank: (row, _rows, cx) => this.action("yank", row, cx),
        paste: (row, _rows, cx) => this.action("paste", row, cx),
@@ -345,7 +436,7 @@ diff -ruN a/mods/herdr-nvim/tree-view.js b/mods/herdr-nvim/tree-view.js
        hidden: () => { this.model.showHidden = !this.model.showHidden; },
        ignored: () => { this.model.showIgnored = !this.model.showIgnored; },
        collapse: () => this.model.collapseAll(),
-@@ -501,7 +516,7 @@
+@@ -501,7 +518,7 @@
      do {
        f.again = false;
        const query = f.query;
@@ -354,7 +445,7 @@ diff -ruN a/mods/herdr-nvim/tree-view.js b/mods/herdr-nvim/tree-view.js
        if (this.filter !== f) return;
        if (!f.again) { f.results = results; this.selected = 0; cx.notify(); }
      } while (f.again);
-@@ -616,8 +631,7 @@
+@@ -616,8 +633,7 @@
        this.scrolledTo = key;
        this.scroll.scroll_to_item(this.selected);
      }
@@ -365,8 +456,8 @@ diff -ruN a/mods/herdr-nvim/tree-view.js b/mods/herdr-nvim/tree-view.js
        // The controller hands this tree the keyboard with `pane.go`, which
        // needs it laid out: say when it is.
 diff -ruN a/mods/herdr-nvim/tree.js b/mods/herdr-nvim/tree.js
---- a/herdr-app/mods/herdr-nvim/tree.js	2026-12-15 22:41:08.132590028 -0300
-+++ b/mods/herdr-nvim/tree.js	2026-12-15 22:41:08.151619354 -0300
+--- a/herdr-app/mods/herdr-nvim/tree.js
++++ b/herdr-app/mods/herdr-nvim/tree.js
 @@ -15,8 +15,9 @@
    + '[ "$#" -gt 0 ] && printf "%s\\0" "$@" | git -C "$dir" check-ignore -z --stdin 2>/dev/null; exit 0';
  
@@ -412,7 +503,7 @@ diff -ruN a/mods/herdr-nvim/tree.js b/mods/herdr-nvim/tree.js
    for (const entry of status.stdout.split("\0").filter(Boolean)) {
 diff -ruN a/mods/herdr-nvim-header/main.js b/mods/herdr-nvim-header/main.js
 --- a/herdr-app/mods/herdr-nvim-header/main.js
-+++ b/mods/herdr-nvim-header/main.js
++++ b/herdr-app/mods/herdr-nvim-header/main.js
 @@ -9,6 +9,8 @@
  //
  // nvim's file comes from what the tab's nvim tells the tree (`app-current`'s

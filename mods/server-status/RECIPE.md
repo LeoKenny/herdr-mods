@@ -19,7 +19,8 @@
 ## Rules
 
 - A server is probed through the hosts file on every sample, so an edit shows within one sample.
-- The history is shared by every view of the mod; a view that opens late reads what is there.
+- Each view (the widget, the dialog) has its own copy of the module and takes its own samples. A view
+  that opens gets the history so far from `history.json`, once.
 - Nothing is written on a server.
 
 ## Changing it

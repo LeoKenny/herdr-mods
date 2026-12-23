@@ -1,8 +1,12 @@
+import contextlib
 import datetime as dt
+import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "..", "mods", "claude-scheduler"))
@@ -100,6 +104,11 @@ class Validate(unittest.TestCase):
                 cfg, err = cs.load_config(good)
                 self.assertIs(cfg, good)
                 self.assertIn("config.json", err)
+                with open(cs.CONFIG, "wb") as f:
+                    f.write(b"\xff\xfe{}")  # not UTF-8
+                cfg, err = cs.load_config(good)
+                self.assertIs(cfg, good)
+                self.assertIn("config.json", err)
             finally:
                 cs.CONFIG = old
 
@@ -138,6 +147,94 @@ class Parsing(unittest.TestCase):
         self.assertEqual(cs.unsent_text("❯ old prompt\n● reply\n────\n❯ \n────"), "")
         self.assertEqual(cs.unsent_text("❯ old prompt\n────\n❯ half typed\n────"), "half typed")
         self.assertEqual(cs.unsent_text("no prompt here"), "")
+
+
+class Running(unittest.TestCase):
+    """The ticks and the event log, in a temporary state folder, with no Claude and no hc."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.old = {n: getattr(cs, n) for n in ("STATE_DIR", "EVENTS", "live_sessions", "last_entry", "pid_alive",
+                                                "terminal_for", "terminal_status", "hc", "kick", "shutil", "subprocess")}
+        cs.STATE_DIR = self.tmp.name
+        cs.EVENTS = os.path.join(self.tmp.name, "events.jsonl")
+        self.said = contextlib.redirect_stdout(io.StringIO())
+        self.said.__enter__()
+        # One session, stopped by a limit that reset long ago.
+        entry = {"type": "assistant", "uuid": "u1", "quotaLimits": {"status": "rejected", "resetsAt": 1}}
+        cs.live_sessions = lambda: [{"sessionId": "s1", "pid": 1, "name": "private"}]
+        cs.last_entry = lambda sid: entry
+        cs.pid_alive = lambda pid: True
+        cs.terminal_for = lambda pid: "t1"
+        cs.terminal_status = lambda address: "idle"
+        self.sent = []
+        self.send_code = 0
+        self.st = {"kicker": {}, "resume": {"pending": {}, "done": [], "skipped": {}}}
+
+        def hc(*args):
+            if args[0] == "send":
+                self.sent.append(args)
+                return self.send_code, "no"
+            return 0, "❯ "
+        cs.hc = hc
+
+    def tearDown(self):
+        self.said.__exit__(None, None, None)
+        for n, v in self.old.items():
+            setattr(cs, n, v)
+        self.tmp.cleanup()
+
+    def resume(self, *sessions):
+        cfg = cs.validate({"resume": {"enabled": True, "sessions": list(sessions)}})
+        cs.resume_tick(cfg, self.st, dt.datetime.now())
+
+    def test_a_stopped_session_is_resumed_once(self):
+        self.resume()
+        self.resume()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_session_taken_off_the_list_is_not_resumed(self):
+        self.st["resume"]["pending"]["s1:u1"] = {"sessionId": "s1", "pid": 1, "name": "private", "resetsAt": 1}
+        self.resume("other")
+        self.assertEqual((self.sent, self.st["resume"]["pending"]), ([], {}))
+
+    def test_a_send_that_keeps_failing_is_reported_once(self):
+        self.send_code = 1
+        for _ in range(3):
+            self.resume()
+        self.assertEqual(len(self.sent), 3)
+        self.assertEqual([e["kind"] for e in cs.recent_events(9)].count("resume-failed"), 1)
+
+    def test_missed_notifications_outlast_other_events(self):
+        cs.shutil = type("S", (), {"which": staticmethod(lambda c: None)})
+        cs.event("skipped", "has unsent text", notify=True)
+        for _ in range(20):
+            cs.event("kick", "window open")
+        self.assertEqual([e["kind"] for e in cs.recent_events(12, missed=True)], ["skipped"])
+        self.assertEqual(len(cs.recent_events(12)), 12)
+
+    def test_a_notifier_that_hangs_is_passed_over(self):
+        def run(*a, **k):
+            raise subprocess.TimeoutExpired("notify-send", 10)
+        cs.shutil = type("S", (), {"which": staticmethod(lambda c: c)})
+        cs.subprocess = type("P", (), {"run": staticmethod(run), "TimeoutExpired": subprocess.TimeoutExpired})
+        cs.event("config-error", "bad", notify=True)
+
+    def test_a_start_in_the_hour_spring_skips_kicks_once(self):
+        old = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        try:
+            kicks = []
+            cs.kick = lambda st: (kicks.append(1), (True, None, "ok"))[1]
+            cfg = config(sun=("02:30", "09:00"))
+            day = dt.datetime(2027, 3, 14)
+            for minutes in range(180, 200):  # 03:00 on: 02:30 doesn't exist that day
+                cs.kicker_tick(cfg, self.st, day + dt.timedelta(minutes=minutes))
+            self.assertEqual(len(kicks), 1)
+        finally:
+            os.environ.pop("TZ") if old is None else os.environ.update(TZ=old)
+            time.tzset()
 
 
 if __name__ == "__main__":

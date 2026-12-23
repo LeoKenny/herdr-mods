@@ -8,6 +8,7 @@
 import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, readTextFile, appHome, machines, checking, notify } from "herdr";
+import { findNode } from "./find-node.js";
 
 const OFF_FOLDS = ["off", "off-int", "off-closed", "off-remote"];
 const SCRIPT = "mods/better-sidebar/offline.py";
@@ -24,21 +25,13 @@ const spaceOf = (s) => (s.space ? (s.machine ? `${s.machine}/${s.space}` : s.spa
 const KEY = { changed: "idle.changed", pins: "idle.pins", hidden: "idle.offHidden", fold: "idle.offFold", closedOpen: "idle.closedOpen", migrated: "idle.migrated" };
 const OLD_STORE = "data/idle-agent-manager/store.json";
 
-function find(node, id) {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const found = find(child, id);
-    if (found) return found;
-  }
-  return null;
-}
 
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
-const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+const narrow = () => (findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
 // To the rail (on macOS wide enough for the traffic lights), or back to the width it had.
 function toggleSidebar() {
-  const width = find(layout(), "sidebar")?.size?.px;
+  const width = findNode(layout(), "sidebar")?.size?.px;
   if (!narrow()) setShared("sidebar.width", width);
   // Mods edited before the rail went by width still read the flag.
   setShared("sidebar.collapsed", !narrow());
@@ -114,6 +107,8 @@ export class Idle {
     this.offline = {};
     this.running = {};
     this.bridges = {};
+    this.refreshing = new Map(); // machine ("" is this one) -> whether to read it again after
+    this.removed = new Set(); // sessions deleted here: a list read before that still has them
     this.cloud = { sessions: [], error: null };
     this.ticks = 0;
     try { this.hidden = new Set(JSON.parse(localStorage.getItem(KEY.hidden) ?? "[]")); } catch { this.hidden = new Set(); }
@@ -172,7 +167,8 @@ export class Idle {
     });
   }
 
-  // Sessions on claude.ai; on failure the last list stays and the error shows in Remote.
+  // Sessions on claude.ai; on failure the last list stays, and the error shows in Remote when
+  // there is none.
   refreshCloud(cx) {
     if (this.cloudBusy || checking()) return;
     this.cloudBusy = true;
@@ -180,7 +176,7 @@ export class Idle {
       try {
         const r = await exec("python3", ["-I", `${appHome()}/${CLOUD}`, "list"], { timeout: 60000 });
         const d = JSON.parse(r.stdout || "{}");
-        if (d.error) this.cloud.error = d.error;
+        if (d.error || r.code !== 0) this.cloud.error = d.error || (r.stderr ?? "").trim().split("\n").pop() || "failed";
         else this.cloud = { sessions: (d.sessions ?? []).map((s) => ({ ...s, kind: "remote", off: true, machine: null })), error: null };
       } catch (e) {
         this.cloud.error = String(e);
@@ -245,7 +241,6 @@ export class Idle {
       .when(!hovered, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(s.updated ? duration(now - s.updated) : "")));
   }
 
-  // Runs offline.py on this machine and each connected one; a machine that fails keeps its last list.
   // The Claude agents running now, on any machine.
   claudeSignature() {
     return agents()
@@ -255,44 +250,44 @@ export class Idle {
       .join(" ");
   }
 
-  // A refresh asked for while one runs is run again right after it.
+  // Runs offline.py on this machine and each connected one. Each machine is read on its own, so
+  // a slow one holds up no other.
   refreshOffline(cx) {
     if (checking()) return;
-    if (this.refreshing) {
-      this.refreshAgain = true;
+    cx.spawn(async (cx) => {
+      this.src ??= await readTextFile(`${appHome()}/${SCRIPT}`);
+      if (!this.src) return;
+      const names = ["", ...machines().filter((m) => m.name && m.layout !== "unavailable").map((m) => m.name)];
+      for (const k of Object.keys(this.offline)) if (!names.includes(k)) { delete this.offline[k]; delete this.running[k]; delete this.bridges[k]; }
+      cx.notify();
+      await Promise.all(names.map((name) => this.refreshMachine(name, cx)));
+    });
+  }
+
+  // One machine's lists; if it fails it keeps the last ones. A refresh asked for while one runs
+  // is run again right after it. It also resumes that machine's cut-off sessions: a record is
+  // closed once its session is typed into its terminal, so each one is resumed once; a record
+  // whose terminal isn't ready yet (herdr-core brings them back after a restart) is tried again.
+  async refreshMachine(name, cx) {
+    if (this.refreshing.has(name)) {
+      this.refreshing.set(name, true);
       return;
     }
-    this.refreshing = true;
-    this.refreshAgain = false;
-    cx.spawn(async (cx) => {
+    const on = name || null;
+    do {
+      this.refreshing.set(name, false);
       try {
-        this.src ??= await readTextFile(`${appHome()}/${SCRIPT}`);
-        if (!this.src) return;
-        const names = [null, ...machines().filter((m) => m.name && m.layout !== "unavailable").map((m) => m.name)];
-        // Restore cut-off sessions per machine, on every refresh. A record is dropped once its
-        // session is typed into its terminal, so each one is resumed once; a record whose terminal
-        // isn't ready yet (herdr-core brings them back after a restart) is simply tried again.
-        await Promise.all(names.map(async (on) => {
-          try {
-            await exec("python3", ["-I", "-c", this.src, "restore"], { on, timeout: 60000 });
-            const r = await exec("python3", ["-I", "-c", this.src, "list"], { on, timeout: 60000 });
-            if (r.code !== 0) return;
-            const d = JSON.parse(r.stdout);
-            this.offline[on ?? ""] = (d.sessions ?? []).map((s) => ({ ...s, machine: on, off: true }));
-            this.running[on ?? ""] = d.running ?? [];
-            this.bridges[on ?? ""] = d.bridges ?? [];
-            // Each machine shows as soon as it answers, not when the slowest one does.
-            cx.notify();
-          } catch {}
-        }));
-        const known = new Set(["", ...names.filter(Boolean)]);
-        for (const k of Object.keys(this.offline)) if (!known.has(k)) { delete this.offline[k]; delete this.running[k]; delete this.bridges[k]; }
-      } finally {
-        this.refreshing = false;
-      }
-      cx.notify();
-      if (this.refreshAgain) this.refreshOffline(cx);
-    });
+        const r = await exec("python3", ["-I", "-c", this.src, "refresh"], { on, timeout: 60000 });
+        if (r.code === 0) {
+          const d = JSON.parse(r.stdout);
+          this.offline[name] = (d.sessions ?? []).map((s) => ({ ...s, machine: on, off: true }));
+          this.running[name] = d.running ?? [];
+          this.bridges[name] = d.bridges ?? [];
+          cx.notify();
+        }
+      } catch {}
+    } while (this.refreshing.get(name));
+    this.refreshing.delete(name);
   }
 
   // One list across machines: running anywhere drops it; a transcript copied to
@@ -303,7 +298,7 @@ export class Idle {
     for (const [k, at] of this.opening) if (now - at > 60000 || running.has(k)) this.opening.delete(k);
     const best = new Map();
     for (const s of Object.values(this.offline).flat()) {
-      if (s.id && (running.has(s.id) || this.opening.has(s.id))) continue;
+      if (s.id && (running.has(s.id) || this.opening.has(s.id) || this.removed.has(s.id))) continue;
       const k = s.id || offKey(s);
       const cur = best.get(k);
       if (!cur) { best.set(k, { ...s, copies: [s.machine] }); continue; }
@@ -348,7 +343,8 @@ export class Idle {
   // Deletes the transcript on every machine that has a copy (a record without an id: forgets the record).
   remove(s) {
     if (!s.id) return this.offlineCall(s, ["forget", s.record]);
-    for (const on of s.copies ?? [s.machine]) this.offlineCall({ ...s, machine: on }, ["delete", s.id]);
+    this.removed.add(s.id);
+    for (const on of s.copies ?? [s.machine]) this.offlineCall({ ...s, machine: on }, ["delete", s.id], () => this.removed.delete(s.id));
   }
 
   // Stops a running Claude session, deletes it like an offline one, then closes its terminal.
@@ -443,11 +439,14 @@ export class Idle {
     });
   }
 
-  offlineCall(s, args) {
-    if (!this.src) return;
+  offlineCall(s, args, failed = () => {}) {
+    if (!this.src) return failed();
     exec("python3", ["-I", "-c", this.src, ...args], { on: s.machine, timeout: 30000 })
-      .then((r) => { if (r.code !== 0) notify({ title: "Offline session", body: (r.stderr || r.stdout).trim().split("\n").pop(), level: "error" }); })
-      .catch((e) => notify({ title: "Offline session", body: String(e), level: "error" }));
+      .then((r) => { if (r.code !== 0) throw (r.stderr || r.stdout).trim().split("\n").pop(); })
+      .catch((e) => {
+        failed();
+        notify({ title: "Offline session", body: String(e), level: "error" });
+      });
     const k = s.id || offKey(s);
     for (const m of Object.keys(this.offline)) this.offline[m] = this.offline[m].filter((x) => (x.id || offKey(x)) !== k);
   }
@@ -591,13 +590,14 @@ export class Idle {
   }
 
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
-  tree(all, addr, lead = []) {
-    const kids = all.filter((k) => k.parent === addr && k.state === "live");
+  // `childrenOf`: parent address -> its live terminals.
+  tree(childrenOf, addr, lead = []) {
+    const kids = childrenOf.get(addr) ?? [];
     return kids.flatMap((k, i) => {
       const last = i === kids.length - 1;
       return [
         { t: k, lines: [...lead, last ? "└" : "├"] },
-        ...this.tree(all, k.address, [...lead, last ? "" : "│"]),
+        ...this.tree(childrenOf, k.address, [...lead, last ? "" : "│"]),
       ];
     });
   }
@@ -781,17 +781,23 @@ export class Idle {
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
     this.migratePins(all);
+    const childrenOf = new Map();
+    for (const k of all) {
+      if (!k.parent || k.state !== "live") continue;
+      if (!childrenOf.has(k.parent)) childrenOf.set(k.parent, []);
+      childrenOf.get(k.parent).push(k);
+    }
     const shown = focused()?.agent;
     const now = Date.now();
     this.track(list, now);
     // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
     // it, it gets no row of its own, unless it's pinned.
-    const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
+    const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(childrenOf, a.address).map((s) => s.t.address)));
     list = list.filter((a) => a.pinned || !nested.has(a.address));
     const tabCounts = new Map();
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
     const byPriority = sort.id === "priority";
-    const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => RANK[kidStatus(s.t, this.listed)] ?? 0))]));
+    const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(childrenOf, a.address).map((s) => RANK[kidStatus(s.t, this.listed)] ?? 0))]));
     const rankOf = (a) => urgency.get(a.address);
     if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
     const pinned = list.filter((a) => a.pinned);
@@ -800,7 +806,7 @@ export class Idle {
     setAgentOrder(list.map((a) => a.address));
 
     const withKids = (a, i) => {
-      const subs = collapsed ? [] : this.tree(all, a.address);
+      const subs = collapsed ? [] : this.tree(childrenOf, a.address);
       const r = row(a, i, subs);
       if (this.folded.has(a.address)) return [r];
       return [r, ...subs.map((s) => this.subRow(t, s, shown, byPriority))];

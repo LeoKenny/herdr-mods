@@ -24,7 +24,9 @@ const DIR = "mods/file-icons";
 // extension wins ("spec.ts" over "ts"). Light themes check the theme's light table first.
 const bare = name => name.replace(/^__(.+)__$/, "$1").replace(/^[._-]/, "");
 const opened = id => id.endsWith("_light") ? `${id.slice(0, -6)}-open_light` : `${id}-open`;
-function lookup(table, key, dark) { return (dark ? undefined : ICONS.light[table][key]) ?? ICONS[table][key]; }
+// Own keys only: a folder named "constructor" is not the table's own.
+const own = (table, key) => Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+function lookup(table, key, dark) { return (dark ? undefined : own(ICONS.light[table], key)) ?? own(ICONS[table], key); }
 function icon(path, dir, open, dark) {
   const parts = path.toLowerCase().split("/"), name = parts[parts.length - 1];
   const table = dir ? "folderNames" : "fileNames", find = key => lookup(table, key, dark) ?? (dir ? lookup(table, bare(key), dark) : undefined);
@@ -62,12 +64,27 @@ export default class Files extends View {
   }
 
   watch(root, cx) {
-    if (this.on || this.watched === root) return;
+    if (this.on || this.watched === root || Date.now() < (this.watchAgainAt ?? 0)) return;
     this.watched = root;
+    const run = this.watchRun = (this.watchRun ?? 0) + 1;
     cx.spawn(async cx => {
-      try { while (this.watched === root) { await watchFolder(root); if (this.watched === root) this.refresh(cx); } }
-      catch { if (this.watched === root) this.watched = null; }
+      try {
+        while (this.watchRun === run) {
+          await (this.folderWatch = watchFolder(root));
+          if (this.watchRun === run) this.refresh(cx);
+        }
+      } catch {
+        // Too many folders to watch, usually: tried again in 5 minutes, not at each 10 s refresh.
+        if (this.watchRun === run) { this.watched = null; this.watchAgainAt = Date.now() + 300000; }
+      }
     });
+  }
+
+  // Another folder is shown: the watch on the last one is given back.
+  unwatch() {
+    this.watchRun = (this.watchRun ?? 0) + 1;
+    this.watched = null; this.watchAgainAt = 0;
+    this.folderWatch?.cancel?.(); this.folderWatch = null;
   }
 
   async loadFolder(path, context) {
@@ -84,14 +101,17 @@ export default class Files extends View {
     const { cwd, on } = location(), context = key();
     if (context !== this.context) {
       this.context = context; this.root = cwd; this.on = on; this.entries = new Map(); this.folders = new Set();
-      this.pending = new Set(); this.marks = {}; this.show(null); this.watched = null; this.error = null; this.limited = false;
+      this.pending = new Set(); this.marks = {}; this.show(null); this.unwatch(); this.error = null; this.limited = false;
     }
     if (!cwd) return;
     this.loading = true;
     this.limited = false;
     cx.spawn(async cx => {
       try {
-        for (const path of ["", ...this.folders]) await this.loadFolder(path, context);
+        for (const path of ["", ...this.folders]) {
+          try { await this.loadFolder(path, context); }
+          catch (e) { if (!path) throw e; this.folders.delete(path); this.entries.delete(path); } // gone from the disk
+        }
         const top = await exec("git", ["rev-parse", "--show-toplevel"], { cwd, on }).catch(() => null);
         const marks = {};
         if (top?.code === 0) {

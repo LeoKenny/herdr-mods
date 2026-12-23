@@ -36,6 +36,7 @@ export class TreeModel {
   // `machine`: the machine the root is on (a remote space's), null for this one.
   reset(root, machine = null) {
     this.version = (this.version ?? 0) + 1;
+    this.gen = (this.gen ?? 0) + 1; // an answer for an earlier root is dropped, also one with the same path on another machine
     this.root = root;
     this.machine = machine;
     this.marksAt = 0;
@@ -50,10 +51,10 @@ export class TreeModel {
   // The latest listing of a folder wins, whichever finishes first; one that
   // changed nothing changes no rows. Returns whether it changed any.
   async load(folder) {
-    const root = this.root, seq = (this.loads.get(folder) ?? 0) + 1;
+    const gen = this.gen, seq = (this.loads.get(folder) ?? 0) + 1;
     this.loads.set(folder, seq);
     const { entries, ignored } = await listFolder(folder, this.machine);
-    if (this.root !== root || this.loads.get(folder) !== seq) return false;
+    if (this.gen !== gen || this.loads.get(folder) !== seq) return false;
     const same = (a, b) => a && a.length === b.length && a.every((e, i) => e.name === b[i].name && e.dir === b[i].dir);
     const was = this.ignored.get(folder);
     if (same(this.entries.get(folder), entries) && was && was.size === ignored.size && [...ignored].every((n) => was.has(n))) return false;
@@ -69,10 +70,10 @@ export class TreeModel {
   }
 
   async refreshMarks() {
-    const root = this.root;
+    const gen = this.gen;
     this.marksAt = Date.now();
-    const marks = await gitMarks(root, this.machine);
-    if (this.root === root) this.marks = marks;
+    const marks = await gitMarks(this.root, this.machine);
+    if (this.gen === gen) this.marks = marks;
   }
 
   // After a watch batch (absolute paths; one that holds the root means

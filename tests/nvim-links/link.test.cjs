@@ -5,7 +5,7 @@ const { test, beforeEach } = require("node:test");
 const assert = require("node:assert"); // loose: the loader runs modules in their own realm
 const { load, mod } = require("../support/load.cjs");
 
-const existing = new Set(["/w/app.ts", "/w/src/app.ts", "/w/photo.png", "/w/readme.pdf"]);
+const existing = new Set(["/w/app.ts", "/w/src/app.ts", "/w/photo.png", "/w/readme.pdf", "/w/log-12:30"]);
 let calls = [];
 let notes = [];
 let openCode = 0;
@@ -60,6 +60,14 @@ test("a relative path is taken from the terminal's folder", async () => {
   const r = await handleLink({ link: file("./src/app.ts:3"), source });
   assert.equal(r, "handled");
   assert.equal(opened()[1].at(-1), "/w/src/app.ts:3");
+});
+
+test("a file whose own name ends in a number keeps it: herdr-nvim takes line and column off", async () => {
+  await handleLink({ link: file("/w/log-12:30", { path: "/w/log-12:30" }), source });
+  assert.equal(opened()[1].at(-1), "/w/log-12:30:1:1");
+  calls = [];
+  await handleLink({ link: file("/w/log-12:30:5", { path: "/w/log-12:30", line: 5 }), source });
+  assert.equal(opened()[1].at(-1), "/w/log-12:30:5:1");
 });
 
 test("a missing file, a folder or a binary is passed on without touching nvim", async () => {

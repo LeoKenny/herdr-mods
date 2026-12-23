@@ -26,7 +26,8 @@ function place(raw) {
 export async function handleLink({ link, source }) {
   if (link.kind !== "file" || !source?.tab || source.machine) return "pass";
   const own = place(link.raw);
-  const line = link.line ?? own.line;
+  // A path Herdr found that itself ends in a number ("log-12:30") is no place in a file.
+  const line = link.line ?? (/:\d+$/.test(link.path ?? "") ? null : own.line);
   let path = link.path ?? own.rest;
   // A relative path is relative to the terminal's folder.
   if (path && !path.startsWith("/") && source.cwd) path = `${source.cwd.replace(/\/+$/, "")}/${path.replace(/^\.\//, "")}`;
@@ -37,7 +38,9 @@ export async function handleLink({ link, source }) {
   } catch {
     return "pass";
   }
-  const target = line ? `${path}:${line}` : path;
+  // herdr-nvim takes up to two numbers off the end (line, column), so a name that itself ends in
+  // one ("log-12:30") gets both.
+  const target = /:\d+$/.test(path) ? `${path}:${line ?? 1}:1` : line ? `${path}:${line}` : path;
   const args = ["open", "--tab", source.tab];
   if (source.space) args.push("--space", source.space);
   args.push(target);

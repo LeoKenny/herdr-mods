@@ -39,12 +39,12 @@ done
 cp "$src" "$root/mods/file-icons/LICENSE"
 echo "copied   mods/file-icons/LICENSE (Herdr Desktop, Apache-2.0)"
 
-herdr_line="Herdr Desktop is licensed under the Apache License, Version 2.0; its LICENSE is
-LICENSE-herdr-desktop beside this file, copied by scripts/copy-herdr-notice.sh (sha256
-$expected). Herdr Desktop has no NOTICE file of its own."
-
+# Which file beside the notice holds Herdr's licence differs per mod.
 write_notice() {
-	m=$1; title=$2; copyright=$3; attribution=$4
+	m=$1; title=$2; copyright=$3; attribution=$4; license=$5
+	herdr_line="Herdr Desktop is licensed under the Apache License, Version 2.0; its LICENSE is
+$license beside this file, copied by scripts/copy-herdr-notice.sh (sha256
+$expected). Herdr Desktop has no NOTICE file of its own."
 	{
 		echo "$title"
 		echo "$copyright"
@@ -62,12 +62,12 @@ Local changes to the upstream code are in services/herdr-nvim/local-changes.patc
 write_notice herdr-nvim herdr-nvim "$upstream_copyright" "Parts of this mod follow Herdr Desktop's shipped files mod
 (https://github.com/herdrdev/herdr-app). tree.js lists files the way that mod
 does, and tree-parts.js carries a workaround from herdr-app (commit 558cf56,
-issue #362). Those parts are noted in their own comments."
+issue #362). Those parts are noted in their own comments." LICENSE-herdr-desktop
 
 write_notice herdr-nvim-header herdr-nvim-header "$upstream_copyright" "pane-base.js is Herdr Desktop's shipped pane mod, as herdr-nvim's install found
 it (https://github.com/herdrdev/herdr-app). The rest of this mod is written for
-herdr-nvim."
+herdr-nvim." LICENSE-herdr-desktop
 
 write_notice file-icons file-icons "Copyright (c) 2026 cybertron288" "This mod is based on Herdr Desktop's own files mod (https://github.com/herdrdev/herdr-app),
 restyled and given new features. Its icons are Material Icon Theme (MIT, copyright
-(c) 2025 Material Extensions), kept in LICENSE-material-icon-theme.txt."
+(c) 2025 Material Extensions), kept in LICENSE-material-icon-theme.txt." LICENSE

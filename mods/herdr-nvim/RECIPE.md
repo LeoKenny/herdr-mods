@@ -5,8 +5,8 @@
 `main.js` is one `View`. `init` reads `props()` and picks a part: `Preview` (props `preview`),
 `PickBar` (`bar`), `KeyHelp` (`help`), `Dialog` (`dialog`), `Card` (`card`), or, with `overlay`
 set, a one-shot that toggles the panel and closes. With `role: "sync"` it is the controller
-(`Sync`); otherwise the file tree (`Tree`). The mod's place in `mod.json` decides which role a
-block gets.
+(`Sync`); otherwise the file tree (`Tree`). Only the props decide: `mod.json` gives the mod
+no place of its own.
 
 ## The controller
 
@@ -32,6 +32,10 @@ missing, and the card is opened. A remote tab runs the helper on its own machine
 
 ## Changing it
 
+- The mod is upstream's (`services/herdr-nvim/upstream/herdr-app/mods/`) plus
+  `services/herdr-nvim/local-changes.patch`. After a change here, write the patch again (paths
+  `a/herdr-app/mods/…`, so it applies at upstream's root); `tests/herdr-nvim/remote.test.cjs` fails
+  until the two agree. `upstream/` itself is never edited.
 - Add a role in `main.js`'s `init` and in the header comment that lists the roles.
 - Keep the rule in `sync-rule.js` pure; add a row to `tests/herdr-nvim/pure.test.cjs` for each new
   case.

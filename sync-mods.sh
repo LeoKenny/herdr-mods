@@ -7,8 +7,9 @@
 #   --dry-run      show what would change, copy nothing
 #   --watch [N]    keep syncing, every N seconds (default 2), for live editing
 #
-# Only mods that are in mods/ are touched. Files the home has but the repo does not (its generated
-# type files, the herdr-nvim app build, backups) are left alone.
+# Only mods that are in mods/ are touched. In those, what is made per machine is left alone (see
+# EXCLUDES: generated type files, the herdr-nvim app build and wrapper, backups, hidden files); any
+# other file the repo doesn't have is deleted.
 
 set -euo pipefail
 
@@ -39,20 +40,24 @@ EXCLUDES=(
   --exclude='*.d.ts'
   --exclude='*.bak*'
   --exclude='node_modules'
+  --exclude='__pycache__'
   --exclude='/app'          # herdr-nvim's local build, made per machine by its install command
   --exclude='/bin'           # herdr-nvim wrapper (per machine, from its install.sh); no mod ships bin/ now
 )
 
 sync_once() {
-  local src name dst out
-  mkdir -p "$HOME_DIR/mods"
+  local src name dst out own
+  [ "${#DRY[@]}" -gt 0 ] || mkdir -p "$HOME_DIR/mods"
   for src in "$ROOT"/mods/*/; do
     name="$(basename "$src")"
     dst="$HOME_DIR/mods/$name"
-    mkdir -p "$dst"
+    own=()
+    # The pane header that herdr-nvim's install took from this machine's Herdr; the repo's copy is
+    # an older one, for a machine without it.
+    if [ "$name" = herdr-nvim-header ] && [ -f "$dst/pane-base.js" ]; then own=(--exclude=/pane-base.js); fi
     # -r recurse, -c compare by checksum, --delete-after removes what the repo no longer has
     # (excluded names are never deleted).
-    out="$(rsync -rc --delete-after --itemize-changes "${DRY[@]}" "${EXCLUDES[@]}" "$src" "$dst/")"
+    out="$(rsync -rc --delete-after --itemize-changes ${DRY[@]+"${DRY[@]}"} "${EXCLUDES[@]}" ${own[@]+"${own[@]}"} "$src" "$dst/")"
     printf '%s\n' "$out" | grep -E '^([<>ch.]|\*deleting)' | sed "s|^|  $name: |" || true
   done
 }

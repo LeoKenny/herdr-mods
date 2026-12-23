@@ -12,6 +12,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { appHome, closeOverlay, openOverlay, props, readTextFile, run, setShared, shared, theme } from "herdr";
 import { appConfig } from "./ops.js";
+import { binArgv } from "./lib.js";
 
 // The last time the "Neovim is needed" card opened: several requests failing
 // at once (the tree and the controller) open one.
@@ -78,7 +79,8 @@ export class Card {
     this.close();
     if (card.kind === "nvim") {
       run("terminal.open", {
-        argv: [`${appHome()}/mods/herdr-nvim/bin/herdr-nvim`, "app-install-nvim", "--pause"],
+        // The terminal opens on the shown space's machine (local patch): its own herdr-nvim.
+        argv: binArgv(["app-install-nvim", "--pause"], card.machine),
         place: "tab", name: "Install Neovim",
       });
     }

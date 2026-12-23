@@ -8,10 +8,11 @@ const { load, mod } = require("../support/load.cjs");
 const SPACES = [
   { id: "s1", name: "Work", machine: null, tabs: [{ id: "t1", name: "api", named: true }, { id: "t2", name: "notes", named: false }] },
   { id: "s2", name: "Side", machine: null, tabs: [{ id: "t3", name: "music", named: true }] },
-  { id: "s3", name: "Remote box", machine: "duat", tabs: [] },
+  { id: "s3", name: "Remote box", machine: "duat", tabs: [{ id: "t9", name: "far", named: true }] },
 ];
 let focus = { tab: "t2" };
 let target = undefined;
+const calls = [];
 
 const { MoveTab } = load(
   mod("move-tab", "main.js"),
@@ -27,7 +28,7 @@ const { MoveTab } = load(
     focused: () => focus,
     props: () => (target ? { target } : {}),
     run: () => {},
-    exec: async () => ({ code: 0, stdout: "", stderr: "" }),
+    exec: async (cmd, args) => (calls.push(args), { code: 0, stdout: "", stderr: "" }),
     home: () => "/home/u",
     theme: () => ({}),
     closeOverlay: () => {},
@@ -70,5 +71,26 @@ test("with no tab to move, there are no rows", () => {
     assert.deepEqual(view().rows(), []);
   } finally {
     focus = { tab: "t2" };
+  }
+});
+
+test("a tab on another machine gets no rows: the helper moves this computer's tabs only", () => {
+  target = { id: "t9" };
+  try {
+    assert.deepEqual(view().rows(), []);
+  } finally {
+    target = undefined;
+  }
+});
+
+test("the tab's name goes as one argument, so one that starts with a dash isn't an option", () => {
+  target = { id: "t1" };
+  SPACES[0].tabs[0].name = "-foo";
+  try {
+    view().move({ kind: "new" }, { notify() {}, spawn: (fn) => fn() });
+    assert.deepEqual(calls.at(-1), ["t1", "new", "--name=-foo"]);
+  } finally {
+    target = undefined;
+    SPACES[0].tabs[0].name = "api";
   }
 });

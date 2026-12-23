@@ -298,6 +298,12 @@ class Serving(Agent):
         found = [self.board("serve", "sp1", "sp2")["request"] for _ in range(3)]
         self.assertEqual([f and f["id"] for f in found], ["a", "b", None])
 
+    def test_a_board_that_cant_be_read_stops_no_request(self):
+        os.makedirs(self.boards, exist_ok=True)
+        with open(os.path.join(self.boards, "sp2.json"), "w") as f:
+            f.write("{")
+        self.board("serve", "sp1", "sp2")
+
     def test_what_nobody_waits_for_any_more_is_removed(self):
         self.leave("a.new", age=60)
         self.leave("b.taken", age=60)

@@ -149,9 +149,9 @@ export default class Kanban extends View {
     if (space?.active && !shown) cameFrom.set(space.id, tab);
     if (space?.id !== this.space?.id) {
       if (this.space) this.openCard(null, cx);
+      for (const s of this.soon.splice(0)) this.putBack(s, cx); // nobody would start it any more
       this.stopAdding();
       this.note = this.drag = this.ask = this.sessionsDlg = null;
-      this.soon = [];
       this.space = space;
       this.board = this.error = null;
       this.load(cx);
@@ -512,7 +512,7 @@ export default class Kanban extends View {
   give(id, how, cx, back = null) {
     if (this.opening.has(id)) return;
     const space = this.space;
-    this.finishEdit(cx);
+    if (this.edit?.id === id) this.finishEdit(cx); // an edit of another card goes on
     this.opening.add(id);
     const saved = this.queue; // the agent must read the card as it is now
     cx.spawn(async (cx) => {
@@ -630,12 +630,21 @@ export default class Kanban extends View {
     const value = text.trim();
     this.cancelEdit(cx);
     if (value === e.from.trim() || (!value && e.key !== "desc" && e.key !== "project")) return;
+    // What was edited may have changed since, by an agent: that is never overwritten.
+    const card = this.card(e.id);
+    const lost = () => {
+      cx.write_to_clipboard(value);
+      notify({ title: `Kanban #${e.id}`, body: "That text changed, or went, while you edited it, so yours wasn't saved. Yours is on the clipboard.", level: "error" });
+    };
     if (e.key.startsWith("step-")) {
-      const n = Number(e.key.slice(5));
+      const steps = card?.checklist ?? [], same = steps.flatMap((s, i) => (s.text === e.from ? [i + 1] : []));
+      const n = same.includes(Number(e.key.slice(5))) ? Number(e.key.slice(5)) : same.length === 1 ? same[0] : null; // it can have moved
+      if (n === null) return lost();
       this.change(args.editStep(e.id, n, value), cx,
         (c) => ({ ...c, checklist: c.checklist.map((s, i) => (i === n - 1 ? { ...s, text: value } : s)) }), e.id);
     } else {
       const name = { title: "title", desc: "description", project: "project" }[e.key];
+      if (!card || (card[name] ?? "").trim() !== e.from.trim()) return lost();
       this.change(args.edit(e.id, e.key, value), cx, (c) => ({ ...c, [name]: value || (name === "project" ? null : "") }), e.id);
     }
   }
@@ -833,7 +842,7 @@ export default class Kanban extends View {
     const p = progress(card);
     const open = this.openId === card.id;
     const session = card.column === "done" ? null : this.sessionState(card);
-    const note = noteOf(card), needs = needsLine(this.board.cards, card);
+    const note = noteOf(card), needs = needsLine(this.board.cards, card, this.space?.folder);
     const noteColor = card.column === "stuck" || card.unsure ? t.blocked : card.column === "review" ? t.muted : t.working;
     return v_flex().id(`kb-card-${card.id}`).p(10).gap(7).rounded(8).border_1().cursor_pointer()
       .border_color(open ? t.accent : t.border).bg(open ? t.selected : t.background).hover((s) => s.bg(open ? t.selected : t.hover))

@@ -292,6 +292,7 @@ const session = (id, kind, space, extra = {}) => ({ id, kind, space, cwd: `/w/${
 const withSessions = (mod, list) => {
   mod.idle.offline = { "": list };
   mod.idle.running = {};
+  mod.idle.cloud = { sessions: [], error: null }; // the harness's exec fails
   mod.idle.folded.delete("off-closed"); // folded by default
 };
 const offIds = (root) => ids(root).filter((id) => /^(space-(shop|docs|gone)$|off$|off-|closed-|ag-t)/.test(id) && !/^off-(hide|del)-/.test(id));
@@ -305,8 +306,7 @@ test("Spaces puts a space's interrupted sessions and a folded Closed row under i
     session("c3", "closed", "gone"),
     session("c4", "closed", ""),
   ]);
-  // A space Herdr no longer lists is kept as a row; it shows once its first sight is a moment old.
-  mod.spaces.born.gone = Date.now() - 2000;
+  // A space Herdr no longer lists is kept as a row, from the first look.
   const root = mod.render();
   assert.deepEqual(offIds(root), [
     "space-shop", "ag-t1", "ag-t3", "off-|i1", "closed-shop",
@@ -426,4 +426,65 @@ test("a sub-agent in its own tab is listed only under its parent, not again as i
   const drawn = ids(mod.render()).filter((id) => /^(space-(shop|docs)|ag-t\d|tab-\w)$/.test(id));
   assert.deepEqual(drawn, ["space-shop", "ag-t1", "tab-d", "space-docs", "ag-t2"]);
   assert.match(text(find(mod.render(), "space-shop")), /./);
+});
+
+// The machines' answers to `offline.py refresh`, each given when the test says.
+function answering(context) {
+  const calls = [];
+  context.exec = (cmd, args, { on } = {}) => new Promise((done) => calls.push({ on: on ?? "", what: args[3], done: (sessions) => done({ code: 0, stdout: JSON.stringify({ sessions, running: [], bridges: [] }) }) }));
+  return calls;
+}
+const settle = () => new Promise((r) => setImmediate(r));
+
+test("a machine that doesn't answer holds up no other, and one asked again meanwhile is read once more", async () => {
+  const { mod, cx, context } = await harness();
+  const idle = mod.idle;
+  idle.src = "script";
+  context.machines = () => [{ name: "slow", layout: "ready" }];
+  const calls = answering(context);
+  const spawning = { ...cx, spawn: (fn) => fn(cx) };
+  idle.refreshOffline(spawning);
+  await settle();
+  assert.deepEqual(calls.map((c) => c.on), ["", "slow"]);
+  calls[0].done([session("c1", "closed", "shop")]);
+  await settle();
+  idle.refreshOffline(spawning);
+  await settle();
+  // This machine is read again; the slow one still has its first read.
+  assert.deepEqual(calls.map((c) => c.on), ["", "slow", ""]);
+  calls[2].done([session("c2", "closed", "shop")]);
+  calls[1].done([]);
+  await settle();
+  assert.deepEqual(calls.map((c) => c.on), ["", "slow", "", "slow"]);
+  assert.deepEqual(Array.from(idle.offline[""], (s) => s.id), ["c2"]);
+  calls[3].done([]);
+  await settle();
+  assert.equal(idle.refreshing.size, 0);
+});
+
+test("a deleted session stays away when a list read before the delete arrives; a failed delete brings it back", async () => {
+  const { mod, context } = await harness();
+  const s = session("c1", "closed", "shop");
+  withSessions(mod, [s]);
+  mod.idle.src = "script";
+  let answer;
+  context.exec = () => new Promise((done) => (answer = done));
+  context.notify = () => {};
+  mod.idle.remove(s);
+  withSessions(mod, [s]);
+  assert.equal(mod.idle.offlineItems().length, 0);
+  answer({ code: 1, stdout: "", stderr: "session is running" });
+  await settle();
+  assert.equal(mod.idle.offlineItems().length, 1);
+});
+
+test("a claude.ai read that crashes keeps the last list and says why", async () => {
+  const { mod, cx, context } = await harness();
+  mod.idle.cloud = { sessions: [{ id: "cse_1" }], error: null };
+  mod.idle.cloudBusy = false;
+  context.exec = async () => ({ code: 1, stdout: "", stderr: "Traceback\nValueError: no JSON" });
+  mod.idle.refreshCloud({ ...cx, spawn: (fn) => fn(cx) });
+  await settle();
+  assert.equal(mod.idle.cloud.sessions.length, 1);
+  assert.equal(mod.idle.cloud.error, "ValueError: no JSON");
 });

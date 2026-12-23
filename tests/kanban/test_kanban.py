@@ -3,6 +3,7 @@
     python3 -I -m unittest discover -s tests/kanban
 """
 import contextlib
+import fcntl
 import importlib.machinery
 import importlib.util
 import io
@@ -91,6 +92,33 @@ class UserSide(Case):
             saved = json.load(f)
         self.assertEqual(saved["space"], {"id": "sp1", "name": "APT", "folder": "/w"})
         self.assertEqual(self.board("ls", space="sp2")["cards"], [])
+
+    def test_texts_that_look_like_options(self):
+        """As the mod passes them: args.add, addStep and editStep in board.js."""
+        self.assertEqual(self.board("add", "--column=tasks", "--", "-h is broken ")["title"], "-h is broken")
+        self.board("step", 1, "add", "--", "--help me ")
+        card = self.board("step", 1, "edit", 1, "--", "-h ")
+        self.assertEqual([s["text"] for s in card["checklist"]], ["-h"])
+
+    def test_standard_input_is_read_before_the_board_is_locked(self):
+        self.board("add", "x")
+        for args in (["edit", 1, "--desc=-"], ["step", 1, "add", "-"]):
+            locked = []
+
+            class Slow(io.StringIO):
+                def read(inner, *a):
+                    with open(os.path.join(self.boards, ".lock"), "a") as f:
+                        try:
+                            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            locked.append(False)
+                        except BlockingIOError:
+                            locked.append(True)
+                    return super().read(*a)
+
+            with mock.patch.object(io, "StringIO", Slow):
+                self.board(*args, stdin="text")
+            self.assertFalse(locked[0], args)  # later ones read what came
+        self.assertEqual((self.card()["description"], self.card()["checklist"][0]["text"]), ("text", "text"))
 
     def test_ids_are_not_reused(self):
         self.board("add", "a")

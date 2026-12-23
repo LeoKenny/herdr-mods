@@ -83,7 +83,7 @@ const ACTIONS = {
     const queue = !pending && !options.now && unmet(cards, card).length > 0;
     const now = back ? await move(id, "executing", null, options.note ?? "", false, { queue, now: !!options.now, setup: setupOf("work") }) : card;
     if (now.queued) {
-      return `Card #${id} is in Executing. ${waitText(cards.map((c) => (c.id === id ? now : c)), now)}; its work starts by itself then. To start it anyway: kanban board start ${id} --now`;
+      return `Card #${id} is in Executing. ${waitText(cards.map((c) => (c.id === id ? now : c)), now, space.folder)}; its work starts by itself then. To start it anyway: kanban board start ${id} --now`;
     }
     try {
       await giveSession(space, now, how, cx);
@@ -102,7 +102,7 @@ const ACTIONS = {
     if (!card) throw refusal("no-card", `there is no card #${id} on this board`);
     if (card.column !== "ideas") throw refusal("wrong-column", `Card #${id} is in ${columnName(card.column)}; "Just do it" is for cards in Ideas.`);
     const now = await change(space, [...args.move(id, "executing", null, "", false, { quick: true, setup: quickSetup() }), "--by=agent"]);
-    return `Card #${id} is in Executing. ${waitText(cards.map((c) => (c.id === id ? now : c)), now)}: a session looks into it (${setupText(setupOf("quick"))}). `
+    return `Card #${id} is in Executing. ${waitText(cards.map((c) => (c.id === id ? now : c)), now, space.folder)}: a session looks into it (${setupText(setupOf("quick"))}). `
       + "If it is simple another one does the work, up to Review; if not, the card comes back to Ideas with the reason.";
   },
 

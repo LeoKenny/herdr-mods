@@ -38,7 +38,7 @@ export function needsPart(view, t, card) {
     .when(needs.length > 0 && !done, (el) => el.child(small(t, "Its work can start once these are in Done, or already in Review.")))
     .children(view.needing ? [search(view, t, card)] : [])
     .children(card.queued ? [h_flex().gap(8).items_center().child(icon("wait", 13, t.working))
-      .child(div().flex_1().min_w(0).whitespace_normal().text_color(t.working).child(waitText(cards, card)))
+      .child(div().flex_1().min_w(0).whitespace_normal().text_color(t.working).child(waitText(cards, card, view.space?.folder)))
       .when(!card.queued.starting, (el) => el.child(button(t, { id: "kb-need-now", label: "Start now", name: "executing", run: (cx) => view.startNow(card.id, cx) })))] : [])
     .children(after.length ? [v_flex().gap(1).pt(4).child(label(t, "WAITING FOR THIS CARD")).children(after.map((c) => h_flex().child(link(view, t, c, "after"))))] : [])];
 }

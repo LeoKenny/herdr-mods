@@ -12,7 +12,7 @@
 import { div, image } from "gpui-kit";
 import { v_flex, TextView } from "gpui-base";
 import { appHome, exec, panes, readTextFile, setShared, shared, theme, watchFolder } from "herdr";
-import { machineOf } from "./lib.js";
+import { bare, machineOf } from "./lib.js";
 import * as fs from "fs/promises";
 
 const KINDS = {
@@ -20,6 +20,9 @@ const KINDS = {
   png: "image", jpg: "image", jpeg: "image", gif: "image", webp: "image", bmp: "image", ico: "image", svg: "image",
 };
 const MAX_BYTES = { markdown: 2 * 1024 * 1024, image: 30 * 1024 * 1024 };
+// What can be read of another machine's file: text stops at 1 MiB, and exec's output at 8 MiB,
+// which is a little under 6 MiB of a file as base64 with its line ends.
+const MAX_REMOTE = { markdown: 1024 * 1024, image: 5.5 * 1024 * 1024 };
 const CACHE = "mods/herdr-nvim/.cache";
 const CACHE_KEEP = 40;
 // shared(): which file each tab's preview shows, for its pane header.
@@ -99,6 +102,8 @@ function fromBase64(s) {
   return out.subarray(0, o);
 }
 
+const tooBig = (bytes) => ({ error: `Too big to preview (${(bytes / 1048576).toFixed(1)} MB).` });
+
 async function readRemote(file, kind, on) {
   if (kind === "markdown") {
     const text = await readTextFile(file, { on });
@@ -116,11 +121,15 @@ async function load(file, on = null) {
   if (!kind) return { error: "Can't preview this kind of file." };
   let data;
   try {
+    if (on) {
+      const size = Number((await exec("stat", ["-L", "-c", "%s", file], { on })).stdout);
+      if (size > MAX_REMOTE[kind]) return tooBig(size);
+    }
     data = on ? await readRemote(file, kind, on) : kind === "markdown" ? await readText(file) : await readBytes(file);
   } catch {
     return { error: "The file is gone." };
   }
-  if (data.length > MAX_BYTES[kind]) return { error: `Too big to preview (${(data.length / 1048576).toFixed(1)} MB).` };
+  if (data.length > MAX_BYTES[kind]) return tooBig(data.length);
   if (kind === "markdown") return { kind, text: data };
   const ext = /\.([^./]+)$/.exec(file)[1].toLowerCase();
   return { kind, src: await cached(data, ext) };
@@ -129,24 +138,27 @@ async function load(file, on = null) {
 export class Preview {
   constructor(props, cx) {
     this.file = props.preview;
-    this.tab = props.tab;
     this.shown = null;
     // Only tabs that still show a preview keep their entry.
     const showing = new Set(panes().filter((p) => p.terminal === null && p.mod === "herdr-nvim").map((p) => p.tab));
+    // herdr-nvim on another machine gives the tab as it knows it, without the machine (local
+    // patch): the pane has it whole.
+    this.tab = showing.has(props.tab) ? props.tab : [...showing].find((tab) => bare(tab) === bare(props.tab)) ?? props.tab;
     const kept = Object.fromEntries(Object.entries(shared(SHOWN) ?? {}).filter(([tab]) => showing.has(tab)));
     setShared(SHOWN, { ...kept, [this.tab]: this.file });
     cx.spawn(async (cx) => {
       // A changed path of the folder's root means "anything may have changed".
       const ours = (changed) => !changed.length || changed.some((p) => p === this.file || p === dirname(this.file));
       const on = machineOf(this.tab);
+      const stamp = async () => (await exec("stat", ["-L", "-c", "%y %s", this.file], { on }).catch(() => null))?.stdout ?? null;
       while (!this.closed) {
+        // Taken before the file is read: a save in between shows at the next look.
+        const was = on ? await stamp() : null;
         this.shown = await load(this.file, on);
         cx.notify();
         // Another machine's folder can't be watched from here: its size and
         // time are looked at every 2 s, and it loads again when they change.
         if (on) {
-          const stamp = async () => (await exec("stat", ["-c", "%Y %s", this.file], { on }).catch(() => null))?.stdout ?? null;
-          const was = await stamp();
           while (!this.closed && (await cx.sleep(2000), await stamp()) === was);
           continue;
         }

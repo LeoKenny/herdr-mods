@@ -18,11 +18,15 @@ Every other pane keeps Herdr's header unchanged.
 | Path | What it is |
 |---|---|
 | `main.js` | the header: the button and when it shows |
-| `pane-base.js` | Herdr's shipped pane header, copied as the app's install found it |
+| `pane-base.js` | Herdr's shipped pane header, as upstream's copy has it |
 | `mod.json` | the title |
 
-`.herdr-nvim` is written by herdr-nvim's install on each machine; it is not part of the mod.
+herdr-nvim's install puts the header of the Herdr on that machine in place of `pane-base.js`, and
+`sync-mods.sh` leaves that one alone. Install again after a Herdr update that changes its header.
+`.herdr-nvim` marks the folder as herdr-nvim's own; the install writes it on each machine, and the
+sync skips it.
 
 ## License
 
-Apache-2.0 (see `LICENSE` and `NOTICE`): `pane-base.js` is Herdr Desktop's code.
+MIT, from upstream (see `LICENSE`). `pane-base.js` is Herdr Desktop's code, Apache-2.0 (see
+`LICENSE-herdr-desktop` and `NOTICE`).

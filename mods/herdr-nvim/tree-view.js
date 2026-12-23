@@ -216,6 +216,8 @@ export class Tree {
       while (this.currentGen === gen) {
         const changed = await watchOn(dirname(watch), where.machine, cx, REMOTE_STATE_MS);
         if (this.currentGen !== gen) return;
+        // Files closed: another machine isn't asked again and again for a tree no one sees.
+        if (where.machine && !panelState(layout())?.files) continue;
         // Its own file, or the temp file nvim renames over it.
         if (changed.length && !changed.some((p) => p.startsWith(watch) || p === dirname(watch))) continue;
         const now = await this.nvimState();
