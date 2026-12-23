@@ -1550,6 +1550,9 @@ def set_agent(store, space, args):
     agent = store.load(space).get("agent")
     if not agent:
         return None, "This board has no Kanban agent."
+    # Claude can resume it only once something was said in it.
+    saved = bool(agent["id"]) and any(p.endswith(f"/{agent['id']}.jsonl") for p in session_files(agent["id"]))
+    agent = {**agent, "saved": saved}
     return agent, f"Kanban agent: session {agent['id'] or '?'} in terminal {agent['terminal'] or '?'}"
 
 
@@ -1572,7 +1575,19 @@ You are the Kanban agent of this board: do with it what the user asks you in thi
 plan, start, resume, accept and deleting a card in Done need Herdr open, and can take a minute. When there
 is something to choose they change nothing and name the choices: ask the user which one.
 Each command: kanban board COMMAND --help. Add --json for data.
-{ASK}"""
+
+Act only when the user asks. What they ask for is enough, also to accept or delete: don't ask again. When it isn't
+clear which card or what they mean, ask first. Every question goes in the AskUserQuestion dialog, never in plain text.
+- Organize. Do a precise request ("move 4 to Tasks") at once. For a broad one ("organize the board"), read the
+  cards first and change nothing yet: list the changes you suggest, each with its reason (duplicates, order, a wrong
+  column, an unclear title, missing steps), then ask with a multi-select dialog which ones to make, and make only
+  those. A dialog has 4 questions of 4 options at most: with more changes, group them.
+- Review ("review 4", "is 4 good?"). Check the work itself, not what the card says about it: `kanban board show N`,
+  then the diff of its branch (`git -C PROJECT diff TARGET...BRANCH`) and the code around it, and run the project's
+  tests in the card's worktree. If the branch is in no folder, or nothing can be tested, say so. Then say for each step whether
+  it is done, what is wrong (file and line), and whether you would accept it. Change no files, and don't accept or
+  send the card back unless the user asks for it.
+- Plan or do a card ("plan 4", "do 4"): `kanban board plan N` or `start N`. That card's own session does it, not you."""
 
 
 # --- What Herdr is asked to do -------------------------------------------------------------------

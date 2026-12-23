@@ -13,7 +13,7 @@ const press = (el, run) =>
   el.on_mouse_down("left", (_e, cx) => cx.stop_propagation())
     .on_click((e, cx) => { cx.stop_propagation(); run(cx, e); });
 
-export function button(t, { id, label, name, color = t.muted, solid = false, on = false, run }) {
+export function button(t, { id, label, name, color = t.muted, solid = false, on = false, tip, run }) {
   return press(
     h_flex().id(id).h(26).px(9).gap(6).flex_none().items_center().rounded(7).border_1().cursor_pointer().text_size(12)
       .border_color(solid ? t.solid : on ? color : t.border)
@@ -21,7 +21,8 @@ export function button(t, { id, label, name, color = t.muted, solid = false, on 
       .text_color(solid ? t.solid_foreground : on ? color : t.foreground)
       .hover((s) => (solid ? s.opacity(0.88) : s.bg(on ? tint(color, "33") : t.hover)))
       .when(!!name, (el) => el.child(icon(name, 13, solid ? t.solid_foreground : color)))
-      .child(label),
+      .when(!!tip, (el) => el.tooltip(tip))
+      .when(!!label, (el) => el.child(label)),
     run,
   );
 }

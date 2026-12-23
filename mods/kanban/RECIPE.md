@@ -29,9 +29,10 @@
   folder is kept with the link. `claude --resume <id>` finds a conversation from any folder (checked
   with Claude Code 2.1.355, after its worktree was removed), so `giveSession()` resumes in the card's
   project folder when the session's own folder is gone.
+- **`chat.js`** is the pane of the Kanban agent beside the board.
 - **`requests.js`** takes and carries out what the Kanban agent asks for (see "The Kanban agent").
 - **`start.js`** draws what is asked about a session. The setups are in Herdr's shared values
-  (`kanban.setup`: `plan` and `work`), so every board uses the same.
+  (`kanban.setup`: `plan`, `work` and `agent`), so every board uses the same.
 - **Starting**: `go()` in `main.js` handles every move. Entering Executing either asks (`asksToStart()`
   in `board.js`) or waits in `soon` for the undo time, with how it starts (`startHow()`: a new session,
   or its own if `workedBefore()`). A card that waits for others is only moved, with `--queue`. `putBack()` moves with `--undo`, so a taken-back start doesn't count. `give()` runs it, and puts the card back when it
@@ -146,6 +147,23 @@ when it next changes the card.
   without a Kanban agent it returns at once and is asked again after `WITHOUT` ms, which must stay below `TAKEN_IN`.
 - `startAs()` in `board.js` decides how a start goes, or refuses with the choices. It mirrors `asksToStart()` and
   `startHow()`, except that a card without a session just gets a new one.
+
+### Its chat
+
+- `chat.js` is all of it. `chatNow()` in `board.js` says where the agent is, from its record and Herdr's lists; `toggleChat()`
+  acts on that. Hiding is `terminal.park` (the pane goes, the program stays) and showing is `terminal.keep` with
+  `place: "right"`. That and `terminal.open` split the *focused* pane, so the board's pane is focused first.
+- Claude is the terminal's own program there, so its pane closes when it ends. A terminal that herdr-core lost comes
+  back as a shell with the same address: that is `left`, and its pane is closed before a new start.
+- It is linked before it opens, like a card's session. `claude --resume` refuses a conversation in which nothing
+  was said, so `saved` in the answer of `kanban board agent` decides between resuming and a new one.
+- Its instructions are in two places. `AGENT_PROMPT` in `board.js` goes with `--append-system-prompt`, so it holds after `/clear`
+  too: when to act and when to ask. `AGENT_NEXT` in the command is what `kanban` shows: the commands, and how to organize, review and start.
+- Herdr splits in halves, so `setWidth()` moves the border once the board has its new width. The width the chat had is
+  what the board grows by when it is hidden (`keepWidth()`), kept in the shared value `kanban.chat`.
+- `terminal.park` finishes later and leaves the board without the keyboard, so `follow()` takes it when the chat is gone.
+  Any change can come from the agent while the user types in the chat: what `load()` does must not take the keyboard.
+- In `close()` a space that closes is still listed for a moment, so `endHidden()` looks again after 80 ms.
 
 ## Rules that are easy to break
 

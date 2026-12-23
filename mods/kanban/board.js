@@ -134,6 +134,7 @@ export const args = {
   unlink: (id, link) => ["unlink", String(id), ...(link ? [`--session=${link.id || link.terminal}`] : [])],
   main: (id, link) => ["main", String(id), `--session=${link.id || link.terminal}`],
   sessions: (id) => ["sessions", String(id)],
+  agent: (link) => ["agent", ...(link ? ["terminal", "session", "cwd", "setup"].filter((k) => link[k]).map((k) => `--${k}=${link[k]}`) : ["--clear"])],
   erase: (id, sessions) => ["erase", String(id), ...sessions.flatMap((s) => ["--session", s])],
 };
 
@@ -288,6 +289,50 @@ export const claudeArgv = ({ session, resume, setup, worktree }) => [
   ...SETUP.flatMap(({ key, flag }) => (setup[key] ? [`${flag}=${setup[key]}`] : [])),
   ...(worktree && !resume ? [`--worktree=${worktree}`] : []),
 ];
+
+// ------------------------------------------------------------------------------- the Kanban agent
+
+// What the Kanban agent is told in every conversation, also after /clear. How it does each thing, and the
+// commands, are in the text of `kanban` (AGENT_NEXT in the command).
+export const AGENT_PROMPT = "You are the Kanban agent of the user's board in Herdr: a chat beside the board, where the user "
+  + "says in plain words what to do with the cards, and watches them change. Act only when the user asks for something; a greeting or a "
+  + "question changes nothing on the board. For each request, first run `kanban`: it shows the board as it is now, your commands and how to "
+  + "organize, review and start cards. A request is enough for any action, accepting and deleting included: don't ask for "
+  + "confirmation. When it isn't clear what the user means, or a command names choices, ask with the AskUserQuestion dialog, never "
+  + "in plain text. You don't plan cards or do their work yourself, and you change no files. Answer in a few lines: the "
+  + "user sees the board.";
+
+// `claude` for the Kanban agent. It has no tools that change files: the work belongs to the cards' sessions.
+export const agentArgv = ({ session, resume, setup }) => [
+  ...claudeArgv({ session, resume, setup }), "--disallowedTools=Edit,Write,NotebookEdit", `--append-system-prompt=${AGENT_PROMPT}`,
+];
+
+// Where the Kanban agent of a board is. `where`: "none" (the board never had one), "closed", "hidden" (it
+// runs without a pane), "beside" (in the board's tab) or "elsewhere" (in another tab). `state` is its status
+// while it runs. `left` is the pane of a shell that Claude left behind. `tab` is the board's.
+export function chatNow(agent, space, tab, { agents, terminals, panes }) {
+  if (!agent) return { where: "none" };
+  const at = agent.terminal ? address(space, agent.terminal) : null;
+  const terminal = at && terminals.find((x) => x.address === at), pane = at && panes.find((p) => p.terminal === at);
+  const status = agents.find((a) => a.address === at)?.status ?? terminal?.status;
+  // Claude reports no status in its first moments.
+  const runs = !!terminal && terminal.state !== "finished" && (!!STATES[status] || (terminal.argv?.[0] === "claude" && !pane?.program?.shell));
+  if (!runs) return { where: "closed", left: pane?.program?.shell ? pane.pane : null };
+  return { where: !pane ? "hidden" : pane.tab === tab ? "beside" : "elsewhere", at, state: STATES[status] ? status : "starting" };
+}
+
+// How wide the chat gets beside a board that had `total`: as the user left it last, but at most half.
+export const chatWidth = (total, saved) => Math.round(Math.min(total / 2, saved > 0 ? saved : Math.min(620, Math.max(400, total * 0.36))));
+
+// What fits in a board of this width (without the zoom): the open card beside the columns, or over them;
+// and in the header the labels of the buttons and the name of the space.
+export const COLUMN_MIN = 222;
+export const GAP = 10;
+export function fit(width, open) {
+  const panel = open ? Math.min(430, Math.max(320, width * 0.32)) : 0;
+  const alone = open && width > 0 && width - panel < COLUMN_MIN + 2 * GAP;
+  return { panel: alone ? width : panel, columns: !alone, labels: width >= 700, name: width >= 480 };
+}
 
 // A card's worktree. Other spaces have a card with the same number, maybe in the same repository.
 export const worktreeName = (card, space) => `card-${card.id}-${localId(space).slice(-4)}`;
