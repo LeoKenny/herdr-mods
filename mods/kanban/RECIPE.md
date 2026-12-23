@@ -85,6 +85,9 @@ when it next changes the card.
   appears, unless something is being typed.
 - `tell()` types only while the agent reports a status: after it ends the text would run in the shell it
   leaves, and while it asks something the text would answer that.
+- `hc send --if` compares herdr-core's status, not Herdr's, and knows only idle and working. The core
+  says `done` for an agent that finished while nobody looked, even when Herdr says `idle`, so `tell()`
+  reads the core's status (`hc get`) and sends a `done` one without `--if` (`sendCheck()`).
 - "Starting" ends with time, so `follow()` compares the sessions' states and redraws.
 - `--allowedTools=` needs the `=`: without it, Claude takes the first message for another tool.
 - `CLAUDECODE` is unset before running the command, since Herdr may have been started by an agent.

@@ -173,6 +173,21 @@ export function sessionState(card, space, agents, terminals, now = Date.now()) {
   return fresh && (!at || terminals.some((x) => x.address === at)) ? "starting" : "closed";
 }
 
+// What `hc send` checks at the moment of typing, from the terminal's status in herdr-core (`hc get`),
+// or null when nothing may be typed. Herdr's own status doesn't do: the core says `done` for an agent
+// that finished while nobody looked, also while Herdr already says `idle`, and `--if` knows only idle
+// and working. Claude waits at its prompt then, so `done` is sent without the check.
+export function sendCheck(status) {
+  if (status === "idle" || status === "working") return ["--if", status];
+  return status === "done" ? [] : null;
+}
+
+// What a failed `hc send` says, from its standard error: the message of its JSON error, else the last line.
+export function hcError(stderr) {
+  const last = (stderr ?? "").trim().split("\n").pop();
+  try { return JSON.parse(last)?.error?.message || last; } catch { return last; }
+}
+
 export const STATES = {
   starting: { text: "Starting", color: (t) => t.dim },
   working: { text: "Working", color: (t) => t.working },
