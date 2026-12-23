@@ -401,8 +401,11 @@ export default class Kanban extends View {
     return linkState(link, this.space, agents(), terminals());
   }
 
+  // Shows a session's tab. A child may run in none: Herdr then shows it over the board, and can keep it as a tab.
   goToSession(link) {
-    if (link?.terminal) run("agent.focus", { terminal: address(this.space, link.terminal) });
+    if (!link?.terminal) return;
+    const terminal = address(this.space, link.terminal);
+    run(panes().some((p) => p.terminal === terminal) ? "agent.focus" : "terminal.peek", { terminal });
   }
 
   // Gives a card a session (`how`: see giveSession). If that fails the card goes `back`.
