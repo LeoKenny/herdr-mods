@@ -1,6 +1,7 @@
 #!/bin/sh
 # Copies the kanban command into ~/.local/bin, where agents and the kanban mod run it, and adds its
-# hook to Claude Code's settings, so that cards move by themselves.
+# hook to Claude Code's settings, so that cards move by themselves. Also copies the /idea skill, which
+# files postponed ideas as cards, into ~/.claude/skills.
 # Run it on every machine that has spaces with a board.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -10,9 +11,17 @@ if [ -e "$bin/kanban" ] && ! grep -q "The task board of a Herdr space" "$bin/kan
   echo "$bin/kanban is another program; not overwriting it" >&2
   exit 1
 fi
+skill=${HOME}/.claude/skills/idea
+if [ -e "$skill" ] && ! grep -qs "kanban idea" "$skill/SKILL.md"; then
+  echo "$skill is another skill; not overwriting it" >&2
+  exit 1
+fi
 mkdir -p "$bin"
 install -m 755 "$here/kanban" "$bin/kanban"
 echo "installed $bin/kanban"
+mkdir -p "$skill"
+install -m 644 "$here/skills/idea/SKILL.md" "$skill/SKILL.md"
+echo "installed $skill"
 
 # The hook. Other hooks stay as they are; running this again changes nothing.
 python3 -I - <<'EOF_HOOK'

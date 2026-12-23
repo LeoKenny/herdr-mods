@@ -4,7 +4,7 @@
 A board has six columns: Ideas, Tasks, Executing, Stuck, Review, Done. The user sees all of it in
 Herdr. An agent sees one card: the one linked to its session. It writes the card; a Claude Code hook
 (`kanban hook`) moves it. A card has one main session, and helpers: other sessions that work on it. A
-helper sees the card, ticks steps and adds them.
+helper sees the card, ticks steps, adds them and files ideas.
 
 For the agent working on a card:
   kanban                        your card, and what you can do with it now
@@ -14,8 +14,11 @@ For the agent working on a card:
   kanban step rm N              remove a step
   kanban edit [--title T] [--desc D] [--project DIR]
               [--branch B] [--target T] [--worktree DIR]   the work: its branch, the branch it merges into, its folder
-  kanban idea TITLE [DESC] [--project DIR]
+  kanban idea TITLE [DESC] [--project DIR] [--session ID]
                                 file other work you found, in Ideas
+  kanban ideas                  the titles on the board, to see what is filed already
+  kanban session-text [PAGE]    this session's conversation as text, the newest page first (for /idea)
+`idea` and `ideas` also work in a session without a card: they use the board of its terminal's space.
 Where the hook isn't installed, an agent moves its card itself:
   kanban agree [NOTE]           Ideas -> Tasks, only once the user agreed to it
   kanban start                  -> Executing, before you start or go back to the work
@@ -277,7 +280,14 @@ def folder_arg(value):
     return path
 
 
-def add_card(board, by, title, description="", column="ideas", project=None, from_card=None):
+def session_arg(value):
+    """The id of a Claude session; None without one."""
+    if value and not re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value):
+        raise Refused("bad-session", f"not the id of a Claude session: {value!r}")
+    return value or None
+
+
+def add_card(board, by, title, description="", column="ideas", project=None, from_card=None, from_session=None):
     at = now()
     card = {
         "id": board["next"],
@@ -298,6 +308,7 @@ def add_card(board, by, title, description="", column="ideas", project=None, fro
         "waiting": None,  # { said, at, helpers }: the main session stopped while helpers may still work
         "createdBy": by,
         "fromCard": from_card,
+        "fromSession": from_session,  # the Claude session it was filed from
         "created": at,
         "moved": at,
         "history": [{"at": at, "by": by, "from": None, "to": column, "note": None}],
@@ -1131,6 +1142,10 @@ def render(card):
     if work:
         lines.append(f"Git: branch {work.get('branch') or '-'} into {work.get('target') or '-'}, "
                      f"worktree {work.get('worktree') or '-'}")
+    origin = [f"card #{card['fromCard']}"] if card.get("fromCard") else []
+    origin += [f"session {card['fromSession']}"] if card.get("fromSession") else []
+    if origin:
+        lines.append(f"From: {', '.join(origin)}")
     if card["description"]:
         lines += ["", card["description"]]
     steps = card["checklist"]
@@ -1175,12 +1190,14 @@ def agent_command(store, args):
             print(render(card) + "\n\n" + next_text(card, helper))
         return
 
-    if command == "idea":  # an agent whose card is done can still file what it found
-        with my_card(store, change=False) as (board, card, helper):
-            helpers_may(helper, args)
-            new = add_card(board, "agent", args.title, args.desc, project=args.project or card["project"],
-                           from_card=card["id"])
-        print(f"Filed #{new['id']} in Ideas: {new['title']}")
+    if command == "idea":
+        print(file_idea(store, args))
+        return
+    if command == "ideas":
+        print(render_filed(store.load(ideas_space(store)), this_session()))
+        return
+    if command == "session-text":
+        print(session_text(session_arg(args.session or this_session()), args.page))
         return
 
     with my_card(store) as (board, card, helper):
@@ -1194,6 +1211,155 @@ def agent_command(store, args):
         else:
             message = agent_move(board, card, command, args)
     print(message)
+
+
+def this_session():
+    return os.environ.get("CLAUDE_CODE_SESSION_ID") or None
+
+
+def card_here(store):
+    """The card of this session, also a finished one, as (board, card, link); None without one."""
+    return own_card(store.load_all(), os.environ.get("HC_TERMINAL_ID") or None, this_session())
+
+
+def ideas_space(store):
+    """The space whose board this session files ideas on: its card's, else its terminal's."""
+    found = card_here(store)
+    if found:
+        return found[0]["space"]["id"]
+    space = (terminal_info(10).get("labels") or {}).get("herdr.space")
+    if not space:
+        raise Refused("no-space", "this session has no card and its terminal is in no Herdr space, "
+                                  "so there is no board to use")
+    return space
+
+
+def project_here():
+    """The project of a session without a card: its repository, not a worktree that will be gone, or its folder."""
+    here = os.getcwd()
+    main, _ = worktrees(here)
+    return main if main and os.path.isdir(main) else here
+
+
+def file_idea(store, args):
+    """Any session can file one: a helper, one whose card is done, and one without a card."""
+    session, space, found = session_arg(args.session or this_session()), ideas_space(store), card_here(store)
+    card = found[1] if found else None
+    project = args.project or (card["project"] if card else project_here())
+    with store.edit(space) as board:
+        new = add_card(board, "agent", args.title, args.desc, project=project,
+                       from_card=card["id"] if card else None, from_session=session)
+    return f"Filed #{new['id']} in Ideas: {new['title']}"
+
+
+def render_filed(board, session):
+    """The titles of the open cards, and of the finished ones that this session filed."""
+    lines = []
+    for column in COLUMNS:
+        for c in board["cards"]:
+            origin = c.get("fromSession")
+            mine = bool(origin) and origin == session
+            if c["column"] == column and (column != "done" or mine):
+                where = " · from this session" if mine else f" · from session {origin}" if origin else ""
+                lines.append(f"#{c['id']} {c['title']} · {column.capitalize()}{where}")
+    return "\n".join(lines) or "The board has no open cards."
+
+
+# --- The conversation of a session, for the /idea skill -------------------------------------------
+#
+# The skill runs in a subagent, which doesn't see the conversation it was called from. It reads it here:
+# what was said and asked, and one line for each tool, but not what the tools answered.
+
+PAGE = 24000  # characters; Claude Code shows about 30000 of a command's output
+LONGEST = 6000  # of one message
+
+
+def shorten(text, most):
+    return text if len(text) <= most else f"{text[:most]} [... {len(text) - most} more characters]"
+
+
+def said_by_user(text):
+    """What the user typed, or the result of work in the background, without what Claude Code adds."""
+    text = re.sub(r"<system-reminder>.*?</system-reminder>", "", text, flags=re.S)
+    if text.lstrip().startswith("<task-notification>"):
+        result = re.search(r"<result>(.*?)</result>", text, re.S)
+        return "Background", shorten(result[1].strip(), 1500) if result else ""
+    command = re.search(r"<command-name>(.*?)</command-name>", text, re.S)
+    if command:
+        given = re.search(r"<command-args>(.*?)</command-args>", text, re.S)
+        text = f"{command[1]} {given[1] if given else ''}"
+    elif text.lstrip().startswith("<local-command-"):
+        text = ""
+    return "User", text.strip()
+
+
+def tool_line(name, given):
+    """One line for a tool; all of it for a question or a plan, since what is postponed may be in there."""
+    if name == "AskUserQuestion":
+        lines = []
+        for q in given.get("questions") or []:
+            lines.append(f"Asks: {q.get('question')}")
+            lines += [f"  - {o.get('label')}: {o.get('description')}" for o in q.get("options") or []]
+        return "\n".join(lines)
+    if name == "ExitPlanMode":
+        return f"Plan: {given.get('plan') or ''}"
+    what = next((given[k] for k in ("description", "file_path", "skill", "query", "pattern", "url", "command")
+                 if isinstance(given.get(k), str)), "")
+    return f"[{name}] {shorten(' '.join(what.split()), 200)}".rstrip()
+
+
+def conversation(lines):
+    """The messages in a session's file, as (who, text)."""
+    asked = set()  # the tools whose answer is the user's
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:  # it is being written
+            continue
+        if not isinstance(row, dict) or row.get("isSidechain") or row.get("isMeta") or row.get("isCompactSummary"):
+            continue
+        attached = row.get("attachment") or {}
+        if row.get("type") == "attachment" and attached.get("type") == "queued_command":  # typed while Claude worked
+            content = attached.get("prompt")
+        elif row.get("type") in ("user", "assistant"):
+            content = (row.get("message") or {}).get("content")
+        else:
+            continue
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content or []
+        for b in blocks:
+            if b.get("type") == "text":
+                yield ("Claude", b["text"].strip()) if row["type"] == "assistant" else said_by_user(b["text"])
+            elif b.get("type") == "tool_use":
+                if b["name"] in ("AskUserQuestion", "ExitPlanMode"):
+                    asked.add(b.get("id"))
+                yield "Claude", tool_line(b["name"], b.get("input") or {})
+            elif b.get("type") == "tool_result":
+                answer = b.get("content")
+                if not isinstance(answer, str):
+                    answer = "\n".join(x.get("text", "") for x in answer or [] if x.get("type") == "text")
+                if b.get("tool_use_id") in asked or (b.get("is_error") and "the user said" in answer):
+                    yield "Answer", answer.strip()
+
+
+def session_text(session, page):
+    if not session:
+        raise Refused("no-session", "this isn't a Claude session; give --session ID")
+    files = [p for p in session_files(session) if p.endswith(".jsonl")]
+    if not files:
+        raise Refused("no-session", f"the conversation of session {session} isn't on this machine")
+    with open(max(files, key=os.path.getmtime), encoding="utf-8", errors="replace") as f:
+        messages = [f"{who}: {shorten(text, LONGEST)}" for who, text in conversation(f) if text]
+    pages, size = [[]], 0
+    for message in reversed(messages):
+        if pages[-1] and size + len(message) > PAGE:
+            pages.append([])
+            size = 0
+        pages[-1].insert(0, message)
+        size += len(message) + 1
+    if not 1 <= page <= len(pages):
+        raise Refused("no-page", f"there is no page {page}; the conversation has {len(pages)}")
+    older = f"; `kanban session-text {page + 1}` has what came before" if page < len(pages) else ""
+    return "\n".join([f"Page {page} of {len(pages)}{older}", "", *pages[page - 1]])
 
 
 def helpers_may(helper, args):
@@ -1752,7 +1918,12 @@ def parser():
     p = commands.add_parser("idea")
     p.add_argument("title")
     p.add_argument("desc", nargs="?", default="")
-    p.add_argument("--project", metavar="DIR")
+    p.add_argument("--project", metavar="DIR", help="default: the card's, else this folder's repository")
+    p.add_argument("--session", metavar="ID", help="the Claude session it comes from (default: this one)")
+    commands.add_parser("ideas")
+    p = commands.add_parser("session-text")
+    p.add_argument("page", nargs="?", type=int, default=1)
+    p.add_argument("--session", metavar="ID", help="default: this session")
 
     board = commands.add_parser("board", description="A space's whole board. For the user, not for agents.")
     board.add_argument("--space", metavar="ID", help="default: this terminal's space")

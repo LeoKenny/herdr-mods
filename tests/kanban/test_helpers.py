@@ -205,10 +205,15 @@ class HelperSide(Helpers):
         self.with_helper()
         self.board("step", 1, "add", "one")
         before = self.card()
-        for args in (["edit", "--title", "x"], ["step", "rm", 1], ["step", "edit", 1, "x"], ["stuck", "x"], ["review", "x"], ["idea", "x"]):
+        for args in (["edit", "--title", "x"], ["step", "rm", 1], ["step", "edit", 1, "x"], ["stuck", "x"], ["review", "x"]):
             self.assertIn("helps with the card", self.agent(*args, terminal="t2", session=B, ok=False), args)
         self.assertEqual(self.card(), before)
         self.assertEqual(len(self.board("ls")["cards"]), 1)
+
+    def test_a_helper_files_an_idea(self):
+        self.with_helper()
+        self.assertIn("Filed #2", self.agent("idea", "x", terminal="t2", session=B))
+        self.assertEqual((self.card(2)["fromCard"], self.card(2)["fromSession"]), (1, B))
 
     def test_a_helper_does_not_agree_to_a_plan(self):
         self.with_helper("ideas")

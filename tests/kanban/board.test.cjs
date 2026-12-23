@@ -5,11 +5,11 @@ const assert = require("node:assert"); // loose: the loader runs modules in thei
 const { load, mod } = require("../support/load.cjs");
 
 const { COLUMNS, STATES, readBoard, localId, matches, columnCards, dropBefore, place, noteFor, progress, folderName, ago, args,
-  canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart, waitingGroups, acceptsNow, workLine, noteOf,
+  canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart, waitingGroups, acceptsNow, workLine, fromLine, noteOf,
   keyOf, hasSessions, canDeleteSessions, ticksAtFirst, sendCheck, hcError, awaitSend, workedBefore, startHow, linksOf, helperTree, helpersNow, linkState } = load(
   mod("kanban", "board.js"),
   ["COLUMNS", "STATES", "readBoard", "localId", "matches", "columnCards", "dropBefore", "place", "noteFor", "progress", "folderName", "ago", "args",
-    "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart", "waitingGroups", "acceptsNow", "workLine", "noteOf",
+    "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart", "waitingGroups", "acceptsNow", "workLine", "fromLine", "noteOf",
     "keyOf", "hasSessions", "canDeleteSessions", "ticksAtFirst", "sendCheck", "hcError", "awaitSend", "workedBefore", "startHow", "linksOf", "helperTree", "helpersNow", "linkState"],
 );
 
@@ -378,4 +378,12 @@ test("a send that takes longer than the wait is shown as held until it ends", as
 
 test("a held message has its own words on the card", () => {
   assert.equal(STATES.held.text, "Waits until you stop typing");
+});
+
+test("a card says which card and session it was filed from", () => {
+  const session = "11111111-1111-4111-8111-111111111111";
+  assert.strictEqual(fromLine({ fromCard: 7, fromSession: session }), "From #7 · session 11111111");
+  assert.strictEqual(fromLine({ fromCard: null, fromSession: session }), "From session 11111111");
+  assert.strictEqual(fromLine({ fromCard: 7 }), "From #7");
+  assert.strictEqual(fromLine({}), "");
 });

@@ -93,6 +93,12 @@ export const acceptsNow = (card, column) => card.column === "review" && column =
 // The git work of a card in one line, "feat → main"; "" without a branch.
 export const workLine = (work) => (work?.branch ? `${work.branch} → ${work.target || "no target written"}` : "");
 
+// Where a card that an agent filed comes from: the card its session had, and the session.
+export const fromLine = (card) => {
+  const from = [card.fromCard && `#${card.fromCard}`, card.fromSession && `session ${card.fromSession.slice(0, 8)}`].filter(Boolean);
+  return from.length ? `From ${from.join(" · ")}` : "";
+};
+
 // The note a card shows on its tile: why it waits, what it was sent back for, its result, or why it
 // is being merged after Accept.
 export function noteOf(card) {

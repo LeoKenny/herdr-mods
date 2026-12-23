@@ -3,7 +3,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea, TextView } from "gpui-base";
 import { terminals, panes } from "herdr";
-import { COLUMNS, STATES, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, hasSessions, canDeleteSessions, helperTree } from "./board.js";
+import { COLUMNS, STATES, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, fromLine, hasSessions, canDeleteSessions, helperTree } from "./board.js";
 import { setupChip, runningList } from "./start.js";
 import { icon, iconButton, button, bar, field, tint } from "./ui.js";
 
@@ -44,6 +44,7 @@ export function detail(view, t, card, width) {
         .when(!!card.merging, (el) => el.child(box(t, t.working, "Accepted, not merged yet", `kb-merging-${card.id}`, card.merging)))
         .when(!!card.result, (el) => el.child(box(t, t.ansi6, "Result", `kb-result-${card.id}`, card.result)))
         .child(project(view, t, card))
+        .when(!!fromLine(card), (el) => el.child(origin(t, card)))
         .when(!!card.work, (el) => el.child(git(t, card)))
         .child(description(view, t, card))
         .child(steps(view, t, card, color))
@@ -157,6 +158,12 @@ function project(view, t, card) {
     .child(v_flex().gap(1)
       .children(view.folders().filter((f) => f !== card.project).map((f) => choice(f, folderName(f))))
       .when(!!card.project, (el) => el.child(choice("", "No project"))));
+}
+
+// The card and the session an idea was filed from; the tooltip has the session's whole id.
+function origin(t, card) {
+  const line = div().id("kb-from").flex_none().whitespace_normal().text_size(11).text_color(t.dim).child(fromLine(card));
+  return card.fromSession ? line.tooltip(`Filed from the Claude session ${card.fromSession}`) : line;
 }
 
 // The git work the session wrote on the card: its branch, the branch it merges into, its worktree.
