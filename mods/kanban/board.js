@@ -182,6 +182,16 @@ export function sendCheck(status) {
   return status === "done" ? [] : null;
 }
 
+// Waits for a send. When it takes longer than `wait()`, hc is holding the text while the user types in
+// that terminal (until `draft_wait` after their last key): `held(true)` says so, `held(false)` when it ends.
+export async function awaitSend(send, wait, held) {
+  const late = Symbol("late");
+  const first = await Promise.race([send, wait().then(() => late)]);
+  if (first !== late) return first;
+  held(true);
+  try { return await send; } finally { held(false); }
+}
+
 // What a failed `hc send` says, from its standard error: the message of its JSON error, else the last line.
 export function hcError(stderr) {
   const last = (stderr ?? "").trim().split("\n").pop();
@@ -190,6 +200,7 @@ export function hcError(stderr) {
 
 export const STATES = {
   starting: { text: "Starting", color: (t) => t.dim },
+  held: { text: "Waits until you stop typing", color: (t) => t.done },
   working: { text: "Working", color: (t) => t.working },
   blocked: { text: "Needs you", color: (t) => t.blocked },
   done: { text: "Waiting for you", color: (t) => t.done },
