@@ -19,7 +19,7 @@ python3 -I - <<'EOF_HOOK'
 import json, os, shutil, sys
 COMMAND = 'python3 -I "$HOME/.local/bin/kanban" hook'
 EVENTS = {
-    "SessionStart": "clear",
+    "SessionStart": "startup|resume|clear",
     "UserPromptSubmit": None,
     "PreToolUse": "AskUserQuestion",
     "PostToolUse": None,
@@ -39,7 +39,13 @@ try:
     hooks = settings.setdefault("hooks", {})
     for event, matcher in EVENTS.items():
         groups = hooks.setdefault(event, [])
-        if any(h.get("command") == COMMAND for g in groups for h in g.get("hooks", [])):
+        there = [g for g in groups if any(h.get("command") == COMMAND for h in g.get("hooks", []))]
+        if there:
+            # An older version may have asked for less. A group with other hooks in it is theirs, too.
+            for g in there:
+                if g.get("matcher") != matcher and len(g["hooks"]) == 1 and event == "SessionStart":
+                    g["matcher"] = matcher
+                    changed = True
             continue
         group = {"hooks": [{"type": "command", "command": COMMAND, "timeout": 10}]}
         groups.append({"matcher": matcher, **group} if matcher else group)

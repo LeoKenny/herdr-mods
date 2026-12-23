@@ -48,6 +48,24 @@ test("adds the hook once and leaves the other settings as they are", { skip }, (
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(`${settingsFile()}.bak-kanban`, "utf8")), before);
 });
 
+test("an older hook gets the starts of sessions too, and a group with other hooks in it stays", { skip }, () => {
+  sb.run("sh", [INSTALLER]);
+  const settings = readSettings();
+  const [group] = settings.hooks.SessionStart;
+  assert.strictEqual(group.matcher, "startup|resume|clear");
+  group.matcher = "clear";
+  fs.writeFileSync(settingsFile(), JSON.stringify(settings));
+  assert.match(sb.run("sh", [INSTALLER]).stdout, /hook added/);
+  assert.deepStrictEqual(readSettings().hooks.SessionStart, [{ ...group, matcher: "startup|resume|clear" }]);
+  assert.match(sb.run("sh", [INSTALLER]).stdout, /hook already there/);
+
+  const shared = { matcher: "clear", hooks: [...group.hooks, { type: "command", command: "other" }] };
+  settings.hooks.SessionStart = [shared];
+  fs.writeFileSync(settingsFile(), JSON.stringify(settings));
+  assert.match(sb.run("sh", [INSTALLER]).stdout, /hook already there/);
+  assert.deepStrictEqual(readSettings().hooks.SessionStart, [shared]);
+});
+
 test("makes the settings when there are none, with a hook that runs and says nothing", { skip }, () => {
   assert.strictEqual(sb.run("sh", [INSTALLER]).status, 0);
   const { command } = readSettings().hooks.Stop[0].hooks[0];
