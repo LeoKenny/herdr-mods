@@ -5,6 +5,8 @@
 // plugin (services/session-bar/claude-plugin in herdr-mods) writes to
 // ~/.local/state/herdr-session-bar/<terminal>.json. For a pane on another machine that file
 // (and the router's, and Claude Code's settings) is read on that machine, and polled.
+// While the Kanban board is focused, which has no session of its own, the right side shows the
+// account's 5h and 7d limits, as the newest of those files on the machine of its space has them.
 // Chips act: changed opens filetree's tree (it marks what changed), ↑ ↓ open a push / pull menu, the
 // Claude chips open a card with every number. Colors come from theme().
 import { View, div, svg } from "gpui-kit";
@@ -36,6 +38,11 @@ function where() {
   const on = f?.pane === null ? (f.terminal?.includes("/") ? f.terminal.split("/")[0] : null) : space?.machine ?? null;
   return { cwd: pane?.cwd ?? f?.cwd ?? space?.folder ?? null, on, pane, terminal: pane?.terminal ?? f?.terminal ?? null, space };
 }
+
+const isBoard = (pane) => pane?.mod === "kanban";
+// What the right side is about: the focused terminal, or for the Kanban board the machine of its
+// space, since no mod pane has a terminal.
+const infoKey = ({ pane, terminal, on }) => (isBoard(pane) ? `board:${on ?? ""}` : terminal);
 
 const folderName = (cwd) => (!cwd ? null : cwd === home() ? "~" : cwd.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "/");
 
@@ -71,6 +78,15 @@ function withKnownResets(info, from, now = Date.now()) {
     const known = from.meters.find((k) => k.label === m.label);
     return resetsIn(known, now) > 0 ? { ...m, resetsAt: known.resetsAt } : m;
   }) };
+}
+// The limits of a machine for the board: those of its newest info file, or, when that one has
+// none (only ctx), of the newest with a reset time. Null when neither has any.
+function accountLimits({ newest, resets }, now = Date.now()) {
+  for (const from of [newest, resets]) {
+    const meters = (from?.meters ?? []).filter((m) => m.label !== "ctx");
+    if (meters.length) return withKnownResets({ at: from.at, meters }, resets, now);
+  }
+  return null;
 }
 // A limit whose window has ended is back at 0, whatever the last reading said.
 const withResets = (meters, now = Date.now()) => (meters ?? []).map((m) => {
@@ -254,8 +270,12 @@ export default class SessionBar extends View {
       follow(routerDir());
     });
     // A remote machine's files can't be watched from here: poll them while its pane is focused,
-    // unless the last read still waits for a slow machine.
-    cx.timer.every(REMOTE_POLL_MS, (cx) => { if (!this.reading && terminalOn(where().terminal).machine) this.readInfo(cx); });
+    // unless the last read still waits for a slow machine. The board is polled here too: a file
+    // written within NEWEST_MS of the last look is only seen by a later read.
+    cx.timer.every(REMOTE_POLL_MS, (cx) => {
+      const { pane, terminal } = where();
+      if (!this.reading && (isBoard(pane) || terminalOn(terminal).machine)) this.readInfo(cx);
+    });
     // Whether the plugin is enabled at all lives in Claude Code's settings, on the pane's machine.
     cx.timer.every(30000, (cx) => this.readPlugin(cx));
     this.readPlugin(cx);
@@ -267,6 +287,8 @@ export default class SessionBar extends View {
     const k = machine ?? "", c = this.newest[k];
     if (c && Date.now() - c.t < NEWEST_MS) return c.value;
     const r = await exec("sh", ["-c", NEWEST_SH, "sh", infoDir(h)], { on: machine }).catch(() => null);
+    // A machine that didn't answer keeps what it said last; the board has nothing else to show.
+    if (r?.code !== 0 && c) { c.t = Date.now(); return c.value; }
     const [newest, resets] = (r?.code === 0 ? r.stdout : "").split("\x1e").map((text) => { try { return JSON.parse(text); } catch { return null; } });
     const value = { newest: newest ?? null, resets: resets ?? null };
     this.newest[k] = { t: Date.now(), value };
@@ -291,7 +313,8 @@ export default class SessionBar extends View {
   }
 
   readInfo(cx) {
-    const { terminal, pane } = where();
+    const { terminal, pane, on } = where();
+    if (isBoard(pane)) return this.readLimits(on, cx);
     if (!terminal || !hasInfo(pane)) { if (this.info || this.router) { this.info = null; this.router = null; cx.notify(); } return; }
     const { machine, id } = terminalOn(terminal);
     if (machine && !(machine in this.routerPlugins)) this.readPlugin(cx);
@@ -315,13 +338,28 @@ export default class SessionBar extends View {
     });
   }
 
+  // The board's right side: the limits of the account, from the machine of its space.
+  readLimits(machine, cx) {
+    const key = infoKey(where());
+    this.reading = (this.reading ?? 0) + 1;
+    cx.spawn(async (cx) => {
+      let info = null;
+      try { info = accountLimits(await this.newestOf(machine, await this.homeOf(machine))); }
+      catch {} finally { this.reading--; }
+      if (infoKey(where()) !== key) return;
+      if (JSON.stringify([info, null]) === JSON.stringify([this.info, this.router])) return;
+      this.info = info; this.router = null;
+      cx.notify();
+    });
+  }
+
   // The popup has to be told its height: padding, the caption, the model line, the router
   // note at about 40 characters a line, a row per meter (and a line under it for its reset
   // time) and the "updated" line, plus a little room. The card also scrolls, should a theme's font run larger.
   claudeCardHeight(i, router) {
     const GAP = 9, LINE = 15;
     const routerLines = router ? Math.ceil(router.label.length / 40) : 0;
-    return 24 + 14 + GAP + 18 + (routerLines ? GAP + routerLines * LINE : 0)
+    return 24 + 14 + (i?.model ? GAP + 18 : 0) + (routerLines ? GAP + routerLines * LINE : 0)
       + (i?.meters?.length ?? 0) * (GAP + 18) + (i?.meters ?? []).filter((m) => resetClock(m)).length * (2 + LINE)
       + (i?.at ? GAP + LINE : 0) + 12;
   }
@@ -387,11 +425,11 @@ export default class SessionBar extends View {
     }
     const i = p.info ?? {};
     return v_flex().id("sb-claude").size_full().overflow_y_scrollbar().px(14).py(12).gap(9).bg(t.popover ?? t.surface).text_size(12).text_color(t.muted)
-      .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(i.harness === "pi" ? "PI" : "CLAUDE CODE"))
-      .child(h_flex().gap(8).items_center()
+      .child(div().text_size(10.5).font_semibold().text_color(t.dim).child(i.harness === "pi" ? "PI" : i.model ? "CLAUDE CODE" : "CLAUDE LIMITS"))
+      .when(Boolean(i.model), (el) => el.child(h_flex().gap(8).items_center()
         .child(svg(ICON("sparkles")).size(13).text_color(t.ansi3))
         .child(div().text_color(t.foreground).font_medium().child(modelName(i.model)))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child([i.effort, windowLabel(i.window) && `${windowLabel(i.window)} context`].filter(Boolean).join(" · "))))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child([i.effort, windowLabel(i.window) && `${windowLabel(i.window)} context`].filter(Boolean).join(" · ")))))
       .when(Boolean(p.router), (el) => el.child(div().text_size(11).text_color(t.dim).child(p.router.label)))
       .children(withResets(i.meters).map((m) => v_flex().gap(2)
         .child(h_flex().gap(8).items_center()
@@ -407,7 +445,8 @@ export default class SessionBar extends View {
     const t = theme(), w = where();
     const key = JSON.stringify([w.cwd, w.on]);
     if (key !== this.key) { this.key = key; this.git = null; this.refresh(cx); }
-    if (w.terminal !== this.infoFor) { this.infoFor = w.terminal; this.info = null; this.router = null; this.readInfo(cx); }
+    const about = infoKey(w), board = isBoard(w.pane);
+    if (about !== this.infoFor) { this.infoFor = about; this.info = null; this.router = null; this.readInfo(cx); }
     this.drawnGit = JSON.stringify(this.git);
     const R = frameRadius(), g = this.git, i = this.info, wide = this.width >= 900, mid = this.width >= 620;
     const ink = t.accent, name = folderName(w.cwd);
@@ -423,20 +462,22 @@ export default class SessionBar extends View {
       g?.conflicts ? chip("sb-conflicts", { icon: "triangle-alert", color: t.ansi1, tip: `${g.conflicts} with conflicts · open the file tree`, onClick: () => this.openChanged() }, String(g.conflicts)) : null,
       g?.stash && mid ? chip("sb-stash", { icon: "archive", color: t.dim, tip: `${g.stash} stash${g.stash === 1 ? "" : "es"}` }, String(g.stash)) : null,
     ].filter(Boolean);
-    const meters = withResets(i?.meters).filter((m) => wide || m.label === "ctx");
+    // The board has no ctx: it shows both limits from a middle width, and 5h alone below that.
+    const meters = withResets(i?.meters).filter((m) => (board ? mid || m.label === "5h" : wide || m.label === "ctx"));
     const countdown = this.drawnCountdown = this.countdown();
     const router = isClaude(w.pane) ? this.routerState() : null;
     const claudeCard = () => this.openPopup("claude", this.claudeCardHeight(i, router));
     const routerChip = router ? chip("sb-router", { icon: "route", iconColor: router.on ? t.ansi2 : t.dim, color: router.on ? t.foreground : t.dim, tip: router.label, onClick: i ? claudeCard : null },
       div().child("Router"), div().text_color(router.on ? t.ansi2 : t.dim).child(router.word)) : null;
-    const right = i && hasInfo(w.pane) ? [
+    const meterChips = meters.map((m) => chip(`sb-m-${m.label}`, { onClick: claudeCard, tip: `${m.label}: ${m.percent}% used` },
+      div().text_color(t.dim).child(m.label), this.track(t, m.percent, this.meterColor(t, m.label, m.percent)), div().child(`${m.percent}%`),
+      m.label === "5h" && countdown ? div().text_color(t.dim).child(`· ${countdown}`) : null));
+    const right = board ? meterChips : i && hasInfo(w.pane) ? [
       routerChip,
       chip("sb-model", { icon: "sparkles", iconColor: t.ansi3, color: t.foreground, tip: i.model, onClick: claudeCard },
         div().child(modelName(i.model)),
         mid ? div().text_color(t.dim).child([i.effort, wide ? windowLabel(i.window) : null].filter(Boolean).join(" · ")) : null),
-      ...meters.map((m) => chip(`sb-m-${m.label}`, { onClick: claudeCard, tip: `${m.label}: ${m.percent}% used` },
-        div().text_color(t.dim).child(m.label), this.track(t, m.percent, this.meterColor(t, m.label, m.percent)), div().child(`${m.percent}%`),
-        m.label === "5h" && countdown ? div().text_color(t.dim).child(`· ${countdown}`) : null)),
+      ...meterChips,
     ].filter(Boolean) : [routerChip].filter(Boolean);
     return h_flex().id(NAME).size_full().px(14).gap(8).items_center().overflow_hidden().bg(t.chrome).border_t(1).border_color(t.border).text_size(12).text_color(t.muted)
       .on_size_change((size, cx) => { if (Math.abs(size.width - this.width) > 8) { this.width = size.width; cx.notify(); } })

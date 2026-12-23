@@ -5,7 +5,7 @@
 - **`main.js`** has one `View`, `SessionBar`. `init` starts a timer that refreshes git every 8
   seconds (`refresh`), the 5-second countdown check (`tick`), and `watchInfo`: a folder watch each on
   the plugin's info folder and the router's (`readInfo`), a 3-second poll that reads only while a
-  remote pane is focused, and a 30-second look at Claude Code's plugin settings (`readPlugin`). A
+  remote pane or the Kanban board is focused, and a 30-second look at Claude Code's plugin settings (`readPlugin`). A
   popup opened from a chip is the same class with `props().popup` set.
 - **git:** `refresh()` runs `git status --porcelain=v1 -z -b` and the stash count, with
   `--no-optional-locks` so it never blocks another git. `parseStatus()` reads the result. The
@@ -29,6 +29,13 @@
 - 5h / 7d: `withFreshLimits` replaces a file's limit meters with those of the newest info file
   on the same machine when that one is newer (`newestOf`, looked up at most every 20 seconds).
   ctx stays the session's own.
+- The Kanban board (`isBoard`, a mod pane with `mod === "kanban"`) has no terminal. `readInfo`
+  hands it to `readLimits`, which takes the limits of the space's machine from `newestOf`
+  (`accountLimits`: the newest file's, or those of the newest with a reset time when it has only
+  ctx). What the right side is about is `infoKey`, the terminal or `board:<machine>`, so a change
+  of pane or machine drops the old numbers and a late read. The board is polled here as well as on
+  a remote machine: a file written within 20 seconds of the last look is only seen by a later read.
+  A machine that doesn't answer keeps its last lookup.
 - Reset times: a limit's `resetsAt` (ISO 8601) is optional in the file. The countdown is worked out
   while drawing (`timeLeft`, `resetClock`, `withResets`), never stored; `tick` looks every 5 seconds
   and redraws only when the text changed. `withKnownResets` fills a missing one from the newest file

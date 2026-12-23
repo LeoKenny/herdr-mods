@@ -19,6 +19,11 @@ A bottom bar of chips for any Herdr layout.
   installed there too. The 5h and 7d limits belong to the account, so when another session on
   the same machine wrote its file later, the bar shows that file's 5h and 7d (an idle session's
   own are as old as its last turn).
+- **Right, while the Kanban board is focused:** only 5h (with its countdown) and 7d, since the
+  board has no session of its own. They are the account's, from the newest info file on the
+  machine of the board's space; with none there, the right side is empty. A narrow window keeps
+  both down to 620 px and 5h alone below. Clicking one opens a card with both reset times. The
+  chat beside the board is a Claude pane like any other.
 
 Colours come from the theme.
 
@@ -48,6 +53,8 @@ id, the remote home asked once, no redraw for an unchanged file, the router swit
 machine's settings, local panes unchanged, and the newest file's 5h / 7d standing in for an
 idle session's. `tests/session-bar/plugin.test.cjs` also runs the plugin's terminal probe against
 a made-up `/proc`: background sessions write for their attach clients' terminals.
+`tests/session-bar/board.test.cjs` checks the Kanban board: its limits and their card, narrow
+windows, a board on another machine, going to another pane, and a file written between two looks.
 `tests/session-bar/reset.test.cjs` checks the reset times: the countdown, the card's clock times,
 a window that has ended, files without reset times, and the meters the plugin writes.
 
