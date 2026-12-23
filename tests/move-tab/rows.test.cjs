@@ -8,7 +8,9 @@ const { load, mod } = require("../support/load.cjs");
 const SPACES = [
   { id: "s1", name: "Work", machine: null, tabs: [{ id: "t1", name: "api", named: true }, { id: "t2", name: "notes", named: false }] },
   { id: "s2", name: "Side", machine: null, tabs: [{ id: "t3", name: "music", named: true }] },
-  { id: "s3", name: "Remote box", machine: "duat", tabs: [{ id: "t9", name: "far", named: true }] },
+  { id: "duat/s3", name: "Remote box", machine: "duat", tabs: [{ id: "duat/t9", name: "far", named: true }] },
+  { id: "duat/s4", name: "Remote side", machine: "duat", tabs: [] },
+  { id: "mark1/s5", name: "Other box", machine: "mark1", tabs: [] },
 ];
 let focus = { tab: "t2" };
 let target = undefined;
@@ -74,10 +76,12 @@ test("with no tab to move, there are no rows", () => {
   }
 });
 
-test("a tab on another machine gets no rows: the helper moves this computer's tabs only", () => {
-  target = { id: "t9" };
+test("a tab on another machine gets that machine's other spaces and New space there", () => {
+  target = { id: "duat/t9" };
   try {
-    assert.deepEqual(view().rows(), []);
+    const rows = view().rows();
+    assert.deepEqual(ids(rows), ["duat/s4", "new"]);
+    assert.equal(rows.at(-1).machine, "duat");
   } finally {
     target = undefined;
   }

@@ -46,5 +46,109 @@ class HerdrMoveTab(unittest.TestCase):
             self.assertRegex(labelled[0], r"^label t1 herdr\.space=s1 herdr\.tab=tb\w+")
 
 
+# Both commands, over one state file: the app shows duat's ids with a "duat/" prefix, the labels on
+# a terminal hold them bare, and a tab is whatever the labels say. A command line in "fail" exits 1.
+FAKE = r'''
+import json, os, sys
+path = os.environ["STATE"]
+state = json.load(open(path))
+argv = [os.path.basename(sys.argv[0])] + sys.argv[1:]
+state["calls"].append(argv)
+terms = state["terminals"]
+code = 0
+if " ".join(argv) in state["fail"]:
+    code = 1
+elif argv[:2] == ["herdr-app", "ls"]:
+    spaces = {i: {"id": i, "name": i, "machine": m, "tabs": {}} for i, m in state["spaces"].items()}
+    for term, labels in terms.items():
+        if "herdr.tab" not in labels:
+            continue
+        pre = term[:term.index("/") + 1] if "/" in term else ""
+        space, tab = pre + labels["herdr.space"], pre + labels["herdr.tab"]
+        s = spaces.setdefault(space, {"id": space, "name": space, "machine": pre[:-1] or None, "tabs": {}})
+        s["tabs"].setdefault(tab, {"id": tab, "name": "1", "terminals": []})["terminals"].append({"terminal": term})
+    print(json.dumps({"spaces": [{**s, "tabs": list(s["tabs"].values())} for s in spaces.values()]}))
+elif argv[:3] == ["herdr-app", "do", "terminal.park"]:
+    terms[argv[4]] = {}
+elif argv[:2] == ["hc", "get"]:
+    print(json.dumps({"labels": terms[argv[2]]}))
+elif argv[:2] == ["hc", "label"]:
+    terms[argv[2]].update(a.split("=", 1) for a in argv[3:])
+json.dump(state, open(path, "w"))
+sys.exit(code)
+'''
+
+
+def move(tab, dest, fail=()):
+    """Run the script against the fakes; its result and the state they end in."""
+    state = {
+        "spaces": {"sp1": None, "sp2": None, "duat/sp3": "duat", "duat/sp4": "duat", "mark1/sp5": "mark1"},
+        "terminals": {
+            "t1": {"herdr.space": "sp1", "herdr.tab": "tb1"},
+            "duat/t1": {"herdr.space": "sp3", "herdr.tab": "tb3"},
+            "duat/t2": {"herdr.space": "sp3", "herdr.tab": "tb3"},
+        },
+        "fail": list(fail),
+        "calls": [],
+    }
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "state")
+        with open(path, "w") as f:
+            json.dump(state, f)
+        for name in ("herdr-app", "hc"):
+            with open(os.path.join(d, name), "w") as f:
+                f.write(f"#!{sys.executable} -I\n{FAKE}")
+            os.chmod(os.path.join(d, name), 0o755)
+        r = subprocess.run([sys.executable, "-I", SCRIPT, tab, dest], capture_output=True, text=True, timeout=60,
+                           env={**os.environ, "STATE": path, "PATH": f"{d}:/usr/bin:/bin"})
+        with open(path) as f:
+            return r, json.load(f)
+
+
+class Machines(unittest.TestCase):
+    def moved(self, tab, dest):
+        r, state = move(tab, dest)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return json.loads(r.stdout), state
+
+    def selected(self, state):
+        return [c[2:] for c in state["calls"] if c[:2] == ["herdr-app", "do"] and c[2].endswith(".select")]
+
+    def test_a_remote_tab_to_a_space_of_its_machine(self):
+        out, state = self.moved("duat/tb3", "duat/sp4")
+        self.assertEqual(out["space"], "duat/sp4")
+        self.assertRegex(out["tab"], r"^duat/tb[0-9a-f]{32}$")
+        self.assertEqual(out["terminals"], ["duat/t1", "duat/t2"])
+        labels = {"herdr.space": "sp4", "herdr.tab": out["tab"][len("duat/"):]}
+        self.assertEqual([state["terminals"][t] for t in out["terminals"]], [labels, labels])
+        self.assertEqual(self.selected(state), [["space.select", "--id", "duat/sp4"], ["tab.select", "--id", out["tab"]]])
+
+    def test_a_remote_tab_to_a_new_space(self):
+        out, state = self.moved("duat/tb3", "new")
+        self.assertRegex(out["space"], r"^duat/sp[0-9a-f]{32}$")
+        self.assertEqual(state["terminals"]["duat/t2"]["herdr.space"], out["space"][len("duat/"):])
+        self.assertEqual(self.selected(state)[0], ["space.select", "--id", out["space"]])
+
+    def test_a_local_tab_keeps_bare_ids(self):
+        out, state = self.moved("tb1", "sp2")
+        self.assertEqual(out["space"], "sp2")
+        self.assertRegex(out["tab"], r"^tb[0-9a-f]{32}$")
+        self.assertEqual(state["terminals"]["t1"], {"herdr.space": "sp2", "herdr.tab": out["tab"]})
+
+    def test_a_failed_remote_move_is_put_back_with_bare_ids(self):
+        r, state = move("duat/tb3", "duat/sp4", fail=["herdr-app do terminal.park --terminal duat/t2"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(state["terminals"]["duat/t1"]["herdr.space"], "sp3")
+        self.assertRegex(state["terminals"]["duat/t1"]["herdr.tab"], r"^tb[0-9a-f]{32}$")
+        self.assertEqual(state["terminals"]["duat/t2"], {"herdr.space": "sp3", "herdr.tab": "tb3"})
+
+    def test_a_tab_never_changes_machine(self):
+        for tab, dest in [("tb1", "duat/sp3"), ("duat/tb3", "sp1"), ("duat/tb3", "mark1/sp5")]:
+            with self.subTest(tab=tab, dest=dest):
+                r, state = move(tab, dest)
+                self.assertNotEqual(r.returncode, 0)
+                self.assertIn("a running terminal can't change machine", r.stderr)
+                self.assertEqual(state["calls"], [["herdr-app", "ls"]])
+
 if __name__ == "__main__":
     unittest.main()

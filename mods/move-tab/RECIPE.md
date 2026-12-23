@@ -8,11 +8,16 @@
 - The helper, `~/.local/bin/herdr-move-tab`, takes `TAB_ID (SPACE_ID | new) [--name=NAME]`. The
   mod passes the tab's name only when the tab was named by hand, so Herdr's automatic name stays
   automatic.
+- The helper always runs on this computer. The app shows another machine's ids as
+  `<machine>/<id>`: `herdr-app` and `hc` take them like that, while a terminal's labels hold the
+  bare id.
 
 ## Rules that are easy to break
 
-- A space on another machine is never offered, and a tab on one gets no rows at all: the helper
-  works on this computer only. `rows()` looks at each space's `machine`.
+- Only spaces on the tab's own machine are offered, and "New space" makes one there: a running
+  terminal can't change machine. `rows()` looks at each space's `machine`; the helper refuses too.
+- Another machine answers more slowly: the helper waits 20 s for each step there (8 s here), and
+  `move()` gives the whole run 120 s.
 - The popup closes whether the move worked or not; a failure shows a toast with the helper's
   error text.
 
@@ -25,5 +30,6 @@
 
 ```sh
 node --test tests/move-tab
+python3 -I -m unittest discover -s tests/move-tab
 herdr-app check mods/move-tab
 ```
