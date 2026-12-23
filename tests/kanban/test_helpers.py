@@ -385,7 +385,11 @@ class Asks(Helpers):
         self.with_helper()
         self.assertEqual(self.hook(ask("Which port?"), "t2", B), "stuck")
         self.assertEqual(self.card()["stuck"], "docs worker: Which port?")
-        self.assertEqual(self.watches, [("sp1", 1)])
+        self.terminals["t2"]["name"] = "docs"
+        self.hook(ask("Which port?", "80"), "t2", B)
+        self.hook(ask("Which port?"), "t2", B)
+        self.assertEqual(self.card()["stuck"], "docs: Which port?", "a name it was given comes first")
+        self.assertEqual(self.watches[:1], [("sp1", 1)])
         self.assertEqual(self.hook(TOOL), "stuck", "the main session goes on meanwhile")
         self.assertEqual(self.hook(PROMPT), "stuck")
         self.assertEqual(self.hook(ask("Which port?", "80"), "t2", B), "executing")

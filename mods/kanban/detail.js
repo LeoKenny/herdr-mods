@@ -2,7 +2,7 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea, TextView } from "gpui-base";
-import { agents, panes } from "herdr";
+import { terminals, panes } from "herdr";
 import { COLUMNS, STATES, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, hasSessions, canDeleteSessions, helperTree } from "./board.js";
 import { setupChip, runningList } from "./start.js";
 import { icon, iconButton, button, bar, field, tint } from "./ui.js";
@@ -93,14 +93,14 @@ const linkMore = (view, t, card, kind, text) => v_flex().flex_none().gap(8)
 function helper(view, t, card, { link, depth }) {
   const state = view.linkState(link), { text, color } = STATES[state], key = link.id || link.terminal;
   const at = link.terminal && address(view.space, link.terminal);
-  const agent = at && agents().find((a) => a.address === at);
-  const name = agent?.title && agent.title !== at ? agent.title : link.name || (link.cwd ? folderName(link.cwd) : "A session");
+  const here = at && terminals().find((x) => x.address === at);
+  const name = here?.name || here?.title || link.name || (link.cwd ? folderName(link.cwd) : "A session"); // as the command names it
   return h_flex().id(`kb-helper-${key}`).flex_none().min_h(30).pl(depth * 14).gap(6).items_center()
     .child(icon("chat", 12, color(t)))
     .child(div().id(`kb-helper-name-${key}`).flex_1().min_w(0).truncate().text_color(state === "closed" ? t.dim : t.foreground)
       .tooltip(link.parent ? `${name}: started by a session of this card` : `${name}: linked by hand`).child(name))
     .child(div().flex_none().text_size(11).text_color(color(t)).child(text))
-    .when(!!agent, (el) => el.child(button(t, { id: `kb-helper-go-${key}`, label: "Go to it", run: () => view.goToSession(link) })))
+    .when(state !== "closed" && !!at, (el) => el.child(button(t, { id: `kb-helper-go-${key}`, label: "Go to it", run: () => view.goToSession(link) })))
     .child(iconButton(t, { id: `kb-helper-main-${key}`, name: "main", size: 13, tip: "Make main: this session moves the card", run: (cx) => view.makeMain(card.id, link, cx) }))
     .child(iconButton(t, { id: `kb-helper-unlink-${key}`, name: "close", size: 12, tip: "Unlink this session. It keeps running.", run: (cx) => view.unlink(card.id, link, cx) }));
 }

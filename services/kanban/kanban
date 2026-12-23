@@ -1042,7 +1042,8 @@ def session_in(terminal):
 
 
 def name_of(info):
-    return info.get("title") or info.get("name") or info.get("address")
+    """What a helper is called: the name its terminal was given, else its title."""
+    return info.get("name") or info.get("title") or info.get("address")
 
 
 def linked_above(boards, terminal, parent_of):
