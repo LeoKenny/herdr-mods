@@ -3,7 +3,7 @@
 
 import { randomUUID } from "crypto";
 import { run, exec, home, agents, terminals, panes, shared, setShared } from "herdr";
-import { args, address, sessionState, sendCheck, hcError, awaitSend, canPlan, tabName, planTask, workTask, lookTask, looking, claudeArgv, setupFrom, withSetup, forCard, quickSetups, setupText, worktreeName } from "./board.js";
+import { args, address, sessionState, sendCheck, hcError, awaitSend, canPlan, tabName, planTask, workTask, lookTask, looking, claudeArgv, setupFrom, withSetup, forCard, quickSetups, setupText, worktreeName, mergesElsewhere } from "./board.js";
 import { kanban } from "./store.js";
 
 const APPEAR = 15_000; // how long a new terminal, or the agent in it, may take on a slow machine
@@ -42,7 +42,8 @@ export async function firstFolder(space, folders) {
 }
 
 // Gives a card its session. `how`:
-//   { kind: "new" }                a new conversation; work in a git repository gets a worktree of its own
+//   { kind: "new" }                a new conversation; work in a git repository gets a worktree of its own,
+//                                  except to merge accepted work: that is done from the main checkout
 //   { kind: "own", worktree }      the one it has: told to go on (`worktree`: in one that it makes), or resumed if it is closed
 //   { kind: "link", agent, take }  a running one; `take` it from the card it has
 //   { kind: "helper", agent, take }  the same, but beside the main session; it isn't told
@@ -54,10 +55,12 @@ export async function giveSession(space, card, how, cx, held = () => {}) {
     const cwd = panes().find((p) => p.terminal === agent.address)?.cwd;
     return kanban(space, args.link(card.id, { terminal: localTerminal(space, agent.address), cwd, take, helper: true }));
   }
-  if (how.kind === "own" && !card.session) how = { ...how, kind: "new" }; // nothing to go on in
   const planning = canPlan(card), working = card.column === "executing", look = working && looking(card);
+  // Nothing to go on in, or it sits in a worktree and can't merge.
+  if (how.kind === "own" && (!card.session || (working && mergesElsewhere(card)))) how = { ...how, kind: "new" };
   // The command knows whether there is a repository, and makes the worktree when it starts from another card's branch.
-  const name = how.kind === "new" ? (working && !look ? (await kanban(space, args.worktree(card.id))).worktree : null)
+  const name = working && card.merging ? null
+    : how.kind === "new" ? (working && !look ? (await kanban(space, args.worktree(card.id))).worktree : null)
     : how.worktree && !look ? worktreeName(card, space) : null;
   const task = planning ? planTask(card) : look ? lookTask(card) : working ? workTask(card, how.kind === "new" ? null : name) : null;
   if (how.kind === "new") return open(space, card, { task, worktree: name }, cx);

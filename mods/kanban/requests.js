@@ -3,7 +3,7 @@
 // serve`), carried out as the board's buttons do, and answered (`kanban board answer`).
 
 import { spaces, machines, agents, terminals, checking } from "herdr";
-import { args, localId, canPlan, keyOf, STATES, columnName, sessionState, sameFolder, startAs, refusal, placeOf, ticksAtFirst, setupText, unmet, waitText, quickPending } from "./board.js";
+import { args, localId, canPlan, keyOf, STATES, columnName, sessionState, sameFolder, startAs, mergeHow, mergesElsewhere, refusal, placeOf, ticksAtFirst, setupText, unmet, waitText, quickPending } from "./board.js";
 import { kanban, runOn, change, acceptCard } from "./store.js";
 import { giveSession, isRepository, setupFor, setupOf, quickSetup } from "./session.js";
 import { loadSessions, rowState, eraseTicked } from "./sessions.js";
@@ -112,6 +112,9 @@ const ACTIONS = {
     if (state && state !== "closed") throw refusal("running", `The session of card #${id} is already open (${STATES[state].text}).`);
     if (!card.session?.id) throw refusal("no-session", `Card #${id} has no session to resume.`);
     await giveSession(space, card, { kind: "own" }, cx);
+    if (card.column === "executing" && mergesElsewhere(card)) {
+      return `The session of card #${id} sits in a worktree, where it can't merge the accepted work. A new session does it (${setupText(setupFor(card))}).`;
+    }
     return `Resumed the session of card #${id}.`;
   },
 
@@ -120,12 +123,12 @@ const ACTIONS = {
     try { card = await acceptCard(space, id, mode, "agent"); } catch (e) {
       if (e.code !== "no-branch") throw e;
       throw refusal("choose", `Card #${id} has no branch written on it, so it isn't known whether its work is merged. Choose: `
-        + "--check (its session looks for the work and merges it) or --just (Done, as it is).");
+        + "--check (a session looks for the work and merges it) or --just (Done, as it is).");
     }
     if (card.column === "done") return `Accepted: card #${id} is Done.`;
-    const how = { kind: card.session ? "own" : "new" };
+    const how = mergeHow(card);
     try { await giveSession(space, card, how, cx); } catch (e) {
-      throw refusal("no-session", `Card #${id} is accepted and back in Executing to be merged (${card.merging}), but its session wasn't told: ${e.message} `
+      throw refusal("no-session", `Card #${id} is accepted and back in Executing to be merged (${card.merging}), but no session was told: ${e.message} `
         + `Then: kanban board start ${id}`);
     }
     return `Accepted, but not finished: ${card.merging}. Card #${id} is back in Executing, where the work is merged ${opened(how, card)}.`;

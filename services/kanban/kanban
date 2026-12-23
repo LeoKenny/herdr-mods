@@ -164,8 +164,16 @@ def quick_pending(card):
 
 
 def merging_text(card):
-    """What the session of an accepted card is told: how to merge, push and clean up its work."""
+    """What the session of an accepted card is told: how to merge, push and clean up its work.
+
+    It may be a new one that knows only the card: Claude Code refuses git in the main checkout to a session
+    that sits in a worktree, so the board gives such a card another session (mergesElsewhere() in board.js).
+    """
     work = card.get("work") or {}
+    where = f"""\
+This is done from the project's main checkout{f" ({card['project']})" if card.get("project") else ""}, not from the worktree of the work. Another session may have
+done that work: read the description and the result above first. If git is refused in the main checkout because
+your session is isolated in a worktree, don't work around it: say so and stop."""
     branch = work.get("branch") or "BRANCH"
     target = work.get("target") or "TARGET"
     folder = work.get("worktree") or "WORKTREE"
@@ -173,6 +181,7 @@ def merging_text(card):
         return f"""\
 Work on it now. The user accepted this card, but git doesn't confirm yet that its work is pushed.
 Why it is back here: {card["merging"]}
+{where}
 The work is committed straight on {target}: the card names it as the branch and as the target, so there is
 nothing to merge and nothing to clean up. If that is wrong, write what is right first:
 kanban edit --branch BRANCH --target TARGET --worktree DIR
@@ -189,6 +198,7 @@ Accept is the user's permission to push. Do it like this:
         return f"""\
 Work on it now. The user accepted this card, but git doesn't confirm yet that its work is merged and pushed.
 Why it is back here: {card["merging"]}
+{where}
 The branch is {branch}, merged into {target}. {branch} is a branch that stays: the default branch, or the one
 checked out in the main checkout. If the branch or the target is wrong, write what is right first:
 kanban edit --branch BRANCH --target TARGET --worktree DIR
@@ -205,6 +215,7 @@ Accept is the user's permission to merge and to push. Do it like this:
     return f"""\
 Work on it now. The user accepted this card, but its work is not merged, pushed and cleaned up yet.
 Why it is back here: {card["merging"]}
+{where}
 The branch is {branch}, merged into {target}, in the worktree {folder}. If one of these is not
 written yet, write it first: kanban edit --branch BRANCH --target TARGET --worktree DIR
 Accept is the user's permission to merge and to push. Do it like this:
@@ -213,6 +224,8 @@ Accept is the user's permission to merge and to push. Do it like this:
     that aren't yours: don't touch them; ask.
   - Conflicts: solve them, run the project's tests, then ask before you push. Without conflicts, push
     without asking. Push only if origin already has {target}; otherwise only merge.
+  - Changed or new files in the worktree that aren't committed: the merge would leave them out. Look at them
+    (`git -C {folder} status` and `diff`), say what they are and ask what to do with them.
   - Files git doesn't track in the worktree: delete caches (__pycache__, .pytest_cache, .mypy_cache,
     .ruff_cache, .cache, node_modules); ask about anything else.
   - Clean up: run `kanban edit --branch {branch}` again (it records the branch's last commit), remove
@@ -295,6 +308,14 @@ class Store:
                 start_launch(self.due.pop())
             while self.finished:
                 start_close(*self.finished.pop())
+
+    @contextlib.contextmanager
+    def accepting(self):
+        """One Accept at a time merges on this machine. Changes of a board don't wait for it."""
+        os.makedirs(self.folder, exist_ok=True)
+        with open(os.path.join(self.folder, ".accept"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            yield
 
     def load(self, space):
         """The space's board, or an empty one that isn't saved yet."""
@@ -621,22 +642,53 @@ def change_steps(card, args):
 
 # --- The work of a card, as git sees it ---------------------------------------------------------
 # Reading uses local git only: the hook runs it after a session stops, with ten seconds to answer.
-# Accept is the only one that pushes, and only to delete the card's branch on origin.
+# Accept is the only one that merges (merge_work()), pushes and deletes (clean_up()).
 
 # Files that git doesn't track and that can be rebuilt: deleted without asking.
 CACHES = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", "node_modules"}
 GIT_TIMEOUT = 8
+MERGE_TIMEOUT = 60  # seconds, for a merge and for a push, with the project's own hooks; the board's lock isn't held then
 CLAUDE_LOCK = "claude session "  # how the reason of Claude Code's own lock starts (2.1.355)
 
 
-def git(folder, *args):
-    """Runs git in a folder. A git that fails or doesn't answer comes back as a failed run."""
+def git(folder, *args, timeout=GIT_TIMEOUT):
+    """Runs git in a folder. A git that fails or doesn't answer comes back as a failed run.
+
+    It can't ask for a password: it has no input and, in a session of its own, no terminal. When it takes
+    too long it is ended with all it started, and not killed at once, so that it removes its lock files.
+    """
+    import signal
     import subprocess
 
+    def end(how):
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(run.pid, how)
+
     try:
-        return subprocess.run(["git", "-C", folder, *args], capture_output=True, text=True, timeout=GIT_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired) as e:
+        run = subprocess.Popen(["git", "-C", folder, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               text=True, errors="replace", start_new_session=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except OSError as e:
         return subprocess.CompletedProcess(args, 1, "", str(e))
+    with run:
+        try:
+            out, err = run.communicate(timeout=timeout)
+            return subprocess.CompletedProcess(args, run.returncode, out, err)
+        except BaseException as e:
+            end(signal.SIGTERM)
+            try:
+                run.wait(3)
+            except subprocess.TimeoutExpired:
+                end(signal.SIGKILL)
+            if not isinstance(e, subprocess.TimeoutExpired):
+                raise
+            return subprocess.CompletedProcess(args, 1, "", f"git {args[0]} took longer than {timeout} seconds")
+
+
+def git_says(r):
+    """Why a git run failed, in one line, without its hints and without a password in an address."""
+    lines = [x.strip() for x in (r.stderr or r.stdout).splitlines()]
+    said = "; ".join(x for x in lines if x and not x.startswith(("hint:", "To ")))
+    return shorten(re.sub(r"://[^/@\s]*@", "://", said), 300) or f"git ended with code {r.returncode}"
 
 
 def git_sha(folder, ref):
@@ -689,14 +741,44 @@ def kept_branch(project, work):
     return bool(main) and git(main, "symbolic-ref", "--quiet", "HEAD").stdout.strip() == f"refs/heads/{branch}"
 
 
+def folder_with(project, branch):
+    """The folder a branch is checked out in, the main checkout or another worktree; None when there is none."""
+    main, others = worktrees(project)
+    if main and is_repo(main) and git(main, "symbolic-ref", "--quiet", "HEAD").stdout.strip() == f"refs/heads/{branch}":
+        return main
+    return next((path for path, b in others if b == branch and os.path.isdir(path)), None)
+
+
+def git_dir(path):
+    """Where git keeps what belongs to this one worktree."""
+    return git(path, "rev-parse", "--absolute-git-dir").stdout.strip()
+
+
 def lock_reason(path):
     """Why a worktree is locked, "" for a lock without a reason; None when it isn't locked."""
-    r = git(path, "rev-parse", "--absolute-git-dir")
     try:
-        with open(os.path.join(r.stdout.strip(), "locked"), encoding="utf-8", errors="replace") as f:
+        with open(os.path.join(git_dir(path), "locked"), encoding="utf-8", errors="replace") as f:
             return f.read().strip()
     except OSError:
         return None
+
+
+def others_lock(path):
+    """The same, for a lock that is somebody's wish to keep the folder. Claude locks the worktree it was
+    started in for as long as it runs, also when it is only waiting: that one doesn't count."""
+    reason = lock_reason(path)
+    return None if reason is None or reason.startswith(CLAUDE_LOCK) else reason or "no reason given"
+
+
+# What git keeps in git_dir() while something isn't finished there.
+UNDER_WAY = {"MERGE_HEAD": "a merge", "CHERRY_PICK_HEAD": "a cherry-pick", "REVERT_HEAD": "a revert",
+             "rebase-merge": "a rebase", "rebase-apply": "a rebase", "sequencer": "a cherry-pick"}
+
+
+def under_way(path):
+    """What was begun in a worktree and isn't finished, such as "a merge"; None when nothing is."""
+    folder = git_dir(path)
+    return next((what for name, what in UNDER_WAY.items() if folder and os.path.exists(os.path.join(folder, name))), None)
 
 
 def tree_state(path):
@@ -728,6 +810,14 @@ def tree_state(path):
     return left
 
 
+def not_merged(work):
+    return f"{work['branch']} isn't merged into {work['target']}"
+
+
+def not_pushed(work):
+    return f"{work['target']} on origin doesn't have its commits"
+
+
 def work_problems(card, cleaned):
     """What still stands between a card's work and Done: [] when git confirms it.
 
@@ -753,7 +843,7 @@ def work_problems(card, cleaned):
             return [f"the target branch {target} isn't there"]
         remote = git_sha(project, f"refs/remotes/origin/{target}")
         if remote and not is_ancestor(project, head, remote):
-            return [f"{target} on origin doesn't have its commits"]
+            return [not_pushed(work)]
         return []
     problems = []
     target_ref = f"refs/heads/{target}" if target else None
@@ -767,11 +857,11 @@ def work_problems(card, cleaned):
     if not tip:
         problems.append(f"branch {branch} isn't there, and no commit of it is recorded")
     elif target_ref and git_sha(project, target_ref) and not is_ancestor(project, tip, target_ref):
-        problems.append(f"{branch} isn't merged into {target}")
+        problems.append(not_merged(work))
     else:
         remote = git_sha(project, f"refs/remotes/origin/{target}") if target else None
         if remote and tip and not is_ancestor(project, tip, remote):
-            problems.append(f"{target} on origin doesn't have its commits")
+            problems.append(not_pushed(work))
     if kept_branch(project, work):
         return problems
 
@@ -793,6 +883,102 @@ def work_problems(card, cleaned):
     return problems
 
 
+def merge_work(card):
+    """Merges the work of an accepted card into its target and pushes the target, when nothing else is missing.
+
+    Returns why it couldn't, for the session that does it then; None when it did, or when there was
+    nothing that it may do by itself. work_problems() judges afterwards. Nothing is forced, and no change
+    of somebody else is touched: anything in the way is left to that session.
+    """
+    project, work = card.get("project"), card.get("work") or {}
+    branch, target = work.get("branch"), work.get("target")
+    if not branch or not target:
+        return None
+    problems = work_problems(card, cleaned=False)
+    if not problems or set(problems) - {not_merged(work), not_pushed(work)} or not git_sha(project, f"refs/heads/{branch}"):
+        return None
+    merges = not_merged(work) in problems
+    if merges:
+        why = merge_into(project, work)
+        if why:
+            return why
+    if not git_sha(project, f"refs/remotes/origin/{target}"):
+        return None
+    r = git(project, "push", "origin", f"refs/heads/{target}:refs/heads/{target}", timeout=MERGE_TIMEOUT)
+    if r.returncode:
+        return f"{'it is merged here, but ' if merges else ''}git couldn't push {target}: {git_says(r)}"
+    return None
+
+
+def merge_into(project, work):
+    """The merge itself, in the folder where the target is checked out. Returns why it wasn't made, or None."""
+    branch, target = work["branch"], work["target"]
+    if kept_branch(project, work):  # main into a feature branch: maybe the two are swapped on the card
+        return f"{branch} is a branch that stays, so somebody has to check that {branch} into {target} is right"
+    for path in [path for path, b in worktrees(project)[1] if b == branch]:
+        lock = others_lock(path)
+        if lock:
+            return f"its worktree {path} is locked ({lock})"
+    folder = folder_with(project, target)
+    if not folder:
+        return f"{target} is checked out in no folder"
+    for path in (folder, work.get("worktree")):
+        what = path and os.path.isdir(path) and under_way(path)
+        if what:
+            return f"{what} is under way in {path}"
+
+    # First without touching a file. Before git 2.38 this fails, and a session merges.
+    ours, theirs = f"refs/heads/{target}", f"refs/heads/{branch}"
+    r = git(project, "merge-tree", "--write-tree", "--name-only", "--no-messages", ours, theirs, timeout=MERGE_TIMEOUT)
+    tree, *conflicts = r.stdout.splitlines() or [""]
+    if r.returncode == 1 and conflicts:
+        return f"it conflicts with {target} in {shorten(', '.join(conflicts), 200)}"
+    if r.returncode or not tree:
+        return f"git couldn't try the merge: {git_says(r)}"
+    # Git refuses to overwrite changed and new files, but not files that it ignores.
+    r = git(project, "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=A", ours, tree)
+    there = [name for name in r.stdout.split("\0") if name and is_taken(folder, name)]
+    if r.returncode or there:
+        return f"files in {folder} are in the way: {', '.join(there[:5])}" if there else f"git couldn't compare the merge: {git_says(r)}"
+
+    tip, merged, why = git_sha(project, theirs), False, None
+    try:
+        said = f"Merge branch '{branch}'" + ("" if target in ("main", "master") else f" into {target}")  # as git writes it
+        r = git(folder, "merge", "--no-ff", "--commit", "--no-squash", "--no-autostash", "-m", said, theirs, timeout=MERGE_TIMEOUT)
+        merged = r.returncode == 0
+        if not merged:
+            why = f"git couldn't merge in {folder}: {git_says(r)}"
+    finally:
+        # Only the merge begun here: none was under way before, and this one is of the branch's commit.
+        if not merged and tip and git_sha(folder, "MERGE_HEAD") == tip:
+            back = git(folder, "merge", "--abort")
+            if back.returncode and why:
+                why += f"; and the merge is still under way there: {git_says(back)}"
+    return why
+
+
+def is_taken(folder, name):
+    """Whether something is where a merge would put a new file, or a folder for it."""
+    path = os.path.join(folder, name)
+    if os.path.lexists(path):
+        return True
+    while (path := os.path.dirname(path)) != folder and len(path) > len(folder):
+        if os.path.lexists(path):
+            return os.path.islink(path) or not os.path.isdir(path)
+    return False
+
+
+def merge_first(store, space, card_id, mode):
+    """What Accept does before it takes the board's lock, as hooks wait for that one: merge_work()."""
+    with store.accepting():
+        board = store.load(space)
+        card = find(board, card_id)
+        if card["column"] != "review" or mode == "just":
+            return None  # accept_card() refuses it, or doesn't look at its work
+        hold_accept(board, card)
+        return merge_work(card)
+
+
 def clean_up(project, work):
     """Deletes the branch and its worktree, here and on origin. Only once work_problems() is empty.
 
@@ -804,19 +990,16 @@ def clean_up(project, work):
         return
     _, others = worktrees(project)
     mine = [path for path, b in others if b == branch]
-    # Claude locks the worktree it was started in for as long as it runs, also when it is only waiting.
-    # Any other lock is somebody's wish to keep the folder. Asked before anything is deleted.
-    locks = {path: lock_reason(path) for path in mine}
-    for path, reason in locks.items():
-        if reason is not None and not reason.startswith(CLAUDE_LOCK):
-            raise Refused("locked", f"the worktree {path} is locked ({reason or 'no reason given'}); "
-                                    f"to let Accept remove it: git worktree unlock {path}")
+    for path in mine:  # asked before anything is deleted
+        lock = others_lock(path)
+        if lock:
+            raise Refused("locked", f"the worktree {path} is locked ({lock}); to let Accept remove it: git worktree unlock {path}")
     if git_sha(project, f"refs/remotes/origin/{branch}"):
         r = git(project, "push", "origin", "--delete", branch)
         if r.returncode:
             raise Refused("push-failed", f"git couldn't delete {branch} on origin: {r.stderr.strip()}")
     for path in mine:
-        if locks[path] is not None:
+        if lock_reason(path) is not None:
             git(project, "worktree", "unlock", path)
         r = git(project, "worktree", "remove", "--force", path)  # its files are only caches: checked
         if r.returncode:
@@ -828,14 +1011,14 @@ def clean_up(project, work):
             raise Refused("branch-failed", f"git couldn't delete {branch}: {r.stderr.strip()}")
 
 
-def accept_card(board, card, mode=None, by="you"):
-    """Review -> Done, by the user's Accept. Merges nothing itself.
+def accept_card(board, card, mode=None, by="you", why=None):
+    """Review -> Done, by the user's Accept. merge_first() has merged and pushed what it could.
 
     A card whose work is merged and pushed, with nothing left but caches, has its branch and worktree
     removed and goes to Done; of one whose branch stays (kept_branch()), or that is committed straight on
-    its target, nothing is removed. Any other card goes back to Executing with the merging mark: its session
-    finishes the work. `mode` answers the question about a card with no branch: "check" (its session
-    looks for the work) or "just" (Done, as it is).
+    its target, nothing is removed. Any other card goes back to Executing with the merging mark: a session
+    finishes the work. `mode` answers the question about a card with no branch: "check" (a session
+    looks for the work) or "just" (Done, as it is). `why` is why it couldn't be merged or pushed here.
     """
     if card["column"] != "review":
         raise Refused("wrong-column", f"card #{card['id']} is in {card['column'].capitalize()}; Accept works from Review")
@@ -859,7 +1042,7 @@ def accept_card(board, card, mode=None, by="you"):
     if problems:
         move_card(board, card, "executing", by, queue=False, build=False)
         card["feedback"] = None
-        card["merging"] = "; ".join(problems)
+        card["merging"] = "; ".join(problems) + (f". Accept couldn't do it by itself: {why}" if why else "")
         return
     clean_up(project, work)
     move_card(board, card, "done", by)
@@ -3229,6 +3412,7 @@ def on_board(store, args, space, by):
         result = erase_sessions(store, space, args.id, args.session)
         return result, render_erased(result)
 
+    why = merge_first(store, space, args.id, args.mode) if action == "accept" else None
     with store.edit(space) as board:
         for key, value in (("name", args.name), ("folder", args.folder)):
             if value is not None:
@@ -3251,7 +3435,7 @@ def on_board(store, args, space, by):
         elif action == "step":
             change_steps(card, args)
         elif action == "accept":
-            accept_card(board, card, args.mode, by)
+            accept_card(board, card, args.mode, by, why)
         elif action == "unlink":
             unlink_card(board, card, args.session)
         elif action == "main":
@@ -3390,10 +3574,10 @@ def parser():
 
     on_card("show", "one card")
     add_edit_options(on_card("edit", "change a card"))
-    p = on_card("accept", "Review -> Done: merges nothing; cleans up merged work, else back to Executing")
+    p = on_card("accept", "Review -> Done: merges, pushes and cleans up its work; back to Executing when a session has to do that")
     where = p.add_mutually_exclusive_group()
     where.add_argument("--check", dest="mode", action="store_const", const="check",
-                       help="a card with no branch: its session looks for the work")
+                       help="a card with no branch: a session looks for the work")
     where.add_argument("--just", dest="mode", action="store_const", const="just",
                        help="Done, without checking the work")
     add_by(p)

@@ -6,11 +6,11 @@ const { load, mod } = require("../support/load.cjs");
 
 const { COLUMNS, STATES, readBoard, localId, matches, columnCards, dropBefore, place, noteFor, progress, folderName, ago, args,
   canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart, waitingGroups, acceptsNow, workLine, fromLine, noteOf,
-  keyOf, hasSessions, canDeleteSessions, ticksAtFirst, sendCheck, hcError, awaitSend, workedBefore, startHow, linksOf, helperTree, helpersNow, linkState } = load(
+  keyOf, hasSessions, canDeleteSessions, ticksAtFirst, sendCheck, hcError, awaitSend, workedBefore, startHow, mergesElsewhere, mergeHow, linksOf, helperTree, helpersNow, linkState } = load(
   mod("kanban", "board.js"),
   ["COLUMNS", "STATES", "readBoard", "localId", "matches", "columnCards", "dropBefore", "place", "noteFor", "progress", "folderName", "ago", "args",
     "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart", "waitingGroups", "acceptsNow", "workLine", "fromLine", "noteOf",
-    "keyOf", "hasSessions", "canDeleteSessions", "ticksAtFirst", "sendCheck", "hcError", "awaitSend", "workedBefore", "startHow", "linksOf", "helperTree", "helpersNow", "linkState"],
+    "keyOf", "hasSessions", "canDeleteSessions", "ticksAtFirst", "sendCheck", "hcError", "awaitSend", "workedBefore", "startHow", "mergesElsewhere", "mergeHow", "linksOf", "helperTree", "helpersNow", "linkState"],
 );
 
 const NOW = Date.parse("2026-12-22T12:00:00Z");
@@ -386,4 +386,25 @@ test("a card says which card and session it was filed from", () => {
   assert.strictEqual(fromLine({ fromCard: null, fromSession: session }), "From session 11111111");
   assert.strictEqual(fromLine({ fromCard: 7 }), "From #7");
   assert.strictEqual(fromLine({}), "");
+});
+
+test("accepted work is merged by the card's session, unless that one sits in a worktree", () => {
+  const merging = (session, more = {}) => card(1, "executing", { project: "/w", merging: "not merged", session, work: { branch: "feat", target: "main", worktree: "/trees/feat" }, ...more });
+  const elsewhere = (...a) => mergesElsewhere(merging(...a));
+  assert.ok(elsewhere({ id: "a", cwd: "/w", worktree: "card-1" }), "Claude made the worktree, and was started in the project");
+  assert.ok(elsewhere({ id: "a", cwd: "/trees/feat" }));
+  assert.ok(elsewhere({ id: "a", cwd: "/trees/feat/src" }));
+  assert.ok(elsewhere({ id: "a", cwd: "/w/.claude/worktrees/other" }));
+  assert.ok(!elsewhere({ id: "a", cwd: "/w" }));
+  assert.ok(!elsewhere({ id: "a", cwd: "/trees/feature" }), "another folder that starts the same");
+  assert.ok(!elsewhere({ id: "a", cwd: null }));
+  assert.ok(!elsewhere({ id: "a", cwd: "/w/api" }, { project: "/w/api", work: { branch: "main", target: "main", worktree: "/w/" } }), "the main checkout itself");
+  assert.ok(!elsewhere(null));
+  assert.ok(!elsewhere({ id: "a", worktree: "card-1" }, { merging: null }), "only accepted work");
+  assert.equal(mergeHow(merging(null)).kind, "new");
+  assert.equal(mergeHow(merging({ id: "a", cwd: "/w" })).kind, "own");
+  assert.equal(mergeHow(merging({ id: "a", worktree: "card-1" })).kind, "new");
+  const history = [{ from: "tasks", to: "executing" }, { from: "executing", to: "review" }, { from: "review", to: "executing" }, { from: "executing", to: "stuck" }];
+  assert.equal(startHow(merging({ id: "a", worktree: "card-1" }, { column: "stuck", history })).kind, "new");
+  assert.equal(startHow(merging({ id: "a", cwd: "/w" }, { column: "stuck", history })).kind, "own");
 });

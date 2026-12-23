@@ -1,0 +1,72 @@
+// mods/kanban/session.js: which session a card gets, and with which worktree. The kanban command, Herdr
+// and the sessions are stand-ins.
+
+const { test } = require("node:test");
+const assert = require("node:assert");
+const { load, mod } = require("../support/load.cjs");
+
+const NAMES = ["args", "address", "sessionState", "sendCheck", "hcError", "awaitSend", "canPlan", "tabName", "planTask", "workTask", "lookTask", "looking", "claudeArgv",
+  "setupFrom", "withSetup", "forCard", "quickSetups", "setupText", "worktreeName", "mergesElsewhere"];
+const board = load(mod("kanban", "board.js"), NAMES);
+const NEW = "99999999-9999-4999-8999-999999999999";
+const at = "2026-12-22T12:00:00Z";
+const card = (more = {}) => ({ id: 1, column: "executing", title: "Feature", project: "/w", history: [{ from: "tasks", to: "executing" }], session: null, ...more });
+const isolated = { id: "old", terminal: "t1", cwd: "/w", worktree: "card-1-sp1", linked: at };
+const inMain = { id: "old", terminal: "t1", cwd: "/w", worktree: null, linked: at };
+
+// What giveSession() did: the commands, the tab it opened, and what it sent to a running session.
+async function give(c, how, { running = [] } = {}) {
+  const log = { kanban: [], tab: null, sent: [] };
+  const terminals = [...running];
+  const { giveSession } = load(mod("kanban", "session.js"), ["giveSession"], {
+    ...board, Date, randomUUID: () => NEW, home: () => "/home", shared: () => null, setShared: () => {}, panes: () => [],
+    agents: () => running, terminals: () => terminals,
+    kanban: async (_space, a) => { log.kanban.push(a.join(" ")); return a[0] === "worktree" ? { worktree: "card-1-sp1" } : {}; },
+    run: (_action, options) => { log.tab = JSON.parse(JSON.stringify(options)); terminals.push({ address: "t9", argv: options.argv }); },
+    exec: async (program, a) => {
+      if (program === "hc" && a[0] === "send") log.sent.push(a.at(-1));
+      return { code: 0, stdout: program === "hc" && a[0] === "get" ? '{"status":{"state":"idle"}}' : "" };
+    },
+  });
+  await giveSession({ id: "sp1", machine: null, folder: "/space" }, c, how, { sleep: () => new Promise((r) => setTimeout(r, 5)) });
+  return log;
+}
+const worktreeOf = (log) => log.tab.argv.find((a) => a.startsWith("--worktree=")) ?? null;
+const idle = [{ address: "t1", status: "idle" }];
+
+test("new work gets a worktree of its own", async () => {
+  const log = await give(card(), { kind: "new" });
+  assert.equal(worktreeOf(log), "--worktree=card-1-sp1");
+  assert.equal(log.tab.folder, "/w");
+});
+
+test("accepted work of a session in a worktree is merged by a new one in the project folder, without a worktree", async () => {
+  for (const [session, running] of [[isolated, idle], [isolated, []], [{ ...isolated, worktree: null, cwd: "/w/.claude/worktrees/x" }, idle]]) {
+    for (const how of [{ kind: "own" }, { kind: "new" }, { kind: "own", worktree: true }, { kind: "new", worktree: true }]) {
+      const log = await give(card({ merging: "not merged", session }), how, { running });
+      assert.ok(log.tab.argv.includes("--session-id") && log.tab.argv.includes(NEW), "a new conversation");
+      assert.deepEqual([worktreeOf(log), log.tab.folder, log.sent], [null, "/w", []]);
+      assert.ok(!log.kanban.some((a) => a.startsWith("worktree")), "none is made");
+      assert.match(log.kanban.at(-1), new RegExp(`^link 1 --started --terminal=t9 --session=${NEW} --cwd=/w`));
+      assert.doesNotMatch(log.kanban.at(-1), /--worktree/);
+    }
+  }
+});
+
+test("a session in the main checkout goes on with the merge: told where it runs, or resumed", async () => {
+  const open = await give(card({ merging: "not merged", session: inMain }), { kind: "own", worktree: true }, { running: idle });
+  assert.equal(open.tab, null);
+  assert.equal(open.sent.length, 1);
+  assert.doesNotMatch(open.sent[0], /git worktree/, "it isn't told to make one");
+  const closed = await give(card({ merging: "not merged", session: inMain }), { kind: "own" });
+  assert.ok(closed.tab.argv.includes("--resume") && closed.tab.argv.includes("old"));
+  assert.equal(closed.tab.folder, "/w");
+});
+
+test("a session in a worktree goes on with its own work, and is only resumed while the card is stuck", async () => {
+  const work = await give(card({ session: isolated }), { kind: "own" }, { running: idle });
+  assert.deepEqual([work.tab, work.sent.length], [null, 1]);
+  const stuck = await give(card({ column: "stuck", merging: "not merged", session: isolated }), { kind: "own" });
+  assert.ok(stuck.tab.argv.includes("--resume"));
+  assert.equal(stuck.tab.task, undefined);
+});

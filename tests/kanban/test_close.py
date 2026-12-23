@@ -273,7 +273,7 @@ class Merged(Closes, Repo):
     def setUp(self):
         super().setUp()
         self.write_work()
-        self.accept()
+        self.accept_unmerged()
         self.link("t3", C)  # two that worked on it before
         self.link("t2", B, parent="t1")
         self.link("t1", A, state="working")

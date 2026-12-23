@@ -86,8 +86,8 @@ export function noteFor(card, column) {
   return null;
 }
 
-// Accept (Review -> Done) is the command's: it cleans up merged work, or sends the card back to
-// Executing with the merging mark. The board only asks what to do with a card that names no branch.
+// Accept (Review -> Done) is the command's: it merges, pushes and cleans up the work, or sends the card
+// back to Executing with the merging mark. The board only asks what to do with a card that names no branch.
 export const acceptsNow = (card, column) => card.column === "review" && column === "done";
 
 // The git work of a card in one line, "feat → main"; "" without a branch.
@@ -373,10 +373,24 @@ export function workedBefore(card) {
   return moves.slice(0, before).some((h, i) => h.to === "executing" && !h.queued && !moves[i + 1]?.undo);
 }
 
+// Whether the work of an accepted card has to be merged by another session than its own: one that sits in
+// a worktree is refused git in the main checkout by Claude Code. The new one starts in the card's project
+// folder, without a worktree (giveSession()), so it is the one that goes on after that.
+export function mergesElsewhere(card) {
+  const s = card.session;
+  if (!card.merging || !s) return false;
+  const inside = (folder, tree) => !!folder && !!tree && `${folder}/`.startsWith(`${tree.replace(/\/+$/, "")}/`);
+  const tree = card.work?.worktree; // of work committed straight on its target it can be the main checkout
+  return !!s.worktree || `${s.cwd ?? ""}/`.includes("/.claude/worktrees/") || (inside(s.cwd, tree) && !inside(card.project, tree));
+}
+
+// The session that merges the work of an accepted card.
+export const mergeHow = (card) => ({ kind: card.session && !mergesElsewhere(card) ? "own" : "new" });
+
 // How the work of a card that enters Executing starts: in a new session with the work setup, unless it
 // was started before; then its session goes on (resumed if it is closed).
 // The first session of "Just do it" (`look`) has no tools to edit files, until it is resumed.
-export const startHow = (card) => ({ kind: workedBefore(card) && !card.session?.look ? "own" : "new" });
+export const startHow = (card) => ({ kind: workedBefore(card) && !card.session?.look && !mergesElsewhere(card) ? "own" : "new" });
 
 // Another card being worked on in the same project folder, unless one of the two has a worktree.
 export const sameFolder = (cards, card) => (!card.project || card.session?.worktree ? null
@@ -484,7 +498,8 @@ export function startAs(card, state, busy, repo, { fresh, own, worktree, same } 
   }
   if (worktree && !repo) throw refusal("no-git", `The folder of card #${id} isn't in a git repository, so it can't have a worktree.`);
   if (own && card.session?.look && state !== "closed") throw refusal("choose", `The session of card #${id} only looked into it and can't edit files. Without --own the card gets a new one.`);
-  const goOn = !fresh && !(card.session?.look && state !== "closed") && (own || card.column === "executing" || workedBefore(card)) && (state && state !== "closed" ? true : !!card.session?.id);
+  if (own && mergesElsewhere(card)) throw refusal("choose", `The session of card #${id} sits in a worktree, where it can't merge the accepted work. Without --own a new one does it.`);
+  const goOn = !fresh && !mergesElsewhere(card) && !(card.session?.look && state !== "closed") && (own || card.column === "executing" || workedBefore(card)) && (state && state !== "closed" ? true : !!card.session?.id);
   if (busy && !worktree && !same && (goOn || !repo)) { // a new session in a repository has a worktree of its own
     throw refusal("choose", `Card #${busy.id} (${busy.title}) is being worked on in the same folder, ${card.project}. Choose: `
       + `${repo ? "--worktree (its session makes a git worktree), " : ""}--same-folder (both work there), or wait for #${busy.id}.`);

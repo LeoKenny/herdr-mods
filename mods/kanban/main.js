@@ -12,7 +12,7 @@ import { v_flex, h_flex, Input, InputState, Textarea, TextareaState } from "gpui
 import { spaces, panes, agents, terminals, home, theme, settings, props, run, closeOverlay, notify, watchFolder, nextCommand, checking } from "herdr";
 import {
   COLUMNS, DONE_DAYS, STATES, columnCards, columnName, progress, folderName, dropBefore, place, noteFor,
-  sessionState, linkState, helpersNow, keyOf, setupText, sameFolder, placeOf, asksToStart, startHow, address, args, acceptsNow, workLine, noteOf, unmet, needsLine, acceptAfter, workedBefore, quickPending, canQuick, stateOn, tabName, ticksAtFirst, hasSessions, canDeleteSessions,
+  sessionState, linkState, helpersNow, keyOf, setupText, sameFolder, placeOf, asksToStart, startHow, mergeHow, address, args, acceptsNow, workLine, noteOf, unmet, needsLine, acceptAfter, workedBefore, quickPending, canQuick, stateOn, tabName, ticksAtFirst, hasSessions, canDeleteSessions,
   COLUMN_MIN, GAP, fit,
 } from "./board.js";
 import { BOARDS, kanban, loadBoard, change, acceptCard } from "./store.js";
@@ -71,6 +71,7 @@ export default class Kanban extends View {
     this.ask = null;      // { id, before, note, busy, repo, worktree, list, moved }: a card waiting for who does it
     this.sessionsDlg = null; // { id, rows, ticked, busy, failed, deleting }: the sessions of a card, to erase
     this.accepting = null; // { id }: an accepted card with no branch written; the user says what to do
+    this.merging = new Set(); // cards that the command is accepting now: it merges and pushes
     this.taking = null;   // the running session that was clicked although it has a card
     this.linking = false; // the open card shows the running sessions
     this.choosing = false; // the open card shows the models and efforts
@@ -255,23 +256,26 @@ export default class Kanban extends View {
     cx.notify();
   }
 
-  // Accept of a card in Review. The command merges nothing: it removes the work's branch and worktree
-  // when the work is merged and pushed, and otherwise sends the card back to Executing with the merging
-  // mark, where its session finishes the work. `mode` is the answer to a card with no branch.
+  // Accept of a card in Review. The command merges and pushes the work and removes its branch and worktree.
+  // What needs a person goes back to Executing with the merging mark, where a session finishes the work.
+  // `mode` is the answer to a card with no branch.
   accept(id, cx, mode) {
-    const space = this.space;
-    if (!space || !this.card(id)) return;
+    const space = this.space, key = `${space?.id} ${id}`;
+    if (!space || !this.card(id) || this.merging.has(key)) return;
     this.finishEdit(cx);
     this.accepting = null;
+    this.merging.add(key);
     cx.spawn(async (cx) => {
       await this.queue; // the changes made before this one are saved first
       try {
         const card = await acceptCard(space, id, mode);
         if (this.space?.id === space.id) this.board = { ...this.board, cards: this.board.cards.map((c) => (c.id === id ? card : c)) };
-        if (card.column === "executing") this.give(id, card.session ? { kind: "own" } : { kind: "new" }, cx);
+        if (card.column === "executing") this.give(id, mergeHow(card), cx);
       } catch (e) {
         if (e.code === "no-branch") this.accepting = { id };
         else notify({ title: `Kanban #${id}`, body: e?.message ?? String(e), level: "error" });
+      } finally {
+        this.merging.delete(key);
       }
       this.load(cx);
       cx.notify();
@@ -894,6 +898,7 @@ export default class Kanban extends View {
 
   // The two answers to a card in Review.
   verdict(t, card, where) {
+    if (this.merging.has(`${this.space?.id} ${card.id}`)) return [div().text_size(12).text_color(t.working).child("Accepting: merging and pushing")];
     return [
       ...(acceptAfter(this.board.cards, card) ? [] : [button(t, { id: `kb-accept-${where}-${card.id}`, label: "Accept", name: "check", solid: true, run: (cx) => this.move(card.id, "done", null, cx) })]),
       button(t, { id: `kb-back-${where}-${card.id}`, label: "Send back", name: "back", run: (cx) => this.move(card.id, "tasks", null, cx) }),

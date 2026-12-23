@@ -4,7 +4,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents } from "herdr";
-import { SETUP, STATES, optionsOf, setupText, folderName, address, worktreeName, branchOf, linksOf, workedBefore } from "./board.js";
+import { SETUP, STATES, optionsOf, setupText, folderName, address, worktreeName, branchOf, linksOf, workedBefore, mergesElsewhere } from "./board.js";
 import { setupOf, saveSetup, setupFor, workSetup } from "./session.js";
 import { icon, button, dialog, tint } from "./ui.js";
 
@@ -88,7 +88,7 @@ export function startDialog(view, t) {
         .child(button(t, { id, label, solid, run })))
       .children(more ? [more] : []);
   const rows = [];
-  const own = session && (state === "closed" ? session.id : !session.look || state === "blocked");
+  const own = session && !mergesElsewhere(card) && (state === "closed" ? session.id : !session.look || state === "blocked");
   // A session that only planned the card leaves the work to a new one; one that worked on it goes on.
   const goOn = own && workedBefore(card);
   let ownRow = null;
@@ -101,7 +101,7 @@ export function startDialog(view, t) {
         : `It knows what you discussed. It keeps its settings${session.setup ? `: ${session.setup}` : ""}.`,
       run: (cx) => start({ kind: "own" }, cx) });
   }
-  const newRow = row({ id: "kb-start-new", name: "executing", title: "New session", solid: !goOn, text: `${own ? "Starts fresh and reads the card" : "Reads the card and starts"}, with ${setupText(workSetup(card))}.`,
+  const newRow = row({ id: "kb-start-new", name: "executing", title: "New session", solid: !goOn, text: `${own ? "Starts fresh and reads the card" : "Reads the card and starts"}, with ${setupText(workSetup(card))}.${card.merging ? " It merges the accepted work, in the project folder." : ""}`,
     run: (cx) => start({ kind: "new" }, cx), more: setupPicker(t, "work") });
   rows.push(...(goOn ? [ownRow, newRow] : [newRow, ownRow]).filter(Boolean));
   rows.push(row({ id: "kb-start-link", name: "link", title: "A session that is running", text: "It is told to do this card.", label: ask.list ? "Hide" : "Choose",
@@ -112,8 +112,8 @@ export function startDialog(view, t) {
       .child(div().text_color(t.muted).truncate().child(`#${card.id} ${card.title}`)),
     ...(busy ? [v_flex().flex_none().p(10).gap(8).rounded(8).border_1().border_color(tint(t.working, "66")).bg(tint(t.working, "12"))
       .child(div().whitespace_normal().child(`#${busy.id} ${busy.title} is being worked on in the same folder, ${folderName(card.project)}.`))
-      .when(ask.repo, (el) => el.child(small(t, "A new session gets a git worktree of its own.")))
-      .when(ask.repo && (!!own || ask.list), (el) => el.child(h_flex().id("kb-start-worktree").gap(9).items_center().cursor_pointer()
+      .when(ask.repo && !card.merging, (el) => el.child(small(t, "A new session gets a git worktree of its own.")))
+      .when(ask.repo && !card.merging && (!!own || ask.list), (el) => el.child(h_flex().id("kb-start-worktree").gap(9).items_center().cursor_pointer()
         .on_click((_e, cx) => { ask.worktree = !ask.worktree; cx.notify(); })
         .child(h_flex().size(17).flex_none().items_center().justify_center().rounded(5).border_1().border_color(ask.worktree ? t.working : t.input)
           .when(ask.worktree, (el) => el.bg(tint(t.working, "33")).child(icon("check", 12, t.working))))
