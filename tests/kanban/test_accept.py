@@ -227,6 +227,40 @@ class Accepting(Repo):
         self.assertEqual(self.column(), "done")
         self.assertEqual((self.sha("main"), self.sha("main", self.origin)), (merged, merged))
 
+    def test_commits_that_only_origin_has_of_the_branch_are_never_deleted(self):
+        self.write_work()
+        self.merge()
+        self.commit(self.worktree, "theirs.txt")
+        git(self.worktree, "push", "-q", "origin", "feat")
+        theirs = self.sha("feat", self.origin)
+        git(self.worktree, "reset", "-q", "--hard", "HEAD~1")
+        self.accept()
+        self.assertEqual(self.card()["column"], "executing")
+        self.assertIn("origin has commits of feat that aren't in main", self.card()["merging"])
+        self.assertEqual(self.sha("feat", self.origin), theirs)
+
+    def test_a_commit_pushed_since_the_last_fetch_refuses_the_delete(self):
+        self.write_work()
+        self.merge()
+        seen = self.sha("feat", self.origin)
+        self.commit(self.worktree, "theirs.txt")
+        git(self.worktree, "push", "-q", "origin", "feat")
+        theirs = self.sha("feat", self.origin)
+        git(self.worktree, "reset", "-q", "--hard", "HEAD~1")
+        git(self.project, "update-ref", "refs/remotes/origin/feat", seen)
+        self.accept(ok=False)
+        self.assertEqual(self.sha("feat", self.origin), theirs)
+        self.assertTrue(has_ref(self.project, "refs/heads/feat"))
+
+    def test_a_branch_already_deleted_on_origin_is_cleaned_up_here(self):
+        self.write_work()
+        self.merge()
+        git(self.origin, "update-ref", "-d", "refs/heads/feat")
+        self.accept()
+        self.assertEqual(self.card()["column"], "done")
+        self.assertFalse(has_ref(self.project, "refs/heads/feat"))
+        self.assertFalse(has_ref(self.project, "refs/remotes/origin/feat"))
+
     def test_a_target_that_is_not_on_origin_is_only_merged(self):
         git(self.project, "checkout", "-q", "-b", "dev")
         self.write_work(target="dev")

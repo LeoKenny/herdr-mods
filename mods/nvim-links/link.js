@@ -26,7 +26,8 @@ function place(raw) {
 export async function handleLink({ link, source }) {
   if (link.kind !== "file" || !source?.tab || source.machine) return "pass";
   const own = place(link.raw);
-  const line = link.line ?? own.line;
+  // A path Herdr found that itself ends in a number ("log-12:30") is no place in a file.
+  const line = link.line ?? (/:\d+$/.test(link.path ?? "") ? null : own.line);
   let path = link.path ?? own.rest;
   // A relative path is relative to the terminal's folder.
   if (path && !path.startsWith("/") && source.cwd) path = `${source.cwd.replace(/\/+$/, "")}/${path.replace(/^\.\//, "")}`;

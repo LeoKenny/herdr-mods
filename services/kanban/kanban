@@ -865,6 +865,11 @@ def work_problems(card, cleaned):
             problems.append(not_pushed(work))
     if kept_branch(project, work):
         return problems
+    # Somebody else's commits, that this branch here doesn't have: deleting it on origin would lose them.
+    theirs = git_sha(project, f"refs/remotes/origin/{branch}")
+    if theirs and target_ref and git_sha(project, target_ref) and not is_ancestor(project, theirs, target_ref):
+        if not (tip and is_ancestor(project, theirs, tip)):
+            problems.append(f"origin has commits of {branch} that aren't in {target}")
 
     _, others = worktrees(project)
     mine = [path for path, b in others if b == branch]
@@ -995,14 +1000,22 @@ def clean_up(project, work):
         lock = others_lock(path)
         if lock:
             raise Refused("locked", f"the worktree {path} is locked ({lock}); to let Accept remove it: git worktree unlock {path}")
-    if git_sha(project, f"refs/remotes/origin/{branch}"):
-        r = git(project, "push", "origin", "--delete", branch)
+    theirs = git_sha(project, f"refs/remotes/origin/{branch}")
+    if theirs:
+        # Only as it was when it was judged: a commit pushed there since refuses the delete.
+        r = git(project, "push", f"--force-with-lease=refs/heads/{branch}:{theirs}", "origin", "--delete", branch,
+                timeout=MERGE_TIMEOUT)
         if r.returncode:
+            seen = git(project, "ls-remote", "--exit-code", "origin", f"refs/heads/{branch}", timeout=MERGE_TIMEOUT)
+            if seen.returncode == 2:  # deleted there already, after a pull request for one
+                git(project, "update-ref", "-d", f"refs/remotes/origin/{branch}")
+                r = None
+        if r and r.returncode:
             raise Refused("push-failed", f"git couldn't delete {branch} on origin: {r.stderr.strip()}")
     for path in mine:
         if lock_reason(path) is not None:
             git(project, "worktree", "unlock", path)
-        r = git(project, "worktree", "remove", "--force", path)  # its files are only caches: checked
+        r = git(project, "worktree", "remove", "--force", path, timeout=MERGE_TIMEOUT)  # its files are only caches: checked
         if r.returncode:
             raise Refused("worktree-failed", f"git couldn't remove {path}: {r.stderr.strip()}")
     git(project, "worktree", "prune")
