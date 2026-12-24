@@ -44,11 +44,39 @@ test("an absolute file opens at the line the link gives, in its tab and space", 
 });
 
 test("each line form in the text is read: :42, :42:7, (42,7), #L42", async () => {
-  for (const raw of ["/w/app.ts:42", "/w/app.ts:42:7", "/w/app.ts(42,7)", "/w/app.ts#L42", "/w/app.ts#L42-L50"]) {
+  const forms = {
+    "/w/app.ts:42": "/w/app.ts:42",
+    "/w/app.ts:42:7": "/w/app.ts:42:7",
+    "/w/app.ts:42:7.": "/w/app.ts:42:7",
+    "/w/app.ts(42,7)": "/w/app.ts:42:7",
+    "/w/app.ts(42)": "/w/app.ts:42",
+  };
+  for (const [raw, target] of Object.entries(forms)) {
+    calls = [];
+    await handleLink({ link: file(raw), source });
+    assert.equal(opened()[1].at(-1), target, raw);
+  }
+});
+
+test("#L42 and ranges have no column, and column 0 counts as none", async () => {
+  for (const raw of ["/w/app.ts#L42", "/w/app.ts#L42-L50", "/w/app.ts:42-50", "/w/app.ts:42:0", "/w/app.ts(42,0)"]) {
     calls = [];
     await handleLink({ link: file(raw), source });
     assert.equal(opened()[1].at(-1), "/w/app.ts:42", raw);
   }
+});
+
+test("the column Herdr gives is used, and the text's only with the same line", async () => {
+  const target = async (raw, extra) => {
+    calls = [];
+    await handleLink({ link: file(raw, { path: "/w/app.ts", ...extra }), source });
+    return opened()[1].at(-1);
+  };
+  assert.equal(await target("/w/app.ts:42:7", { line: 42, column: 9 }), "/w/app.ts:42:9");
+  assert.equal(await target("/w/app.ts:42:7", { line: 42 }), "/w/app.ts:42:7");
+  assert.equal(await target("/w/app.ts:42:7", { line: 5 }), "/w/app.ts:5");
+  assert.equal(await target("/w/app.ts:42", { line: 42, column: 0 }), "/w/app.ts:42");
+  assert.equal(await target("/w/app.ts", { column: 7 }), "/w/app.ts", "no column without a line");
 });
 
 test("a path without a line opens the file alone", async () => {
@@ -68,6 +96,30 @@ test("a file whose own name ends in a number keeps it: herdr-nvim takes line and
   calls = [];
   await handleLink({ link: file("/w/log-12:30:5", { path: "/w/log-12:30", line: 5 }), source });
   assert.equal(opened()[1].at(-1), "/w/log-12:30:5:1");
+  calls = [];
+  await handleLink({ link: file("/w/log-12:30:5:7", { path: "/w/log-12:30", line: 5, column: 7 }), source });
+  assert.equal(opened()[1].at(-1), "/w/log-12:30:5:7");
+});
+
+test("when Herdr's path doesn't exist, the text without its place is tried", async () => {
+  for (const path of ["/w/gone.ts", null]) {
+    calls = [];
+    const r = await handleLink({ link: file("src/app.ts:3:4", { path, line: 9 }), source });
+    assert.equal(r, "handled");
+    assert.equal(opened()[1].at(-1), "/w/src/app.ts:3:4");
+  }
+});
+
+test("last, the whole text is tried as a file name, without line and column", async () => {
+  const r = await handleLink({ link: file("log-12:30", { path: "/w/log", line: 12, column: 30 }), source });
+  assert.equal(r, "handled");
+  assert.equal(opened()[1].at(-1), "/w/log-12:30:1:1");
+});
+
+test("Herdr's path is preferred when it exists", async () => {
+  await handleLink({ link: file("app.ts:3", { path: "/w/src/app.ts", line: 3 }), source });
+  assert.equal(opened()[1].at(-1), "/w/src/app.ts:3");
+  assert.deepEqual(calls.filter(([p]) => p === "test").map(([, a]) => a[1]), ["/w/src/app.ts"]);
 });
 
 test("a missing file, a folder or a binary is passed on without touching nvim", async () => {
@@ -75,6 +127,8 @@ test("a missing file, a folder or a binary is passed on without touching nvim", 
   assert.equal(await handleLink({ link: file("/w/src"), source }), "pass", "a folder is not a file");
   assert.equal(await handleLink({ link: file("/w/photo.png"), source }), "pass");
   assert.equal(await handleLink({ link: file("/w/readme.pdf"), source }), "pass");
+  assert.equal(await handleLink({ link: file("/w/app.ts:1", { path: "/w/gone.zip" }), source }), "pass", "Herdr's path is a binary");
+  assert.equal(await handleLink({ link: file("/w/photo.png:3", { path: "/w/gone.ts" }), source }), "pass", "the text names a binary");
   assert.equal(opened(), undefined);
 });
 
