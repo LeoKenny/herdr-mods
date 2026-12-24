@@ -36,6 +36,8 @@ session's. `offline.py list`, `delete`, `kill`, `close`, `forget` and `restore` 
 `restore` brings cut-off sessions back in their terminals, one run at a time on a machine, and never
 one that is running. The mod runs `refresh` (`restore`, then `list`) on every machine every 30 s and
 when an agent starts or stops, so a record whose terminal isn't back yet is tried again each time.
+With the `auto_restore` setting off it runs `list` instead, from its first read on, and nothing is
+restored by itself.
 `claude_ai.py` lists claude.ai sessions.
 
 ## Upstream updates

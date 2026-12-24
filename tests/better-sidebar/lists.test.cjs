@@ -17,6 +17,7 @@ function element() {
       return (...args) => {
         if (key === "id") target.id = args[0];
         if (key === "on_click") target.handlers.click = args[0];
+        if (key === "tooltip") target.tip = args[0];
         return proxy;
       };
     },
@@ -24,9 +25,9 @@ function element() {
   return proxy;
 }
 
-async function harness({ settings = {}, tab = null, panes = [], sharedValues = {} } = {}) {
+async function harness({ settings = {}, tab = null, panes = [], sharedValues = {}, saved = {}, exec = async () => ({ code: 1, stdout: "" }) } = {}) {
   const pending = [];
-  const stored = { "lists.tab": tab };
+  const stored = { "lists.tab": tab, ...saved };
   const live = { order: [] };
   const tabOf = (id) => ({ id, name: id });
   const spaces = [
@@ -71,7 +72,7 @@ async function harness({ settings = {}, tab = null, panes = [], sharedValues = {
     hc: async () => ({ code: 0, stdout: '{"machines":[]}' }),
     checking: () => false,
     watchFolder: async () => { throw Error("No watcher in tests"); },
-    exec: async () => ({ code: 1, stdout: "" }),
+    exec,
     appHome: () => "/app",
     readTextFile: async () => JSON.stringify({ settings }),
     localStorage: { getItem: (k) => stored[k] ?? null, setItem: (k, v) => (stored[k] = v), removeItem: (k) => delete stored[k] },
@@ -295,7 +296,7 @@ const withSessions = (mod, list) => {
   mod.idle.cloud = { sessions: [], error: null }; // the harness's exec fails
   mod.idle.folded.delete("off-closed"); // folded by default
 };
-const offIds = (root) => ids(root).filter((id) => /^(space-(shop|docs|gone)$|off$|off-|closed-|ag-t)/.test(id) && !/^off-(hide|del)-/.test(id));
+const offIds = (root) => ids(root).filter((id) => /^(space-(shop|docs|gone)$|off$|off-|closed-|ag-t)/.test(id) && !/^off-(hide|del|show)-/.test(id));
 
 test("Spaces puts a space's interrupted sessions and a folded Closed row under its tabs, the rest in Offline", async () => {
   const { mod, cx } = await harness();
@@ -487,4 +488,118 @@ test("a claude.ai read that crashes keeps the last list and says why", async () 
   await settle();
   assert.equal(mod.idle.cloud.sessions.length, 1);
   assert.equal(mod.idle.cloud.error, "ValueError: no JSON");
+});
+
+const click = { stop_propagation() {}, notify() {}, timer: { after() {} } };
+const hiddenKeys = (stored) => JSON.parse(stored["idle.offHidden"] ?? "[]").sort();
+const fromOffline = (mod) => {
+  const all = offIds(mod.render());
+  return all.slice(all.indexOf("off"));
+};
+
+test("hidden sessions of every kind and space are in a folded Hidden group, last in Offline, and Show brings one back", async () => {
+  for (const tab of ["spaces", "agents"]) {
+    const { mod, stored } = await harness({ tab, sharedValues: { "agents.sort": "grouped" } });
+    withSessions(mod, [session("i1", "interrupted", "shop", { updated: 3 }), session("c1", "closed", "", { updated: 2 }), session("c2", "closed", "", { updated: 1 })]);
+    mod.idle.cloud = { sessions: [{ id: "cse_1", kind: "remote", off: true, machine: null, title: "web", updated: 1 }], error: null };
+    assert.equal(find(mod.render(), "off-hidden"), undefined);
+    for (const id of ["i1", "c1"]) mod.idle.hide({ id, machine: null });
+    mod.idle.hide(mod.idle.cloud.sessions[0]);
+    // Folded to start with; the Offline header counts only what is shown.
+    assert.deepEqual(fromOffline(mod), ["off", "off-closed", "off-|c2", "off-hidden"]);
+    assert.match(text(find(mod.render(), "off")), /Offline\s+1/);
+    assert.match(text(find(mod.render(), "off-hidden")), /Hidden\s+3/);
+    find(mod.render(), "off-hidden").handlers.click({}, click);
+    assert.equal(JSON.parse(stored["idle.offFold"])["off-hidden"], false);
+    assert.deepEqual(fromOffline(mod), ["off", "off-closed", "off-|c2", "off-hidden", "off-|i1", "off-|c1", "off-|cse_1"]);
+    // Hovered, a hidden row has Show in place of x; Delete stays.
+    for (const key of ["|i1", "|cse_1"]) {
+      mod.idle.hovered = `off-${key}`;
+      const row = find(mod.render(), `off-${key}`);
+      assert.ok(find(row, `off-show-${key}`));
+      assert.equal(find(row, `off-hide-${key}`), undefined);
+      assert.equal(Boolean(find(row, `off-del-${key}`)), key === "|i1");
+      find(row, `off-show-${key}`).handlers.click({}, click);
+    }
+    assert.deepEqual(hiddenKeys(stored), ["|c1"]);
+    const back = offIds(mod.render());
+    assert.ok(back.indexOf("off-|i1") < back.indexOf("off"), "under its space again");
+    assert.deepEqual(back.slice(back.indexOf("off")), ["off", "off-closed", "off-|c2", "off-remote", "off-|cse_1", "off-hidden", "off-|c1"]);
+  }
+});
+
+test("folds saved before there was a Hidden group leave it folded, and a saved open one stays open", async () => {
+  const old = JSON.stringify({ off: false, "off-int": false, "off-closed": false, "off-remote": false });
+  const { mod } = await harness({ saved: { "idle.offFold": old, "idle.offHidden": '["|c1"]' } });
+  withSessions(mod, [session("c1", "closed", "")]);
+  assert.deepEqual(fromOffline(mod), ["off", "off-hidden"]);
+  const open = await harness({ saved: { "idle.offFold": '{"off-hidden":false}', "idle.offHidden": '["|c1"]' } });
+  withSessions(open.mod, [session("c1", "closed", "")]);
+  assert.deepEqual(fromOffline(open.mod), ["off", "off-hidden", "off-|c1"]);
+});
+
+test("folds brought over from the old mod leave Hidden folded", async () => {
+  const { mod, context, cx } = await harness();
+  mod.idle.folded = new Set(["off-hidden"]);
+  context.localStorage.removeItem("idle.migrated");
+  context.readTextFile = async () => JSON.stringify({ offFold: JSON.stringify({ off: false, "off-closed": true }) });
+  let done;
+  mod.idle.migrate({ ...cx, spawn: (fn) => (done = fn(cx)) });
+  await done;
+  assert.ok(mod.idle.folded.has("off-hidden"));
+  assert.ok(mod.idle.folded.has("off-closed"));
+});
+
+test("Offline shows when every session in it is hidden", async () => {
+  const { mod } = await harness();
+  withSessions(mod, [session("c1", "closed", "shop")]);
+  assert.equal(find(mod.render(), "off"), undefined);
+  mod.idle.hide({ id: "c1", machine: null });
+  const root = mod.render();
+  assert.deepEqual(fromOffline(mod), ["off", "off-hidden"]);
+  assert.match(text(find(root, "off")), /Offline\s+0/);
+  // Its space has nothing left to count.
+  assert.equal(find(root, "closed-shop"), undefined);
+});
+
+test("Show removes the key of every machine's copy", async () => {
+  const { mod, stored } = await harness();
+  const copy = (machine, updated) => session("c1", "closed", "", { machine, updated });
+  mod.idle.hide(copy(null));
+  mod.idle.hide(copy("vps"));
+  mod.idle.hide(copy("off-now"));
+  mod.idle.hide({ id: "c2", machine: null });
+  mod.idle.offline = { "": [copy(null, 1)], vps: [copy("vps", 2)] };
+  mod.idle.folded.delete("off-hidden");
+  mod.idle.hovered = "off-vps|c1";
+  find(mod.render(), "off-show-vps|c1").handlers.click({}, click);
+  assert.deepEqual(hiddenKeys(stored), ["|c2"]);
+});
+
+test("a hidden session that runs again is unhidden, and the others stay hidden", async () => {
+  const { mod, cx, context, stored } = await harness();
+  for (const s of [{ id: "c1", machine: null }, { id: "c1", machine: "vps" }, { id: "c2", machine: "gone" }]) mod.idle.hide(s);
+  mod.idle.src = "script";
+  context.exec = async () => ({ code: 0, stdout: JSON.stringify({ sessions: [], running: ["c1"], bridges: [] }) });
+  await mod.idle.refreshMachine("", cx);
+  assert.deepEqual(hiddenKeys(stored), ["gone|c2"]);
+});
+
+test("auto_restore runs refresh by default and only list when off, from the very first read", async () => {
+  const record = (calls) => async (_cmd, args) => (args[1] === "-c" && calls.push(args[3]), { code: 1, stdout: "" });
+  for (const [settings, what] of [[{}, "refresh"], [{ auto_restore: false }, "list"]]) {
+    const calls = [];
+    await harness({ settings, exec: record(calls) });
+    await settle();
+    assert.deepEqual(calls, [what]);
+  }
+});
+
+test("with auto_restore off a cut-off session doesn't say it is waiting to restore", async () => {
+  for (const [settings, reason] of [[{}, "waiting to restore"], [{ auto_restore: false }, "not restored automatically"]]) {
+    const { mod } = await harness({ settings });
+    await settle();
+    withSessions(mod, [session("i1", "interrupted", "shop", { reason: "waiting to restore" })]);
+    assert.ok(find(mod.render(), "off-|i1").tip.split("\n").includes(reason));
+  }
 });
