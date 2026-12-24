@@ -690,7 +690,7 @@ def move_card(board, card, column, by, note=None, before=None, top=False, undo=F
     card["history"].append({"at": at, "by": by, "from": origin, "to": column, "note": note, **({"undo": True} if undo else {})})
     card["stuck"] = note if column == "stuck" else None
     card["queued"] = card["unsure"] = None
-    if column not in ("executing", "stuck"):
+    if column in ("review", "done"):  # not in Tasks: only this says where the work before the fresh copies is
         card["redo"] = None
     if quick:
         card["quick"] = {"phase": "look", **quick, "started": False, "now": False, "session": None, "looked": None}

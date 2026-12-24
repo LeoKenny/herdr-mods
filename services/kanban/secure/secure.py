@@ -229,8 +229,7 @@ class Room:
         found, cwd = card_folders(board, card)
         total = 0
         for folder in found:
-            c = copies.of(folder, None, None)
-            size, files = copies.size_of(folder["path"], c.skipped() if folder["git"] else ())
+            size, files = copies.of(folder, None, None).size()
             total += size
             say(f"Copying {folder['path']} ({size / 1e6:,.0f} MB, {files:,} files)")
         os.makedirs(self.at, mode=0o700, exist_ok=True)

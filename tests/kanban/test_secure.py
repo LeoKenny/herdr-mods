@@ -252,6 +252,9 @@ class Accepting(Secure):
         self.assertEqual(self.read(self.room().path("before-kept", "1", "files"), "x.txt"), "x1\nx2\n")
         self.assertIn("agent's a", git(project, "log", "--format=%s", "card-1-sp1-before").stdout)
         self.assertIn("goes back to Review", self.s.work_text("sp1", card))
+        self.board("move", 1, "tasks")
+        self.board("move", 1, "executing")
+        self.assertEqual(self.card(1)["redo"], card["redo"])
         # The session combines both, and the next Accept brings that.
         self.write(project, "a.txt", "one\nuser and agent\nthree\n")
         self.commit(project, "both")

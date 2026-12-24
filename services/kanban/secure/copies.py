@@ -163,6 +163,9 @@ class Plain:
             json.dump(entries, f)
         self.folder["left_out"] = left_out
 
+    def size(self):
+        return size_of(self.path)
+
     def was(self):
         with open(os.path.join(self.kept, "list.json"), encoding="utf-8") as f:
             return json.load(f)
@@ -373,6 +376,13 @@ class Git:
         inside = [os.path.relpath(p, self.path) for p, _ in k.worktrees(self.path)[1] if p.startswith(self.path + os.sep)]
         return {".git", os.path.join(".claude", "worktrees"), *inside}
 
+    def common(self):
+        """The repository itself, which worktrees share."""
+        return must(k.git(self.path, "rev-parse", "--path-format=absolute", "--git-common-dir"), f"git can't read {self.path}")
+
+    def size(self):
+        return tuple(map(sum, zip(size_of(self.path, self.skipped()), size_of(self.common(), {"worktrees"}))))
+
     def make(self, branch):
         path, at = self.path, self.at
         what = k.under_way(path)
@@ -383,7 +393,7 @@ class Git:
             raise k.Refused("no-commit", f"the repository in {path} has no commit yet. Make a first one")
         if not target:
             raise k.Refused("no-branch", f"{path} is on no branch (detached HEAD). Check out the branch that gets the work")
-        common = must(k.git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"), "git can't read the repository")
+        common = self.common()
         own = k.git_dir(path)
         _, left_out = copy_tree(path, at, self.skipped())
         repo = os.path.join(at, ".git")
@@ -469,7 +479,7 @@ class Git:
         shutil.rmtree(scratch, ignore_errors=True)
         os.makedirs(scratch)
         must(k.git(scratch, "init", "-q", "--bare"), "git couldn't try the merge")
-        common = must(k.git(path, "rev-parse", "--path-format=absolute", "--git-common-dir"), f"git can't read {path}")
+        common = self.common()
         with open(os.path.join(scratch, "objects", "info", "alternates"), "w", encoding="utf-8") as f:
             f.write(os.path.join(common, "objects") + "\n")
         if os.path.exists(os.path.join(common, "shallow")):
