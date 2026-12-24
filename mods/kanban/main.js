@@ -884,7 +884,7 @@ export default class Kanban extends View {
           .when(card.createdBy !== "you" && !card.issue, (el) => el.child(div().flex_none().child("by an agent")))
           .when(!card.project, (el) => el.child(div().flex_1()))
           .children(secureMark(this, t, card))
-          .when(canQuick(card, session), (el) => el.child(
+          .when(canQuick(card, session, this.board.github?.links), (el) => el.child(
             iconButton(t, { id: `kb-quick-${card.id}`, name: "bolt", size: 13, tip: "Just do it: Claude looks into it and does it, up to Review", run: (cx) => this.justDo(card.id, cx) })))
           .when(card.column === "ideas" && !session, (el) => el.child(
             iconButton(t, { id: `kb-plan-${card.id}`, name: "chat", size: 13, tip: `Plan with Claude (${setupText(setupOf("plan"))})`, run: (cx) => this.give(card.id, { kind: "new" }, cx) }))),

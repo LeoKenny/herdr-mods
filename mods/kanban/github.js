@@ -109,8 +109,9 @@ function repo(view, t, l) {
   const save = () => button(t, { id: `kb-gh-${id}-save`, label: "Save", solid: true, run: (cx) => edit.save(cx) });
   const label = edit?.kind === "label";
   // Whose word counts: only the user's, that of the people they name, or everyone's.
-  const people = (what, me, all, tips) => {
-    const { rule, names } = peopleOf(l, what), typing = edit?.kind === what;
+  const people = (what, me, all, tips) => { // tips: of the user, the named people, and all
+    const { rule: chosen, names } = peopleOf(l, what), typing = edit?.kind === what;
+    const rule = chosen === "users" && !names.length ? "me" : chosen; // "all" of when the repo was private
     return [
       pick(`${what}-me`, me, !typing && rule === "me", tips[0], (cx) => set(view, l, { [what]: "me" }, cx)),
       typing ? typed() : pick(`${what}-users`, rule === "users" ? names.map((u) => `@${u}`).join(", ") : "Selected people", rule === "users", tips[1],
@@ -119,7 +120,8 @@ function repo(view, t, l) {
       all && pick(`${what}-all`, all, !typing && rule === "all", tips[2], (cx) => set(view, l, { [what]: "all" }, cx)),
     ];
   };
-  const anyone = !l.private && (peopleOf(l, "hears").rule === "all" || (l.chat === "auto" && peopleOf(l, "opens").rule === "all"));
+  const runs = peopleOf(l, "runs").rule;
+  const anyone = !l.private && (runs === "all" || peopleOf(l, "hears").rule === "all" || (l.chat === "auto" && peopleOf(l, "opens").rule === "all"));
   return v_flex().id(`kb-gh-${id}`).flex_none().p(12).gap(8).rounded(9).border_1().border_color(l.error ? tint(t.blocked, "66") : t.border)
     .child(h_flex().gap(8).items_center().child(icon("issue", 14, t.accent)).child(div().font_semibold().child(l.repo))
       .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
@@ -144,6 +146,11 @@ function repo(view, t, l) {
     .child(row("Who agrees", ...people("approve", "Only me", null,
       ["Only your \"I agree\" moves the planned cards to Tasks. Later, only your answers and \"add more context\" count",
         "The same goes for the people you name. Claude hears them, too"])))
+    .child(row("Just do it",
+      pick("runs-no", "Never", runs === "no" && edit?.kind !== "runs", "Every issue waits in Ideas for you or for a plan", (cx) => set(view, l, { runs: "no" }, cx)),
+      ...people("runs", "Me", "Always", ["New issues that you open are done without planning, up to Review", "New issues of you and the people you name are done without planning, up to Review",
+        "Every new issue is done without planning, up to Review, whoever opens it"])))
+    .when(runs !== "no", (el) => el.child(small(t, `Up to 3 at once. You still accept each result.${l.chat === "auto" ? " An issue that isn't simple comes back to Ideas, or is planned in its comments if chats start for its author." : " An issue that isn't simple comes back to Ideas."}`)))
     .when(anyone, (el) => el.child(small(t, "This repo is public: anyone on GitHub can have Claude work on what they write, which uses up your limits.", t.working)));
 }
 
@@ -222,6 +229,11 @@ export function issuePart(view, t, card) {
   if (issue.more && card.column === "review") {
     parts.push(box(t, t.working, [head(t.working, "More context came in the issue"), small(t, "The work was finished before it. Send the card back to have it worked in.", t.foreground),
       ...issue.context.filter((c) => c.note).map((c) => TextView.markdown(`kb-issue-more-${card.id}-${c.id}`, issueText(`**@${c.by}:** ${c.text}`)).selectable(true).raw_html(false))]));
+  }
+  if (card.column === "ideas" && (issue.run?.wanted || issue.run?.error)) {
+    const { wanted, error } = issue.run;
+    parts.push(box(t, error ? t.blocked : t.working, [head(error ? t.blocked : t.working, error ? "\"Just do it\" didn't start by itself" : "\"Just do it\" starts by itself"),
+      small(t, error ? `${error[0].toUpperCase()}${error.slice(1)}.${wanted ? " Every check tries it again." : ""}` : "As soon as fewer than 3 such cards are in Executing. To stop it, move the card to Tasks.", t.foreground)]));
   }
   if (issue.status?.error) {
     parts.push(box(t, t.working, [head(t.working, "Its Status in the GitHub Project didn't follow"), small(t, issue.status.error, t.foreground)]));

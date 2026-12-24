@@ -439,7 +439,7 @@ export const canSecure = (card) => (card.secure && card.copies && workedBefore(c
   : ["ideas", "tasks"].includes(card.column) || (!!card.secure && card.column === "stuck"));
 
 // Whether an idea offers the button on its tile: not while a session is at it, or once it was sent back.
-export const canQuick = (card, state) => card.column === "ideas" && !card.unsure && !card.issue?.untrusted && (!state || state === "closed");
+export const canQuick = (card, state, links) => card.column === "ideas" && !card.unsure && quickAllowed(card, links) && (!state || state === "closed");
 
 // What a session of the card is said to do now, for its tile. A card that came back to Ideas waits for the
 // user, whatever its session says, unless that one goes on.
@@ -462,14 +462,24 @@ export const called = (card) => (card.issue?.untrusted && card.title === card.is
 export const issueText = (text) => text.replace(/!(?=\[)/g, "");
 
 // Whose word counts for a setting of a link: { rule: "me", "users" or "all", names }. The command has the same: WHO, who() and settle_link().
-const NAMES = { opens: "openers", hears: "users", approve: "approvers" };
+const NAMES = { opens: "openers", hears: "users", approve: "approvers", runs: "runners" };
 export function peopleOf(link, what) {
+  if (what === "runs" && !link.runs) return { rule: "no", names: [] };
   const names = link[NAMES[what]] ?? link.users ?? [];
   if (!link.hears) { // a link of before each setting had its own people; the next check writes them
     const heard = link.private ? "all" : names.length ? "users" : "me";
     return { rule: what === "hears" || (what === "opens" && link.chat === "auto") ? heard : what === "approve" && link.approve === "users" && names.length ? "users" : "me", names };
   }
   return { rule: link[what] === "all" && !link.private && !link.anyone.includes(what) ? "users" : link[what], names };
+}
+
+// Whether a card may have "Just do it": one that someone else wrote on GitHub only if its link says so, and as a secure card. quick_off() there.
+export function quickAllowed(card, links = []) {
+  if (!card.issue?.untrusted) return true;
+  const link = links.find((l) => l.repo.toLowerCase() === card.issue.repo.toLowerCase()), author = card.issue.author.toLowerCase();
+  if (!link || !card.secure || author.endsWith("[bot]")) return false;
+  const { rule, names } = peopleOf(link, "runs");
+  return rule === "all" || (rule === "users" && names.some((n) => n.toLowerCase() === author));
 }
 
 // Whose comments Claude hears: also those of the people who may agree.
@@ -516,6 +526,8 @@ export function issueNotes(card) {
   if (issue.more && card.column === "review") notes.push({ text: "More context in the issue", color: STATES.working.color });
   if (card.column !== "ideas") return notes;
   if (issue.ready) notes.push({ text: issue.ready.agreed.length ? `Plan ready, @${issue.ready.agreed[0]} agreed` : "Plan ready", color: (t) => t.ansi2 });
+  if (issue.run?.error) notes.push({ text: "Didn't start by itself", color: STATES.blocked.color });
+  else if (issue.run?.wanted) notes.push({ text: "Starts by itself", color: STATES.working.color });
   if (card.chat?.error) notes.push({ text: "The chat in the issue has a problem", color: STATES.blocked.color });
   return notes;
 }

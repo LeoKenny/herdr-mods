@@ -278,6 +278,8 @@ The fields of `github`, `issue` and `chat` are explained at the top of the GitHu
 - **One check at a time** for a board (`one_check()`, a lock on `.github-<space>`). It talks to GitHub without the board's
   lock, and takes that only to save. The first check reads all open issues, later ones what changed since (`since`, ten minutes
   back, as clocks differ); a new rule reads all again.
+- **"Just do it" by itself**: `import_issue()` marks the card (`issue.run`), and `run_issues()` starts it, outside the board's lock. `strangers()` asks who changed
+  the text or the title, as GitHub lets whoever can write to a repo do that. `quick_off()` decides for the button and for this; `quickAllowed()` in board.js is the same.
 - **A deleted issue** is in no list of GitHub's changes. So each check asks with one GraphQL query whether the issues of the open cards are still there (`missing()`), and
   then for each that isn't, why (`find()`): only a clear "deleted" (410) or another address flags the card.
 - **Whose word counts** is `GitHub.may()` with one of the settings in `WHO`; `hears()` is "hears" or "approve". Read a setting with `who()`, never from the link: "all" that was

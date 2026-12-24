@@ -13,6 +13,7 @@ class FakeGitHub:
         self.repos, self.asked, self.down, self.clock = {}, [], None, 0
         self.refuse = {}  # method -> the status it is refused with
         self.projects, self.unscoped = [], set()  # GitHub Projects; the accounts whose gh may not use them
+        self.changed = {}  # (repo, number) -> who changed its text, and who its title
         self.lose = False  # the next comment is posted, but its answer gets lost
 
     def repo(self, name, private=False, readers=("me", "work"), push=("me",)):
@@ -64,6 +65,11 @@ class FakeGitHub:
             p["items"][list(p["items"])[int(v["item"].split("-")[1])]] = p["options"][int(v["option"])]
             return {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": v["item"]}}}
         issue, nodes = (f"{v['owner']}/{v['name']}", v["number"]), []
+        if "userContentEdits" in query:
+            def people(kind, logins):
+                return {"totalCount": len(logins), "nodes": [{kind: x and {"__typename": "Bot" if x == "ci" else "User", "login": x}} for x in logins]}
+            texts, titles = self.changed.get(issue, ([], []))
+            return {"repository": {"issue": {"userContentEdits": people("editor", texts), "timelineItems": people("actor", titles)}}}
         for n, p in enumerate(self.projects):
             if issue in p["items"] and account in p["sees"]:
                 now = p["items"][issue]

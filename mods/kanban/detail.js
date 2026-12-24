@@ -3,7 +3,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea, TextView } from "gpui-base";
 import { terminals, panes } from "herdr";
-import { COLUMNS, STATES, SETUP, BY_TASK, setupText, stateOn, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, fromLine, hasSessions, canDeleteSessions, helperTree } from "./board.js";
+import { quickAllowed, COLUMNS, STATES, SETUP, BY_TASK, setupText, stateOn, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, fromLine, hasSessions, canDeleteSessions, helperTree } from "./board.js";
 import { needsPart } from "./needs.js";
 import { issuePart } from "./github.js";
 import { securePart, secureButton } from "./secure.js";
@@ -129,12 +129,12 @@ function session(view, t, card) {
         .when(planning, (el) => el
           .child(button(t, { id: "kb-plan", label: "Plan with Claude", name: "chat", solid: true, run: (cx) => view.give(card.id, { kind: "new" }, cx) }))
           .child(setupChip(view, t, card))
-          .when(card.column === "ideas" && !card.issue?.untrusted, (el) => el.child(quickButton(view, t, card))))
+          .when(card.column === "ideas" && quickAllowed(card, view.board.github?.links), (el) => el.child(quickButton(view, t, card))))
         .when(card.column === "executing" && !card.queued, (el) => el
           .child(button(t, { id: "kb-work", label: "Start with Claude", name: "executing", solid: true, run: (cx) => view.askToStart(card, {}, cx) })))
       )
       .when(planning, (el) => el.child(small(card.column === "ideas"
-        ? card.issue?.untrusted ? "Plan asks you questions and fills in this card, in a tab of this space. Just do it is off: someone else wrote this issue."
+        ? !quickAllowed(card, view.board.github?.links) ? `Plan asks you questions and fills in this card, in a tab of this space. Just do it is off for issues by @${card.issue.author}: see GitHub, at the top right${card.secure ? "" : ". It also needs a secure card"}.`
         : "Plan asks you questions and fills in this card, in a tab of this space. Just do it: Claude looks into it and does it, or asks you here if a choice is yours."
         : "Asks you questions and fills in this card, in a tab of this space.")))
       .when(!card.secure, (el) => el.child(linkMore(view, t, card, "link", "Link a running session")))];
@@ -151,7 +151,7 @@ function session(view, t, card) {
       .when(state !== "starting" && state !== "held", (el) => el.child(iconButton(t, { id: "kb-session-unlink", name: "close", size: 12, tip: "Unlink this session. It keeps running.", run: (cx) => view.unlink(card.id, card.session, cx) }))))
     .when(state === "held", (el) => el.child(small("You are typing in it: the message goes in once you stop.")))
     .when(!!facts, (el) => el.child(small(facts)))
-    .when(card.column === "ideas" && !card.issue?.untrusted && !["working", "starting", "held", "blocked"].includes(state), (el) => el.child(h_flex().pt(4).child(quickButton(view, t, card))))];
+    .when(card.column === "ideas" && quickAllowed(card, view.board.github?.links) && !["working", "starting", "held", "blocked"].includes(state), (el) => el.child(h_flex().pt(4).child(quickButton(view, t, card))))];
 }
 
 const quickButton = (view, t, card) => button(t, { id: "kb-quick", label: "Just do it", name: "bolt", color: t.working,

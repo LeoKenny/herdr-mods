@@ -236,6 +236,7 @@ Each link has its own settings:
 | Chat starts | by your button (the default), or automatically for issues opened after you linked the repo: yours, those of you and the people you name, or all |
 | Claude hears | only you (the default in a public repo), you and the people you name, or everyone who can comment (the default in a private one) |
 | Who agrees | only you (the default), or you and the people you name |
+| Just do it | never (the default), or without planning for new issues: yours, those of you and the people you name, or always |
 
 "You" is any `gh` account that is logged in on the machine. Each setting has its own list of people: click **Selected people** and type their
 GitHub names, with commas. Those who agree are always heard, bots never. In a public repo, "everyone" means anyone on GitHub, and what they write
@@ -248,11 +249,23 @@ uses up your limits. When a private repo becomes public, "everyone" falls back t
 - **An issue that is edited or closed** only flags its card. The open card shows the new text, to take it or to keep the
   card as it is.
 - **What others wrote is not trusted.** Agents read it between marks, as data and not as instructions, without what is
-  invisible on GitHub. A title that someone else wrote is in no message to a session. "Just do it" is off for their issues.
+  invisible on GitHub. A title that someone else wrote is in no message to a session. "Just do it" is off for their issues,
+  unless you turn it on for them.
 - **Cards from issues are secure**, also from your own ones: their sessions run in Docker, on copies (see "Secure cards", also for
   what to set up once). The shield turns it off for a card before its work begins. The cards that a plan adds take over
   the switch of the card that came in. Without Docker or the tokens such a card doesn't start and says why. On macOS, which has no secure cards, they are
   like any other.
+
+**Just do it, by itself.** With "Just do it" on Me, Selected people or Always, a new issue by them goes to Executing without planning, as with the button
+(see "Just do it"), up to Review. You accept it, or send it back; nothing leaves the card's copies before that.
+
+- It counts for issues opened after you chose it. Those that are there already wait in Ideas.
+- At most 3 such cards are in Executing on a board. The others wait in Ideas, "Starts by itself"; move one to Tasks to stop it.
+- An issue that isn't simple comes back to Ideas and asks you. If chats start automatically for its author, it is planned in the issue's comments instead.
+- When someone who doesn't count changed the issue's text or title, it waits for you and says who it was.
+- What others wrote runs only as a secure card. Without Docker it waits, says why, and every check tries again. On macOS only your own issues start.
+- The link needs a project folder. With "Always" in a public repo, anyone on GitHub can have Claude work on what they write.
+- The button is there for the issues of these people, too.
 
 **Plan in the issue** (in the open card) has Claude plan it with the people there. It asks its questions in the issue's
 comments, writes the plan as one card or several, and posts it. "I agree", as a comment of its own by somebody who may

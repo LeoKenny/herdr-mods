@@ -34,6 +34,12 @@ test("Just do it isn't offered for an issue of someone else", () => {
   assert.equal(b.canQuick(card(), null), false);
   assert.equal(b.canQuick(card({}, { untrusted: false }), null), true);
   assert.equal(b.canQuick(card({ issue: null }), null), true);
+  const link = (more) => [{ repo: "Me/App", private: true, hears: "me", runners: [], anyone: [], ...more }];
+  const off = (links, more = { secure: true }, issue) => b.canQuick(card(more, issue), null, links);
+  assert.deepEqual([link(), link({ runs: "no" }), link({ runs: "me" }), link({ runs: "users", runners: ["carol"] }), link({ runs: "users", runners: ["Bob"] }), link({ runs: "all" }),
+    link({ runs: "all", private: false }), link({ runs: "all", private: false, anyone: ["runs"] })].map((l) => off(l)), [false, false, false, false, true, true, false, true]);
+  assert.equal(off(link({ runs: "all" }), { secure: false }), false);
+  assert.equal(off(link({ runs: "all" }), { secure: true }, { author: "ci[bot]" }), false);
 });
 
 test("GitHub is asked every few minutes, more often while a chat waits, and at once for a new link", () => {
@@ -65,6 +71,9 @@ test("the notes on a tile", () => {
   const notes = (...a) => b.issueNotes(card(...a)).map((n) => n.text);
   assert.deepEqual(plain(notes()), []);
   assert.deepEqual(plain(notes({}, { closed: ago(1), edited: {}, ready: { agreed: ["bob"] } })), ["Closed on GitHub", "Edited on GitHub", "Plan ready, @bob agreed"]);
+  assert.deepEqual(plain(notes({}, { run: { wanted: ago(1), error: null } })), ["Starts by itself"]);
+  assert.deepEqual(plain(notes({}, { run: { wanted: ago(1), error: "no Docker" } })), ["Didn't start by itself"]);
+  assert.deepEqual(plain(notes({ column: "review" }, { run: { wanted: null, began: ago(1), error: null } })), []);
   assert.deepEqual(plain(notes({}, { closed: ago(1), gone: "deleted" })), ["Deleted on GitHub"]);
   assert.deepEqual(plain(notes({ column: "executing" }, { gone: "moved to me/other#7" })), ["Moved to me/other#7 on GitHub"]);
   assert.deepEqual(plain(notes({ column: "tasks" }, { ready: { agreed: [] } })), []);
@@ -90,6 +99,7 @@ test("whose word counts on a link, as the command has it", () => {
   assert.equal(b.hearsOf(link({ hears: "all", private: true })), "everyone who can comment");
   const old = (more) => ({ repo: "me/app", private: false, chat: "button", users: [], approve: "me", ...more });
   const links = [link(), link({ hears: "all", opens: "all", users: ["bob"] }), link({ hears: "all", opens: "all", anyone: ["hears"] }), link({ hears: "all", private: true }),
+    link({ runs: "all", runners: ["bob"] }), link({ runs: "users", runners: ["bob"] }), link({ runs: "no", runners: [] }),
     ...[false, true].flatMap((p) => ["button", "auto"].flatMap((chat) => [[], ["bob"]].flatMap((users) => ["me", "users"].map((approve) => old({ private: p, chat, users, approve })))))];
   const script = `
 import importlib.machinery, importlib.util, json, sys
@@ -100,5 +110,5 @@ links = json.loads(sys.argv[2])
 for link in links: k.settle_link(link)
 print(json.dumps([[{"rule": k.who(link, w), "names": link[k.WHO[w]]} for w in k.WHO] for link in links]))`;
   const python = JSON.parse(execFileSync("python3", ["-I", "-c", script, path.join(__dirname, "../../services/kanban/kanban"), JSON.stringify(links)], { encoding: "utf8" }));
-  assert.deepEqual(plain(links.map((l) => ["opens", "hears", "approve"].map((w) => b.peopleOf(l, w)))), python);
+  assert.deepEqual(plain(links.map((l) => ["opens", "hears", "approve", "runs"].map((w) => b.peopleOf(l, w)))), python);
 });
