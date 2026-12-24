@@ -167,10 +167,15 @@ needs a person is left to a Claude session. Some branches always stay, here and 
 they are checked out in: the target, the default branch (the one `origin/HEAD` points to, and always `main`
 and `master`), and the branch checked out in the main checkout.
 
+First it fetches from origin, so it judges by what origin has now. When the work isn't merged here and the target
+on origin is ahead, the target is fast-forwarded to it, and the merge, if one is still needed, goes on top. Without
+a network, or when the fetch takes over 20 seconds, Accept goes on with what was last fetched. "Just accept" and a
+project without a remote named `origin` fetch nothing.
+
 | The card's work | What happens |
 |---|---|
 | Committed on its branch, nothing left in the worktree but caches | Merged into the target with a merge commit, and the target is pushed if origin has it. Then the worktree, the branch here and the branch on origin are deleted; the card goes to Done |
-| Merged already | The same, without the merge; the target is pushed if origin lacks its commits |
+| Merged already, here or on origin (say by a pull request) | The same, without the merge; the target is pushed if origin lacks its commits. A squash or rebase merge isn't recognised |
 | Uncommitted or new files, or ignored files that aren't caches | Nothing is merged. Back to Executing with a "Merging" note saying why; a session finishes it |
 | Accept can't merge or push it by itself (see below) | The same, with the reason in the note |
 | Committed straight on the target (branch and target are the same) | The target is pushed if origin has it, and the card goes to Done. Nothing is deleted, neither a branch nor a folder, and uncommitted or new files don't hold it |
@@ -179,15 +184,16 @@ and `master`), and the branch checked out in the main checkout.
 | No branch written, project is a git repository | A dialog: "Let Claude check" (back to Executing, a session looks for the work) or "Just accept" |
 | Project isn't a git repository, or no project | Done, as before |
 
-Accept merges in the folder where the target is checked out. It leaves the merge to a session, and that folder as
-it was, when
+Accept fast-forwards and merges in the folder where the target is checked out. It leaves the work to a session, and
+the files in that folder as they were (a fast-forward that is already made stays), when
+- the work isn't merged, and the target here and on origin both have commits that the other one doesn't have,
 - the work conflicts with the target (tested without touching a file),
 - changed, new or ignored files in that folder are in the way, or something is staged there,
 - a merge, rebase or cherry-pick is under way there or in the card's worktree,
 - the target is checked out nowhere, or the card's worktree is locked by you,
 - git, or a hook of the project, refuses the merge or takes over a minute, or git is older than 2.38.
 
-It never forces a push. When origin refuses it, the merge stays here and the note has git's reason. It doesn't run
+It never forces a push. When origin refuses it (somebody pushed since the fetch, say), the merge stays here and the note has git's reason. It doesn't run
 the project's tests. The card says "Accepting" while it runs, which can take a minute or two.
 
 Claude locks the worktree it was started in while it runs. Accept removes merged work all the same, and the

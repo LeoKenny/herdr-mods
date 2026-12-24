@@ -40,7 +40,7 @@
 - **`board.js`** has no imports, so the tests run it without Herdr. `place()` mirrors `move_card()` in
   the command; change both together.
 - **Accept** is in the command. `merge_first()` runs before the board's lock is taken, since hooks wait for that lock
-  and have ten seconds: `merge_work()` merges and pushes what needs nobody, and otherwise returns why not. Then
+  and have ten seconds: `merge_work()` fetches, merges and pushes what needs nobody, and otherwise returns why not. Then
   `accept_card()` decides under the lock: `work_problems()` says what still stands between a card's work and Done, and
   `clean_up()` deletes the branch and worktree. The hook (`finish()`) and Accept both use `work_problems()`, so the
   rule is in one place. `main.js` `accept()` calls `board accept` through `store.js` `acceptCard()`, starts or resumes
@@ -257,9 +257,17 @@ when it next changes the card.
 - The question and answer of the agreement are in the command and in `planTask()`; a test compares them.
 - The hook runs after every tool call, so what it imports counts (about 70 ms in all).
 - Git runs only where it has to: the hook asks git only when a card with `merging` stops. Reading uses
-  local git alone (no fetch, no push); `GIT_TIMEOUT` is 8 s, inside the hook's 10 s. A merge, a push and the
-  clean-up get `MERGE_TIMEOUT`, so they run before the board is locked (`merge_first()`, `clean_first()`): never under its
+  local git alone (no fetch, no push); `GIT_TIMEOUT` is 8 s, inside the hook's 10 s. The fetch gets `FETCH_TIMEOUT`
+  (20 s), and a merge, a push and the clean-up get `MERGE_TIMEOUT`, so they run before the board is locked (`merge_first()`, `clean_first()`): never under its
   lock. `ACCEPTS_IN` in `store.js` has to be longer than all of them.
+- **Only `merge_work()` fetches**, once for each Accept, before it judges. Never `work_problems()`, which the hook uses
+  too. What the fetch says is ignored: without a network Accept goes on with the last known state, and origin still
+  refuses a push or a delete that would lose something. No `--prune`: it would remove other refs of the user, and
+  `clean_up()` handles a branch that is gone there.
+- A fetch alone changes nothing for a branch merged on origin, as `work_problems()` judges "merged" by the *local*
+  target. So `fast_forward()` brings that up to origin first, but only when the work isn't merged here and nothing
+  else is wrong. It is as careful as `merge_into()` (`folder_to_merge_in()` and `files_in_the_way()` are shared). A
+  target that went both ways is left to a session: a merge here would put two in one push that nobody looked at.
 - Accept deletes the branch on origin only with `--force-with-lease` on the commit that was judged, so what somebody
   pushed there since stays. When it is gone there already, only the local copy of the ref is removed.
 - A text that is `-` is read from standard input before the board is locked (`main()`).

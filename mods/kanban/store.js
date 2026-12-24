@@ -41,8 +41,8 @@ export async function loadBoard(space) {
 
 // Accept of a card in Review: the command's answer is the card as it is then. `mode` answers a card
 // with no branch: "check" or "just". It rejects with code "no-branch" when it needs that answer.
-// It merges and pushes, each with a limit of its own (MERGE_TIMEOUT in the command), maybe after another Accept.
-const ACCEPTS_IN = 480_000;
+// It fetches, merges and pushes, each with a limit of its own (FETCH_TIMEOUT and MERGE_TIMEOUT in the command), maybe after another Accept.
+const ACCEPTS_IN = 600_000;
 export const acceptCard = (space, id, mode, by = "you") =>
   kanban(space, [`--name=${space.name ?? ""}`, `--folder=${space.folder ?? ""}`, "accept", String(id), ...(by === "you" ? [] : [`--by=${by}`]), ...(mode ? [`--${mode}`] : [])], ACCEPTS_IN);
 
