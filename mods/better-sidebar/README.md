@@ -84,9 +84,8 @@ Cut-off sessions then stay under Interrupted, and a click resumes one in a new t
 belongs to the Herdr app that has it and covers every machine that app reads; another computer's
 Herdr connected to the same machine follows its own setting.
 
-`install.sh` keeps `settings`, but `sync-mods.sh` overwrites the installed `mod.json`, which turns
-restore on again. To keep the setting through a sync, set it in the repo's
-`mods/better-sidebar/mod.json`.
+`install.sh` and `sync-mods.sh` both keep the `settings` of the installed `mod.json`, so an update
+or a sync leaves restore off.
 
 ## Files
 
