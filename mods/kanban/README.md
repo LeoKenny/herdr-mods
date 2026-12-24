@@ -37,7 +37,7 @@ started is kept first by the count in the sidebar (below), so without that block
 - **Sessions** (top right) sets the model, effort and permissions, separately for planning, for work, for "Just do
   it" and for the Kanban agent. The settings for work are also in the start dialog. They are kept for the next time;
   Default is what your Claude Code settings say. A running session keeps the settings it was started with.
-- **Model and effort by task:** see below.
+- **Model and effort by task**, and the **full setup** that a card's sessions can have: see below.
 - **Link a running session** in a card gives it to an agent that is already working in the space, and
   tells it to plan or do the card. A session has one unfinished card at a time. A board works only with
   the sessions of its own space, not with those of other spaces or machines.
@@ -79,13 +79,26 @@ block to the sidebar in your layout (`layouts/<name>.json`):
 ## Model and effort by task
 
 Each card can have its own model and effort for the work, with the reason. Planning ends with Claude choosing them:
-Haiku for mechanical edits, Sonnet for a clear change with a known way to do it, Opus for unclear causes, design or
-several parts at once. You see them in the plan, and can change them in the open card (**Model and effort**).
+Sonnet usually, Haiku for simple, well-defined work (never for reviews or unclear causes), Opus for hard or unclear
+work. For Haiku it writes a fuller description, and the work session gets extra directions by itself. You see the
+choice in the plan, and can change it in the open card (**Model and effort**).
 
 - In **Sessions > Work**, **By task** uses what is on the card. It is the default, and it replaced once what was chosen
   there before it existed.
 - A fixed model or effort that you choose there is used for every card instead. The open card says so.
 - A card without a choice of its own uses your Claude Code settings.
+
+## Lean sessions and the full setup
+
+A card's sessions, for planning, "Just do it" and the work, start lean: without Claude Code's built-in skills
+(`/code-review`, dataviz, claude-api and others), without the skills and connectors of your claude.ai account, artifacts
+and Chrome. That is about a third less to read at each start. Your own skills, plugins and MCP servers stay, and the
+Kanban agent and all other sessions have everything.
+
+- **Full setup** in the open card gives its sessions everything. Claude turns it on when it plans the card, or looks into
+  it for "Just do it", and the work needs one of these. You can change it at any time.
+- It counts when a session is started or resumed. For one that runs, close it and press Resume.
+- An agent that you link, or that a card's session starts by itself, keeps what it was started with.
 
 ## Just do it
 
@@ -105,7 +118,7 @@ the first session asks its questions in its tab. After "I agree" it is a normal 
 work begins in a new session.
 
 - A choice that is yours halfway through the work puts the card in Stuck with the question, like any card.
-- **Sessions > Just do it** has the model and effort of the first session (Opus, Medium) and the permissions of both
+- **Sessions > Just do it** has the model and effort of the first session (Sonnet, Medium) and the permissions of both
   (Auto). With Default permissions, a card stops at each command that you haven't allowed.
 - The second session follows Sessions > Work: By task, or the fixed choice you made there.
 - A card that depends on others waits for them first. It also works while Herdr is closed, once it has begun.
@@ -250,6 +263,7 @@ and how to write on it. Its session takes it as far as Review. Only you accept, 
 | any of them with `--json` | get the card as data |
 | `kanban edit --branch B --target T --worktree DIR` | write its git work on the card: the branch, the branch it merges into, the folder of its worktree |
 | `kanban edit --model M --effort E --why REASON` | choose what the work runs on, at the end of the planning |
+| `kanban edit --full`, `kanban edit --lean` | have the card's sessions start with the full setup, or lean again |
 | `kanban simple`, `kanban not-simple REASON` | end the first session of "Just do it": the work can start, or the card goes back to Ideas |
 | `kanban needs add N [--review]`, `kanban needs rm N` | make its card wait for card N until it is Done, or already in Review; `kanban needs` lists the numbers |
 | `kanban idea "TITLE"` | file other work it found in Ideas, also without a card: then on the board of its terminal's space. The /idea skill does this (see below) |
@@ -382,7 +396,7 @@ Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the m
 `tests/kanban/test_accept.py` (Accept, what it merges by itself, and the hook's answer, in temporary git repositories with a bare
 folder as origin), `tests/kanban/test_sessions.py` (the sessions of a card and erasing them, in a temporary
 Claude folder, never the real one), `tests/kanban/test_helpers.py` (helpers, children and waiting for them), `tests/kanban/test_own_card.py` (parts of
-the description, steps and `--json`), `tests/kanban/test_needs.py` and `tests/kanban/needs.test.cjs` (cards that wait for others, in the command and on the board), `tests/kanban/test_quick.py` and `tests/kanban/quick.test.cjs` (model and effort by task, and "Just do it"), `tests/kanban/test_agent.py` (the Kanban agent and its requests), `tests/kanban/test_close.py` (closing the sessions of a card in Done), `tests/kanban/tabs.test.cjs` (the board's tab),
+the description, steps and `--json`), `tests/kanban/test_needs.py` and `tests/kanban/needs.test.cjs` (cards that wait for others, in the command and on the board), `tests/kanban/test_quick.py` and `tests/kanban/quick.test.cjs` (model and effort by task, the full setup, and "Just do it"), `tests/kanban/test_agent.py` (the Kanban agent and its requests), `tests/kanban/test_close.py` (closing the sessions of a card in Done), `tests/kanban/tabs.test.cjs` (the board's tab),
 `tests/kanban/requests.test.cjs` (how the mod carries them out), `tests/kanban/session.test.cjs` (which session a card gets, and its worktree), `tests/kanban/chat.test.cjs` (its chat and
 the narrow board) and `tests/kanban/install.test.cjs` (its installer).
 

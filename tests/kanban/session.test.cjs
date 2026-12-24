@@ -5,7 +5,7 @@ const { test } = require("node:test");
 const assert = require("node:assert");
 const { load, mod } = require("../support/load.cjs");
 
-const NAMES = ["args", "address", "sessionState", "sendCheck", "hcError", "awaitSend", "canPlan", "tabName", "planTask", "workTask", "lookTask", "looking", "claudeArgv",
+const NAMES = ["args", "address", "sessionState", "sendCheck", "hcError", "awaitSend", "canPlan", "tabName", "planTask", "workTask", "lookTask", "looking", "claudeArgv", "LEAN",
   "setupFrom", "withSetup", "forCard", "quickSetups", "setupText", "worktreeName", "mergesElsewhere"];
 const board = load(mod("kanban", "board.js"), NAMES);
 const NEW = "99999999-9999-4999-8999-999999999999";
@@ -69,4 +69,13 @@ test("a session in a worktree goes on with its own work, and is only resumed whi
   const stuck = await give(card({ column: "stuck", merging: "not merged", session: isolated }), { kind: "own" });
   assert.ok(stuck.tab.argv.includes("--resume"));
   assert.equal(stuck.tab.task, undefined);
+});
+
+test("sessions start lean, for planning and for work, unless the card has the full setup", async () => {
+  for (const [column, how] of [["ideas", { kind: "new" }], ["executing", { kind: "new" }], ["executing", { kind: "own" }]]) {
+    for (const full of [false, true]) {
+      const { argv } = (await give(card({ column, full, session: how.kind === "own" ? inMain : null }), how)).tab;
+      for (const flag of board.LEAN) assert.equal(argv.includes(flag), !full, `${column} ${how.kind} ${full}`);
+    }
+  }
 });

@@ -21,6 +21,7 @@ For the agent working on a card:
   kanban needs add N... [--review]   this card waits until card N is Done, or with --review already in Review
   kanban needs rm N...          it doesn't wait for card N; `kanban needs` alone lists the open cards
   kanban edit [--model M] [--effort E] [--why REASON]      what the session that does the work starts with
+  kanban edit --full|--lean     the card's sessions start with or without built-in skills, connectors, artifacts and Chrome
   kanban idea TITLE [DESC] [--project DIR] [--session ID]
                                 file other work you found, in Ideas
   kanban ideas                  the titles on the board, to see what is filed already
@@ -82,10 +83,13 @@ CHOOSE = """\
 Choose the model and the effort of the session that will do the work, by what this work needs, and write
 them on the card with a short reason:
   kanban edit --model haiku|sonnet|opus --effort low|medium|high|xhigh|max --why "REASON"
-  Model:  haiku for mechanical edits; sonnet for a clear change with a known way to do it; opus for
-          unclear causes, design, or several parts at once. In doubt, the stronger one.
+  Model:  sonnet usually; haiku for simple, well-defined work, never for reviews or unclear causes; opus
+          for hard or unclear work. In doubt between haiku and sonnet, sonnet. Haiku needs a fuller
+          description: why it is wanted, how the code there is built, how to go about it, how to check it.
   Effort: low when every edit is known already; medium for usual work; high or more when it is easy to
-          get wrong or hard to check."""
+          get wrong or hard to check.
+The card's sessions start without built-in skills (/code-review, dataviz, claude-api and others), claude.ai
+skills and connectors, artifacts and Chrome. Only if the work needs one of them: kanban edit --full"""
 
 # The hook sees a dialog, but not a question in plain text.
 ASK = "Ask the user everything with the AskUserQuestion dialog, never in plain text."
@@ -113,6 +117,8 @@ Work on it now.
   kanban step done N            as you finish each step
   kanban edit --branch B --target T --worktree DIR   if the work is in git: its branch, the branch it
                                 merges into, and the folder of its worktree
+  kanban edit --full            if the work needs a built-in skill, a connector, artifacts or Chrome that you
+                                don't have; then ask the user to close this session and resume it on the card
 {ASK}
 When everything is finished and checked, say what you did and where to look.""",
     "stuck": f"""\
@@ -125,23 +131,22 @@ Waiting for what the reason says. Go on once you can.
 
 # "Just do it": what the first session is told, and what the one that does the work is told besides.
 LOOK = f"""\
-The user pressed "Just do it": the work should be done without asking them anything. You only look into it.
-Another session does the work after you, and it knows only what is on the card.
-Change no files, start none of the work, and run nothing that changes anything. Don't ask anything yet.
-1. Read the card and what it is about (the code, the files), and decide whether it is simple. Simple means
-   that no choice in it is really the user's. Size doesn't matter. It is not simple when
-   - the card can be read in ways that give clearly different results, or
-   - the work can't be undone, or reaches outside the project folder: installs, other machines, messages.
-   Small choices, which the user would leave to you, don't make it less simple. Make them yourself.
-2. Simple: write on the card what the other session needs. Keep what the user wrote; add to it what you
-   found and the small choices you made. The project folder and the steps have to be there, too. In a git
-   repository it works on a branch and in a worktree of its own and commits there, and the user's Accept
-   merges it: it knows that, so write nothing about it.
-{PLAN}
-   {CHOOSE.replace(chr(10), chr(10) + "   ")}
-   Then run `kanban simple` and stop. The work starts in its own session, and this one is closed.
-3. Not simple: run `kanban not-simple "REASON"`, with the reason in a sentence or two that the user
-   understands. The card goes back to Ideas, and only then you ask your questions. The answer says how."""
+"Just do it": the work is done without asking the user anything. You only look into it; another session does the
+work and knows only what is on the card. Change no files. Don't ask anything yet.
+1. Decide whether it is simple: no choice in it is really the user's. Not simple: it can be read in ways that give
+   clearly different results, can't be undone, or reaches outside the project folder. Size doesn't matter, and small
+   choices are yours. Read only what you need to decide this and to point the other session to the right places.
+2. Simple: add to the card what you found and chose; keep the user's words. Project and steps have to be there. The
+   other session knows about its branch, worktree and Accept.
+     kanban edit [--project DIR] [--append TEXT]     kanban step add "TEXT" ["TEXT" ...]
+     kanban needs add N   only if it can't start before card N is Done
+     kanban edit --model haiku|sonnet|opus --effort low|medium|high|xhigh|max --why "REASON"
+       sonnet: usual work; haiku: simple, well-defined work, never reviews or unclear causes; opus: hard or unclear work.
+       For haiku, write more: why it is wanted, how the code there is built, how to go about it, how to check it.
+       low: every edit is known; medium: usual work; high or more: easy to get wrong or hard to check. In doubt, more.
+     kanban edit --full   only if the work needs a built-in skill, a claude.ai connector, artifacts or Chrome
+   Then run `kanban simple` and stop.
+3. Not simple: `kanban not-simple "REASON"`, a sentence or two for the user. Its answer says what comes next."""
 
 QUICK_WORK = """\
 The user started this card with "Just do it" and wants to look at it once, when it is finished. So make small
@@ -151,6 +156,32 @@ In git, commit the work on your branch and write the branch on the card. Don't m
 user's Accept does that.
 Your last message, with what you did and where to look, always ends with a part titled "What I decided": a list
 of the small choices, those written on the card and your own."""
+
+
+# What a work session on Haiku is told besides: with this and a fuller description it did small work without the
+# faults it made before (measured in card #23).
+HAIKU = """\
+How to work. Where this differs from "Working economically", this counts.
+Before:
+- Read README.md and any rules for contributors, and the docs of the part you change. Follow them without being told.
+- Read the whole function you change, the functions that call it, and how the code next to it handles the same kind of
+  input. Do it the same way there. Use what exists before you write something new.
+- Make a list of everything the card asks for, also what it asks for at the end: commands to run, files to write,
+  things to update. All of it is part of the work.
+After:
+- Read your own `git diff` once, line by line, against that list. Do what is missing.
+- Try the result the way the user would, with usual input, unusual input and wrong input. Then run the whole test suite.
+- Say only what you have checked. In the last message, the result comes first, in at most ten lines.
+Put independent commands in one call, and keep noisy output short, as with `2>&1 | tail -n 15`."""
+
+COMMANDS = """\
+These are all the commands you need: don't run `kanban --help`, nor `kanban` again. Put several in one call:
+kanban step done 1 && kanban step done 2"""
+
+
+def on_haiku(card):
+    """Whether the card's main session was started with Haiku, by the text that setup_text() wrote on its link."""
+    return "Haiku" in ((card.get("session") or {}).get("setup") or "").split(" · ")
 
 
 def looking(card):
@@ -259,8 +290,12 @@ def next_text(card, helper=False):
     if card["column"] in ("executing", "stuck") and card.get("quick"):
         if looking(card):
             return LOOK
-        return NEXT[card["column"]] + "\n\n" + QUICK_WORK
-    return NEXT[card["column"]]
+        parts = [NEXT[card["column"]], QUICK_WORK]
+    else:
+        parts = [NEXT[card["column"]]]
+    if card["column"] == "executing" and on_haiku(card):
+        parts.append(HAIKU)
+    return "\n\n".join(parts)
 
 
 class Refused(Exception):
@@ -478,6 +513,7 @@ def add_card(board, by, title, description="", column="ideas", project=None, fro
         "asks": [],       # what a card in Stuck waits for: { id, name, note }, `id` null for the main session
         "needs": [],      # what it depends on: see "Cards that wait for others"
         "choice": None,   # { model, effort, why }: what the session that does the work starts with
+        "full": False,    # its sessions start with everything, and not LEAN
         "quick": None,    # "Just do it": see "Just do it" below
         "unsure": None,   # why "Just do it" put the card back in Ideas
         "queued": None,   # { at, setup, now, starting }: in Executing, but its work hasn't started
@@ -517,6 +553,8 @@ def edit_card(card, args):
                   "effort": old.get("effort") if args.effort is None else args.effort or None,
                   "why": text_arg(args.why) or None if args.why is not None else None}  # the old reason was for the old choice
         card["choice"] = choice if choice["model"] or choice["effort"] else None
+    if args.full is not None:
+        card["full"] = args.full
     if any(v is not None for v in (args.branch, args.target, args.worktree)):
         work = dict(card.get("work") or {})
         if args.branch is not None:
@@ -1148,6 +1186,10 @@ def accept_card(board, card, mode=None, by="you", why=None):
 
 NOT_MET = {"met": False, "base": False, "back": False, "due": False, "told": False}
 SETUP_FLAGS = {"model": "--model", "effort": "--effort", "mode": "--permission-mode"}
+# A card's sessions start without what few of them use: each start writes its descriptions to the cache again. The
+# user's own skills stay. A card with `full` has everything. The mod has the same: LEAN in board.js.
+LEAN = ["--settings=" + json.dumps({"disableBundledSkills": True, "syncClaudeAiSkills": False, "syncClaudeAiPlugins": False,
+                                    "disableClaudeAiConnectors": True, "enableArtifact": False}, separators=(",", ":")), "--no-chrome"]
 START_LASTS = 180  # seconds; a start that takes longer was cut off
 
 
@@ -1177,7 +1219,7 @@ def worked_before(card):
 
 
 BY_TASK = "task"  # a model or effort in the work settings: the one that is written on the card
-QUICK_SETUP = {"model": "opus", "effort": "medium", "mode": "auto"}
+QUICK_SETUP = {"model": "sonnet", "effort": "medium", "mode": "auto"}
 
 
 def saved_setup(kind):
@@ -2098,6 +2140,7 @@ You are the Kanban agent of this board: do with it what the user asks you in thi
   kanban board add TITLE [--desc D] [--column ideas|tasks] [--project DIR]
   kanban board edit N [--title T] [--desc D | --append TEXT | --replace OLD NEW] [--project DIR]
   kanban board edit N [--model M] [--effort E] [--why REASON]    what its work runs on
+  kanban board edit N --full|--lean       its sessions start with or without built-in skills, connectors, artifacts, Chrome
   kanban board step N add TEXT... [--at M]     also: done|undo M..., edit M TEXT, move M TO, rm M, set TEXT...
   kanban board move N COLUMN [--before ID | --top] [--note WHY]     also to another place in its column
   kanban board needs N add M... [--review]   N waits until M is Done, or with --review already in Review; also: rm M...
@@ -2242,6 +2285,8 @@ def render(card, board=None):
     if card.get("choice"):
         why = card["choice"].get("why")
         lines.append(f"Model and effort: {setup_text(clean_setup(card['choice']))}{f' ({why})' if why else ''}")
+    if card.get("full"):
+        lines.append("Full setup: its sessions start with the built-in skills, connectors, artifacts and Chrome")
     work = card.get("work")
     if work:
         lines.append(f"Git: branch {work.get('branch') or '-'} into {work.get('target') or '-'}, "
@@ -2302,7 +2347,7 @@ def agent_command(store, args):
     if command == "show":
         with my_card(store, change=False) as (board, card, helper):
             built = built_text(board, card) if card["column"] == "executing" and not card.get("queued") else ""
-            return card, "\n\n".join(filter(None, [render(card, board), built, next_text(card, helper)]))
+            return card, "\n\n".join(filter(None, [render(card, board), built, next_text(card, helper), COMMANDS]))
     if command == "idea":
         new = file_idea(store, args)
         return new, f"Filed #{new['id']} in Ideas: {new['title']}"
@@ -2320,7 +2365,9 @@ def agent_command(store, args):
             message = f"Saved card #{card['id']}."
         elif command == "step":
             change_steps(card, args)
-            message = render(card)
+            steps = card["checklist"]
+            message = "\n".join([f"Steps ({sum(s['done'] for s in steps)}/{len(steps)})"]
+                                + [f"  {i} [{'x' if s['done'] else ' '}] {shorten(s['text'], 60)}" for i, s in enumerate(steps, 1)])
         elif command == "needs":
             change_needs(board, card, args)
             message = "\n".join(needs_lines(board, card)) or f"Card #{card['id']} depends on no card."
@@ -3029,7 +3076,7 @@ def start_queued(store, space, card_id, claim):
         worktree = None if look else prepare_worktree(board, card)
         folder, session = folder_of(board, card), new_id()
         if begin({"id": session, "cwd": folder, "worktree": worktree}):
-            open_session(store, space, card_id, session, folder, setup, task, worktree=worktree, look=look)
+            open_session(store, space, card_id, session, folder, setup, task, worktree=worktree, look=look, full=bool(card.get("full")))
             if not look and card.get("quick"):
                 close_look(card["quick"])
     except (Refused, OSError) as e:
@@ -3085,7 +3132,8 @@ def work_task(card):
 def look_task(card):
     """The message for the session that looks into a card. The mod has the same one: lookTask() in board.js."""
     return (f"Look into card #{card['id']} of my Kanban board, \"{card['title']}\", which I want done without planning it with you. Run `kanban` to read it "
-            "and to see what to find out. You only look into it: don't change any files and don't start the work.")
+            "and to see what to find out. Your result is the card: write on it what you found, with the `kanban` commands it shows you, and end with "
+            "`kanban simple` or `kanban not-simple`. Don't change the project's files and don't start the work.")
 
 
 def worktree_name(space, card_id):
@@ -3144,13 +3192,13 @@ def user_shell():
     return shell if os.path.basename(shell) in ("bash", "zsh") and os.path.exists(shell) else "/bin/bash"
 
 
-def open_session(store, space, card_id, session, folder, setup, task, resume=False, worktree=None, look=False):
+def open_session(store, space, card_id, session, folder, setup, task, resume=False, worktree=None, look=False, full=False):
     """Opens Claude in a terminal with the labels of a new tab, which Herdr shows, now or when it opens.
     The shell stays when Claude ends, as in the tabs that Herdr makes."""
     shell = user_shell()
     claude = ["claude", "--resume" if resume else "--session-id", session, "--allowedTools=Bash(kanban),Bash(kanban *)",
               *[f"{flag}={setup[k]}" for k, flag in SETUP_FLAGS.items() if setup.get(k)],
-              *(["--disallowedTools=Edit,Write,NotebookEdit"] if look else []),
+              *([] if full else LEAN), *(["--disallowedTools=Edit,Write,NotebookEdit"] if look else []),
               *([f"--worktree={worktree}"] if worktree and not resume else []), task]
     made = hc_do("run", "--json", "--bg", "--keep", "--no-parent", "--cwd", folder, "--label", f"herdr.space={space}",
                  "--label", f"herdr.tab=tb{new_id().replace('-', '')}", "--", shell, "-ic", '"$@"; exec "$0" -i', shell, *claude)
@@ -3204,7 +3252,7 @@ def go_on(store, space, card_id, text, setup, look=False):
         if not link.get("id"):
             raise Refused("no-session", "it has no session that can go on")
         folder = next((f for f in (link.get("cwd"), folder_of(board, card)) if f and os.path.isdir(f)), os.path.expanduser("~"))
-        return open_session(store, space, card_id, link["id"], folder, setup, text, resume=True, look=look)
+        return open_session(store, space, card_id, link["id"], folder, setup, text, resume=True, look=look, full=bool(card.get("full")))
     problem = "its session couldn't be told"
     for _ in range(10):  # the status may change between the look and the typing
         state = terminal_state(hc("get", link["terminal"]))
@@ -3573,6 +3621,9 @@ def add_edit_options(p):
     p.add_argument("--model", choices=("", *MODELS), help='the model of the session that does the work ("" clears it)')
     p.add_argument("--effort", choices=("", *EFFORTS), help="its effort")
     p.add_argument("--why", metavar="REASON", help="why this model and effort, in a few words")
+    start = p.add_mutually_exclusive_group()
+    start.add_argument("--full", action="store_true", default=None, help="its sessions start with the built-in skills, connectors, artifacts and Chrome")
+    start.add_argument("--lean", dest="full", action="store_false", default=None, help="they start without them (the default)")
     p.add_argument("--branch", help="the git branch of the work")
     p.add_argument("--target", help="the branch the work is merged into")
     p.add_argument("--worktree", metavar="DIR", help="the folder of the worktree the work is in")

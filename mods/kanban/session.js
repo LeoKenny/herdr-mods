@@ -102,7 +102,7 @@ async function open(space, card, { resume = false, folder: where, task, worktree
   try {
     const before = new Set(terminals().map((t) => t.address));
     run("tab.new", {
-      space: space.id, name: tabName(card), argv: claudeArgv({ session: link.session, resume, setup, worktree, look }),
+      space: space.id, name: tabName(card), argv: claudeArgv({ session: link.session, resume, setup, worktree, look, full: card.full }),
       focus: canPlan(card), // planning is a talk; the work goes on behind the board
       ...(folder ? { folder } : {}), ...(task ? { task } : {}),
     });

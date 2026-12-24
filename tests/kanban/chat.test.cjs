@@ -62,6 +62,7 @@ test("how Claude is started: its settings, no tools that change files, and its i
   const argv = plain(agentArgv({ session: "a", resume: false, setup }));
   assert.deepEqual(argv.slice(0, 3), ["claude", "--session-id", "a"]);
   for (const x of ["--model=sonnet", "--permission-mode=auto", "--disallowedTools=Edit,Write,NotebookEdit", `--append-system-prompt=${AGENT_PROMPT}`]) assert.ok(argv.includes(x), x);
+  assert.ok(!argv.some((x) => x.startsWith("--settings") || x === "--no-chrome"), "it keeps its skills and connectors");
   assert.deepEqual(plain(agentArgv({ session: "a", resume: true, setup })).slice(0, 3), ["claude", "--resume", "a"]);
 });
 
