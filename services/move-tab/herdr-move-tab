@@ -58,16 +58,41 @@ def wait(cond, what, timeout):
     raise SystemExit(f"timed out waiting for {what}")
 
 
-def put_back(terms, space):
-    """After a failed move: the parked terminals go to a new tab of the space they came from,
-    so none is left running in no tab. One that is gone is passed over."""
+def put_back(terms, parking, space, moved_tab, timeout):
+    """After a failed move: every terminal that left its tab goes to a new tab of the space it
+    came from, so none is left half moved or running in no tab.
+
+    One already labelled into moved_tab is parked again first. One whose park was accepted
+    (parking) but hasn't finished is waited for. One that can't be read is given up on.
+    """
     tab = new_id("tb", None)
-    for t in terms:
-        try:
-            if "herdr.tab" not in labels(t):
-                sh("hc", "label", t, f"herdr.space={bare(space)}", f"herdr.tab={tab}")
-        except SystemExit:
-            pass
+    left = list(terms)
+    unread = dict.fromkeys(terms, 0)
+    asked = set()
+    end = time.monotonic() + timeout
+    while left and time.monotonic() < end:
+        for t in list(left):
+            try:
+                now = labels(t).get("herdr.tab")
+            except SystemExit:
+                unread[t] += 1
+                if unread[t] == 3:
+                    left.remove(t)
+                continue
+            try:
+                if now is None:
+                    sh("hc", "label", t, f"herdr.space={bare(space)}", f"herdr.tab={tab}")
+                    left.remove(t)
+                elif now == bare(moved_tab):
+                    if t not in asked:
+                        sh("herdr-app", "do", "terminal.park", "--terminal", t)
+                        asked.add(t)
+                elif t not in parking:
+                    left.remove(t)  # it never left
+            except SystemExit:
+                pass  # tried again on the next round
+        if left:
+            time.sleep(0.1)
 
 
 def main():
@@ -105,9 +130,11 @@ def main():
     name = a.name if a.name is not None else (None if tab["name"].isdigit() else tab["name"])
     new_tab = new_id("tb", machine)
 
+    parking = []
     try:
         for t in terms:
             sh("herdr-app", "do", "terminal.park", "--terminal", t)
+            parking.append(t)
         # Parking finishes in the background and drops the labels; relabelling
         # before that would be undone.
         for t in terms:
@@ -115,7 +142,8 @@ def main():
         for t in terms:
             sh("hc", "label", t, f"herdr.space={bare(dest)}", f"herdr.tab={bare(new_tab)}")
     except SystemExit:
-        put_back(terms, src["id"])
+        # Longer than one step: a park that timed out may still be on its way.
+        put_back(terms, parking, src["id"], new_tab, 3 * timeout)
         raise
 
     def landed():

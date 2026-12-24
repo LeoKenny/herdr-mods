@@ -18,6 +18,8 @@
   terminal can't change machine. `rows()` looks at each space's `machine`; the helper refuses too.
 - Another machine answers more slowly: the helper waits 20 s for each step there (8 s here), and
   `move()` gives the whole run 120 s.
+- Putting back after a failure parks again what already reached the destination, and waits (three
+  steps' time) for a park that hasn't finished: a terminal relabelled too early loses its labels.
 - The popup closes whether the move worked or not; a failure shows a toast with the helper's
   error text.
 

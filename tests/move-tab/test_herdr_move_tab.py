@@ -47,7 +47,8 @@ class HerdrMoveTab(unittest.TestCase):
 
 
 # Both commands, over one state file: the app shows duat's ids with a "duat/" prefix, the labels on
-# a terminal hold them bare, and a tab is whatever the labels say. A command line in "fail" exits 1.
+# a terminal hold them bare, and a tab is whatever the labels say. A command line that starts with one
+# in "fail" exits 1. The park of a terminal in "late" finishes only after that many more reads of it.
 FAKE = r'''
 import json, os, sys
 path = os.environ["STATE"]
@@ -56,7 +57,7 @@ argv = [os.path.basename(sys.argv[0])] + sys.argv[1:]
 state["calls"].append(argv)
 terms = state["terminals"]
 code = 0
-if " ".join(argv) in state["fail"]:
+if any(" ".join(argv).startswith(f) for f in state["fail"]):
     code = 1
 elif argv[:2] == ["herdr-app", "ls"]:
     spaces = {i: {"id": i, "name": i, "machine": m, "tabs": {}} for i, m in state["spaces"].items()}
@@ -69,8 +70,14 @@ elif argv[:2] == ["herdr-app", "ls"]:
         s["tabs"].setdefault(tab, {"id": tab, "name": "1", "terminals": []})["terminals"].append({"terminal": term})
     print(json.dumps({"spaces": [{**s, "tabs": list(s["tabs"].values())} for s in spaces.values()]}))
 elif argv[:3] == ["herdr-app", "do", "terminal.park"]:
-    terms[argv[4]] = {}
+    if argv[4] not in state["late"]:
+        terms[argv[4]] = {}
 elif argv[:2] == ["hc", "get"]:
+    if argv[2] in state["late"] and ["herdr-app", "do", "terminal.park", "--terminal", argv[2]] in state["calls"]:
+        state["late"][argv[2]] -= 1
+        if state["late"][argv[2]] < 0:
+            del state["late"][argv[2]]
+            terms[argv[2]] = {}
     print(json.dumps({"labels": terms[argv[2]]}))
 elif argv[:2] == ["hc", "label"]:
     terms[argv[2]].update(a.split("=", 1) for a in argv[3:])
@@ -79,7 +86,7 @@ sys.exit(code)
 '''
 
 
-def move(tab, dest, fail=()):
+def move(tab, dest, fail=(), late=None):
     """Run the script against the fakes; its result and the state they end in."""
     state = {
         "spaces": {"sp1": None, "sp2": None, "duat/sp3": "duat", "duat/sp4": "duat", "mark1/sp5": "mark1"},
@@ -89,6 +96,7 @@ def move(tab, dest, fail=()):
             "duat/t2": {"herdr.space": "sp3", "herdr.tab": "tb3"},
         },
         "fail": list(fail),
+        "late": dict(late or {}),
         "calls": [],
     }
     with tempfile.TemporaryDirectory() as d:
@@ -141,6 +149,25 @@ class Machines(unittest.TestCase):
         self.assertEqual(state["terminals"]["duat/t1"]["herdr.space"], "sp3")
         self.assertRegex(state["terminals"]["duat/t1"]["herdr.tab"], r"^tb[0-9a-f]{32}$")
         self.assertEqual(state["terminals"]["duat/t2"], {"herdr.space": "sp3", "herdr.tab": "tb3"})
+
+    def assert_back_together(self, state):
+        t1, t2 = state["terminals"]["duat/t1"], state["terminals"]["duat/t2"]
+        self.assertEqual(t1, t2)
+        self.assertEqual(t1["herdr.space"], "sp3")
+        self.assertRegex(t1["herdr.tab"], r"^tb[0-9a-f]{32}$")
+
+    def test_a_move_that_fails_while_labelling_brings_every_terminal_back(self):
+        r, state = move("duat/tb3", "duat/sp4", fail=["hc label duat/t2 herdr.space=sp4"])
+        self.assertNotEqual(r.returncode, 0)
+        self.assert_back_together(state)
+
+    def test_a_park_that_finishes_late_is_waited_for(self):
+        r, state = move("duat/tb3", "duat/sp4", fail=["herdr-app do terminal.park --terminal duat/t2"],
+                        late={"duat/t1": 5})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(state["terminals"]["duat/t2"], {"herdr.space": "sp3", "herdr.tab": "tb3"})
+        self.assertEqual(state["terminals"]["duat/t1"]["herdr.space"], "sp3")
+        self.assertRegex(state["terminals"]["duat/t1"]["herdr.tab"], r"^tb[0-9a-f]{32}$")
 
     def test_a_tab_never_changes_machine(self):
         for tab, dest in [("tb1", "duat/sp3"), ("duat/tb3", "sp1"), ("duat/tb3", "mark1/sp5")]:

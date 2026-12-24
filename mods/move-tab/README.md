@@ -8,7 +8,8 @@ repo). Type to filter, use ↑/↓ and Enter to pick, Esc to leave.
 
 Terminals keep running: each one is parked and relabelled into the target space, so Herdr adopts
 it there as a new tab. Splits and mod panes of the tab are not carried over. If a move fails
-halfway, the terminals go to a new tab in the space they came from.
+halfway, the terminals that had left their tab go to a new tab in the space they came from,
+including those already in the destination.
 
 ## Requirements
 
