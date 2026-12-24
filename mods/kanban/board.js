@@ -34,7 +34,7 @@ export function matches(card, query) {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   if (q === `#${card.id}`) return true;
-  return [card.title, card.description, card.project, ...card.checklist.map((s) => s.text)]
+  return [card.title, card.description, card.project, issueName(card), card.issue?.text, ...card.checklist.map((s) => s.text)]
     .some((text) => text?.toLowerCase().includes(q));
 }
 
@@ -148,6 +148,13 @@ export const args = {
   main: (id, link) => ["main", String(id), `--session=${link.id || link.terminal}`],
   sessions: (id) => ["sessions", String(id)],
   agent: (link) => ["agent", ...(link ? ["terminal", "session", "cwd", "setup"].filter((k) => link[k]).map((k) => `--${k}=${link[k]}`) : ["--clear"])],
+  checkIssues: () => ["github", "check"],
+  linkRepo: (target) => ["github", "add", "--", target],
+  setRepo: (repo, settings) => ["github", "set", ...Object.entries(settings).map(([k, v]) => `--${k}=${v}`), "--", repo],
+  unlinkRepo: (repo) => ["github", "rm", "--", repo],
+  issueChat: (id) => ["github", "chat", String(id)],
+  takeEdit: (id) => ["github", "take", String(id)],
+  dismissEdit: (id) => ["github", "dismiss", String(id)],
   erase: (id, sessions) => ["erase", String(id), ...sessions.flatMap((s) => ["--session", s])],
 };
 
@@ -426,13 +433,13 @@ export const quickPending = (card) => !!card.quick && !card.quick.started;
 // The setups of the two sessions: the second one starts as any work, with the permissions of the first.
 export const quickSetups = (quick, work) => ({ look: quick, work: { ...work, mode: quick.mode } });
 
-// Whether an idea offers the button on its tile: not while a session is at it, or once it was sent back.
 // Whether the user can switch a card between secure and not. Work that began on copies stays there, and work that began
 // outside goes on there; a secure card in Stuck can be one that couldn't start.
 export const canSecure = (card) => (card.secure && card.copies && workedBefore(card) ? false
   : ["ideas", "tasks"].includes(card.column) || (!!card.secure && card.column === "stuck"));
 
-export const canQuick = (card, state) => card.column === "ideas" && !card.unsure && (!state || state === "closed");
+// Whether an idea offers the button on its tile: not while a session is at it, or once it was sent back.
+export const canQuick = (card, state, links) => card.column === "ideas" && !card.unsure && quickAllowed(card, links) && (!state || state === "closed");
 
 // What a session of the card is said to do now, for its tile. A card that came back to Ideas waits for the
 // user, whatever its session says, unless that one goes on.
@@ -440,6 +447,95 @@ export function stateOn(card, state) {
   if (card.column === "ideas" && card.unsure && !["working", "starting", "held"].includes(state)) return STATES.blocked;
   if (card.column === "executing" && looking(card) && state === "working") return { ...STATES.working, text: "Looking into it" };
   return STATES[state];
+}
+
+// ------------------------------------------------------------------------------------------ GitHub
+//
+// The command has the rules, and says what `issue` and `chat` of a card and `github` of a board are.
+
+export const issueName = (card) => (card.issue ? `${card.issue.repo}#${card.issue.number}` : "");
+
+// How a message to a session names a card: never by a title that someone else wrote on GitHub. called() there.
+export const called = (card) => (card.issue?.untrusted && card.title === card.issue.title ? `from GitHub issue ${issueName(card)}` : `"${card.title}"`);
+
+// Text from GitHub as it is drawn: a picture is only a link, so that looking at the card fetches nothing.
+export const issueText = (text) => text.replace(/!(?=\[)/g, "");
+
+// Whose word counts for a setting of a link: { rule: "me", "users" or "all", names }. The command has the same: WHO, who() and settle_link().
+const NAMES = { opens: "openers", hears: "users", approve: "approvers", runs: "runners" };
+export function peopleOf(link, what) {
+  if (what === "runs" && !link.runs) return { rule: "no", names: [] };
+  const names = link[NAMES[what]] ?? link.users ?? [];
+  if (!link.hears) { // a link of before each setting had its own people; the next check writes them
+    const heard = link.private ? "all" : names.length ? "users" : "me";
+    return { rule: what === "hears" || (what === "opens" && link.chat === "auto") ? heard : what === "approve" && link.approve === "users" && names.length ? "users" : "me", names };
+  }
+  return { rule: link[what] === "all" && !link.private && !link.anyone.includes(what) ? "users" : link[what], names };
+}
+
+// Where a copy of a repo probably is: next to the folder of the space, under its own name. Only a suggestion.
+export function likelyFolder(board, repo) {
+  const parent = (board?.space?.folder ?? "").replace(/\/+$/, "").replace(/\/[^/]*$/, "");
+  return parent ? `${parent}/${repo.split("/")[1]}` : "";
+}
+
+// Whether a card may have "Just do it": one that someone else wrote on GitHub only if its link says so, and as a secure card. quick_off() there.
+export function quickAllowed(card, links = []) {
+  if (!card.issue?.untrusted) return true;
+  const link = links.find((l) => l.repo.toLowerCase() === card.issue.repo.toLowerCase()), author = card.issue.author.toLowerCase();
+  if (!link || !card.secure || author.endsWith("[bot]")) return false;
+  const { rule, names } = peopleOf(link, "runs");
+  return rule === "all" || (rule === "users" && names.some((n) => n.toLowerCase() === author));
+}
+
+// Whose comments Claude hears: also those of the people who may agree.
+export function hearsOf(link) {
+  const hears = peopleOf(link, "hears"), agree = peopleOf(link, "approve");
+  if (hears.rule === "all") return "everyone who can comment";
+  const names = [...new Set([hears, agree].flatMap((p) => (p.rule === "users" ? p.names : [])))];
+  return names.length ? `you, ${names.map((u) => `@${u}`).join(", ")}` : "only you";
+}
+
+// Whether a chat plans the card's issue. The card that came in can be worked on already while the rest is planned again.
+const talks = (card) => !!card.chat && !card.chat.ended && (card.column === "ideas" || !!card.chat.again);
+
+// Whether GitHub is to be asked again: every few minutes, and more often while a chat waits for replies or the work for an answer.
+const CHECK_EVERY = 180_000, TALK_EVERY = 60_000;
+export function checkDue(board, now = Date.now()) {
+  const links = board?.github?.links ?? [];
+  if (!links.length) return false;
+  const soon = board.cards.some((c) => talks(c) || c.issue?.question);
+  return now - Math.min(...links.map((l) => Date.parse(l.checked) || 0)) > (soon ? TALK_EVERY : CHECK_EVERY);
+}
+
+// How the chat in the issue of a card is doing: null without one, or once it is over.
+export const chatState = (card, space, agents, terminals, now) =>
+  (talks(card) ? (card.chat.wanted ? "starting" : linkState(card.chat, space, agents, terminals, now)) : null);
+
+// The same in words. Closed or not, it goes on when somebody replies.
+export function chatSays(card, state) {
+  if (!state) return null;
+  if (state === "working" || state === "starting") return { text: state === "working" ? "Claude works on the issue" : "The chat in the issue starts", color: STATES[state].color };
+  if (state === "blocked") return { text: "The chat in the issue needs you", color: STATES.blocked.color };
+  return { text: card.issue?.ready ? "Waits for agreement in the issue" : "Waits for replies in the issue", color: STATES.closed.color };
+}
+
+// What a card's tile says about its issue, besides its name.
+export function issueNotes(card) {
+  const issue = card.issue, notes = [];
+  if (!issue) return notes;
+  if (card.column === "done") return issue.report?.error ? [{ text: "The result isn't in the issue yet", color: STATES.blocked.color }] : notes;
+  if (issue.gone) notes.push({ text: `${issue.gone[0].toUpperCase()}${issue.gone.slice(1)} on GitHub`, color: STATES.blocked.color });
+  else if (issue.closed) notes.push({ text: "Closed on GitHub", color: STATES.working.color });
+  if (issue.edited) notes.push({ text: "Edited on GitHub", color: STATES.working.color });
+  if (issue.question?.error) notes.push({ text: "The question isn't in the issue yet", color: STATES.blocked.color });
+  if (issue.more && card.column === "review") notes.push({ text: "More context in the issue", color: STATES.working.color });
+  if (card.column !== "ideas") return notes;
+  if (issue.ready) notes.push({ text: issue.ready.agreed.length ? `Plan ready, @${issue.ready.agreed[0]} agreed` : "Plan ready", color: (t) => t.ansi2 });
+  if (issue.run?.error) notes.push({ text: "Didn't start by itself", color: STATES.blocked.color });
+  else if (issue.run?.wanted) notes.push({ text: "Starts by itself", color: STATES.working.color });
+  if (card.chat?.error) notes.push({ text: "The chat in the issue has a problem", color: STATES.blocked.color });
+  return notes;
 }
 
 // ------------------------------------------------------------------------- cards that wait for others
@@ -548,7 +644,7 @@ export function planTask(card) {
   const agreed = card.column === "ideas"
     ? "When the plan is complete, show it to me and ask with the dialog exactly \"Do you agree with this plan?\", with the options \"I agree\" and \"Not yet\". "
     : "";
-  return `Help me plan card #${card.id} of my Kanban board, "${card.title}". Run \`kanban\` to read it and to see how to write on it. `
+  return `Help me plan card #${card.id} of my Kanban board, ${called(card)}. Run \`kanban\` to read it and to see how to write on it. `
     + "Look up what you need first, then ask me questions, one at a time and the most important first, until it is clear what "
     + "should be done, why, and how we will know it is finished. " + ASK + "As we decide things, write them on the card: a clear title, "
     + "the description, the project folder and the steps, and at the end the model and the effort for the work, with a short reason. "
@@ -558,17 +654,18 @@ export function planTask(card) {
 // The message that starts the work. `worktree`: a running session has to make it itself.
 export function workTask(card, worktree) {
   const again = workedBefore(card);
-  return `${again ? "Go on with" : "Do"} card #${card.id} of my Kanban board, "${card.title}". I moved it to Executing, so start now. `
+  return `${again ? "Go on with" : "Do"} card #${card.id} of my Kanban board, ${called(card)}. I moved it to Executing, so start now. `
     + "Run `kanban` to read it: what to do, the steps, and what I said if I sent it back. "
     + (worktree ? `Another card is being worked on in the same folder, so first create a git worktree named ${worktree} and work there. ` : "")
-    + "Tick each step when it is finished. " + ASK
+    + "Tick each step when it is finished. "
+    + (card.issue?.planned ? "If you have a question, ask it the way `kanban` says, never in plain text. " : ASK)
     + "When everything is finished and checked, say what you did and where to look."
     + (card.quick ? " End that message with a part \"What I decided\": the small choices, those written on the card and your own." : "");
 }
 
 // The message for the first session of "Just do it". `kanban` tells it what to find out, and how to go on.
 export const lookTask = (card) =>
-  `Look into card #${card.id} of my Kanban board, "${card.title}", which I want done without planning it with you. Run \`kanban\` to read it `
+  `Look into card #${card.id} of my Kanban board, ${called(card)}, which I want done without planning it with you. Run \`kanban\` to read it `
   + "and to see what to find out. Your result is the card: write on it what you found, with the `kanban` commands it shows you, and end with "
   + "`kanban simple` or `kanban not-simple`. Don't change the project's files and don't start the work.";
 

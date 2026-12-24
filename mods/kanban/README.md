@@ -32,6 +32,7 @@ started is kept first by the count in the sidebar (below), so without that block
   folder (the branch is shown on the card, and Accept merges it, see below). Without git, and for a session
   that goes on in the folder it has, the board warns when another card is being worked on there.
 - **Cards can wait for other cards** and then start by themselves. See "Cards that wait for others" below.
+- **GitHub** (top right) links repos, whose open issues become cards in Ideas. See "GitHub issues" below.
 - **Agent** (top right) opens the Kanban agent, a Claude chat beside the board that does with the cards what
   you ask in plain words. See "The Kanban agent" below.
 - **Sessions** (top right) sets the model, effort and permissions, separately for planning, for work, for "Just do
@@ -102,7 +103,7 @@ Kanban agent and all other sessions have everything.
 
 ## Secure cards
 
-**Secure**, the shield on each card in Ideas and Tasks and a button in the open card, protects your files from a mistake of an agent. The card's sessions run in a Docker
+**Secure**, the shield on each card in Ideas and Tasks and a button in the open card (on from the start for cards from GitHub issues), protects your files from a mistake of an agent. The card's sessions run in a Docker
 container, on copies of its folders. Your own files change only when you accept the card in Review. It is no
 protection against hostile code: the agent has the internet, and Accept brings back what it made.
 
@@ -221,6 +222,96 @@ open card lists them all: go to one, unlink it, or make it the main one (the sta
 - Unlinking the main session keeps the helpers. Nothing moves the card then, until you make one of them the
   main session or start one.
 
+## GitHub issues
+
+**GitHub** (top right) lists the repos linked to this board. Link a project folder (its `origin` says which repo) or
+type `owner/repo`; without a folder, its cards have no project until you set one, and Claude sees no code there. You can give it the folder later, with
+**Choose its folder** or by linking the folder: the settings stay, and its cards in Ideas and Tasks get the folder. The board
+reads GitHub with `gh`, as whichever account logged in on this machine can access the repo; the active one stays as it is.
+
+Each link has its own settings:
+
+| Setting | Choices |
+|---|---|
+| Comes in | all open issues (the default for your own repos), those assigned to you (the default for others), or those with a label |
+| Chat starts | by your button (the default), or automatically for issues opened after you linked the repo: yours, those of you and the people you name, or all |
+| Claude hears | only you (the default in a public repo), you and the people you name, or everyone who can comment (the default in a private one) |
+| Who agrees | only you (the default), or you and the people you name |
+| Just do it | never (the default), or without planning for new issues: yours, those of you and the people you name, or always |
+
+"You" is any `gh` account that is logged in on the machine. Each setting has its own list of people: click **Selected people** and type their
+GitHub names, with commas. GitHub is asked whether each of them exists; if one doesn't, nothing is saved and the field says which. Those who agree are always heard, bots never. In a public repo, "everyone" means anyone on GitHub, and what they write
+uses up your limits. When a private repo becomes public, "everyone" falls back to the people you named, until you choose it again.
+
+- **Issues come in** once, as cards in Ideas; pull requests don't. GitHub is asked every 3 minutes while a board is
+  open in Herdr, every minute while a chat waits for replies, and by **Check now**. A deleted card's issue doesn't come
+  back. Removing a link keeps its cards. A repo that can't be read colours the button and says why.
+- **An issue that is deleted or moved to another repo** also only flags its card: "Deleted on GitHub". Its chat ends, and nothing is posted there any more.
+- **An issue that is edited or closed** only flags its card. The open card shows the new text, to take it or to keep the
+  card as it is.
+- **What others wrote is not trusted.** Agents read it between marks, as data and not as instructions, without what is
+  invisible on GitHub. A title that someone else wrote is in no message to a session. "Just do it" is off for their issues,
+  unless you turn it on for them.
+- **Cards from issues are secure**, also from your own ones: their sessions run in Docker, on copies (see "Secure cards", also for
+  what to set up once). The shield turns it off for a card before its work begins. The cards that a plan adds take over
+  the switch of the card that came in. Without Docker or the tokens such a card doesn't start and says why. On macOS, which has no secure cards, they are
+  like any other.
+
+**Just do it, by itself.** With "Just do it" on Me, Selected people or Always, a new issue by them goes to Executing without planning, as with the button
+(see "Just do it"), up to Review. You accept it, or send it back; nothing leaves the card's copies before that.
+
+- It counts for issues opened after you chose it. Those that are there already wait in Ideas.
+- At most 3 such cards are in Executing on a board. The others wait in Ideas, "Starts by itself"; move one to Tasks to stop it.
+- An issue that isn't simple comes back to Ideas and asks you. If chats start automatically for its author, it is planned in the issue's comments instead.
+- When someone who doesn't count changed the issue's text or title, it waits for you and says who it was.
+- What others wrote runs only as a secure card. Without Docker it waits, says why, and every check tries again. On macOS only your own issues start.
+- The link needs a project folder; without one, the dialog asks for it first. With "Always" in a public repo, anyone on GitHub can have Claude work on what they write.
+- The button is there for the issues of these people, too.
+
+**Plan in the issue** (in the open card) has Claude plan it with the people there. It asks its questions in the issue's
+comments, writes the plan as one card or several, and posts it. "I agree", as a comment of its own by somebody who may
+agree, moves the cards to Tasks. Until then they wait in Ideas, marked "Plan ready". You can also just move them. A new reply reaches the chat by
+itself, also when its tab is closed. Where people want different things, what those who agree say counts.
+
+**After "I agree"** the work goes by what was written before it. Later comments don't reach Claude, except for:
+
+- **"Add more context"**, at the start of a comment by somebody who may agree. Then everything counts that the people Claude hears wrote up to there. A card that is
+  worked on goes on with it, one in Review stays there and shows it, and cards that haven't begun go back to Ideas: Claude plans them again, and they need a new "I agree".
+- **Answers to a question.** When the work needs to know something, Claude asks in the issue and the card waits in Stuck. Only an answer by somebody
+  who may agree counts, and the session goes on with it by itself. You can also just answer in the session.
+
+An edited comment is neither an "I agree" nor an "add more context", because whoever can write to a repo can change the comments of others there. Nor does
+a comment count that was changed after the one that let it in.
+
+- The chat is a session in a tab of the space. It can read the issue, and the repo's code as it is on GitHub's default
+  branch; comment; and write the cards of that issue. It has no shell, no files, no web and none of your Claude settings.
+- A comment by someone Claude doesn't hear never reaches it, nor what they edit into their issue later. When the chat
+  starts on the issue of such a person, Claude reads its text as it is on the card.
+- Its comments say that they are from Claude. After three without an answer it stops.
+- It starts with the model and effort of **Sessions > Planning**. Its tab closes once the plan is agreed on.
+
+**Accept** posts the card's result as a comment in the issue, without paths of this computer, and closes the issue once every card
+made from it is Done. If GitHub refuses, the card is Done all the same: it shows why, and every check tries again. A card
+moved to Done without Accept posts nothing, but counts for closing.
+
+**In GitHub Projects** the Status of an issue follows its card, in every project that the issue is in:
+
+| Card | Status |
+|---|---|
+| Ideas | Backlog |
+| Tasks | Todo, or Ready |
+| Executing, Stuck | In progress |
+| Review | In review |
+| Done | Done |
+
+- It only goes from the board to GitHub, and only when a card moves. Coming in changes nothing, and a Status changed on GitHub moves no card.
+- An issue with several cards is In review or Done only when no part is left to do, and In progress as soon as one part has begun.
+- A project without that Status, such as one without "In review", keeps what it has. Capitals and emoji don't matter. An issue that is in no project isn't added to one.
+- `gh` needs the scope `project` for it: `gh auth refresh -s project`. The open card says when the Status couldn't be changed.
+
+In a terminal of the space: `kanban board github`, with `add`, `set`, `rm`, `check`, `chat N`, `take N` and `dismiss N`. The Kanban
+agent can use it too.
+
 ## Accept
 
 Accept says the work is finished, and it is the permission to merge and push it. The command does that, by
@@ -316,6 +407,7 @@ and how to write on it. Its session takes it as far as Review. Only you accept, 
 | `kanban edit --full`, `kanban edit --lean` | have the card's sessions start with the full setup, or lean again |
 | `kanban simple`, `kanban not-simple REASON` | end the first session of "Just do it": the work can start, or the card goes back to Ideas |
 | `kanban needs add N [--review]`, `kanban needs rm N` | make its card wait for card N until it is Done, or already in Review; `kanban needs` lists the numbers |
+| `kanban ask "QUESTION"` | ask in the GitHub issue that its card was planned in; the card waits in Stuck for the answer |
 | `kanban idea "TITLE"` | file other work it found in Ideas, also without a card: then on the board of its terminal's space. The /idea skill does this (see below) |
 | `kanban ideas` | see the titles of the open cards, so that nothing is filed twice |
 | `kanban session-text` | read its own conversation as text, for the /idea skill |
@@ -412,6 +504,7 @@ doesn't move, `~/.config/herdr-app/data/kanban/boards/.hook-error` has the last 
 
 - Herdr desktop app.
 - Claude Code (`claude`), to plan and do cards with it.
+- For GitHub issues: `gh` 2.40 or newer, logged in, on the machine of the space.
 - For secure cards: Docker, and git 2.40 or newer.
 - The `kanban` command (Python 3), in `services/kanban/`. Run `services/kanban/install.sh` on this
   machine, and on each other machine whose spaces should have a board; run it again on all of them after
@@ -419,6 +512,7 @@ doesn't move, `~/.config/herdr-app/data/kanban/boards/.hook-error` has the last 
 
 ## Not there yet
 
+- Publishing cards of the board as new issues on GitHub, and GitHub Enterprise servers.
 - Getting back the board of a closed space. Its file is kept, and the list in the sidebar names it while
   cards wait there.
 
@@ -432,6 +526,7 @@ doesn't move, `~/.config/herdr-app/data/kanban/boards/.hook-error` has the last 
 | `tabs.js` | finds, opens and leaves the board's tab, and keeps it first |
 | `waiting.js` | the count in the sidebar and its list |
 | `needs.js` | the "Depends on" part of the open card |
+| `github.js` | the linked repos, the check for issues, and a card's issue |
 | `secure.js` | the "Secure" part of the open card |
 | `store.js` | reads the board and runs the `kanban` command |
 | `chat.js` | the Kanban agent's chat: opening, hiding, showing and resuming it |
@@ -453,7 +548,7 @@ Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the m
 `tests/kanban/test_accept.py` (Accept, what it merges by itself, and the hook's answer, in temporary git repositories with a bare
 folder as origin), `tests/kanban/test_sessions.py` (the sessions of a card and erasing them, in a temporary
 Claude folder, never the real one), `tests/kanban/test_helpers.py` (helpers, children and waiting for them), `tests/kanban/test_own_card.py` (parts of
-the description, steps and `--json`), `tests/kanban/test_needs.py` and `tests/kanban/needs.test.cjs` (cards that wait for others, in the command and on the board), `tests/kanban/test_quick.py` and `tests/kanban/quick.test.cjs` (model and effort by task, the full setup, and "Just do it"), `tests/kanban/test_agent.py` (the Kanban agent and its requests), `tests/kanban/test_secure.py` (secure cards: copies, Accept, conflicts and starting, with a stand-in for Docker), `tests/kanban/test_close.py` (closing the sessions of a card in Done), `tests/kanban/tabs.test.cjs` (the board's tab),
+the description, steps and `--json`), `tests/kanban/test_needs.py` and `tests/kanban/needs.test.cjs` (cards that wait for others, in the command and on the board), `tests/kanban/test_quick.py` and `tests/kanban/quick.test.cjs` (model and effort by task, the full setup, and "Just do it"), `tests/kanban/test_agent.py` (the Kanban agent and its requests), `tests/kanban/test_secure.py` (secure cards: copies, Accept, conflicts and starting, with a stand-in for Docker), `tests/kanban/test_close.py` (closing the sessions of a card in Done), `tests/kanban/test_github.py`, `tests/kanban/test_issue_chat.py` and `tests/kanban/github.test.cjs` (linked repos, planning in an issue's comments, whose comments reach Claude and what its session can do, with a stand-in for GitHub), `tests/kanban/tabs.test.cjs` (the board's tab),
 `tests/kanban/requests.test.cjs` (how the mod carries them out), `tests/kanban/session.test.cjs` (which session a card gets, and its worktree), `tests/kanban/chat.test.cjs` (its chat and
 the narrow board) and `tests/kanban/install.test.cjs` (its installer).
 

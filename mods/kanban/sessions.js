@@ -63,7 +63,7 @@ const box = (t, on, blocked) => h_flex().size(17).flex_none().items_center().jus
 function row(view, t, r) {
   const d = view.sessionsDlg, key = keyOf(r), held = !!r.holder || r.agent, on = d.ticked.has(key);
   const { text, color } = STATES[rowState(view, r)];
-  const who = [r.role === "plan" ? "Planning" : "Work", r.child ? "started by a session" : r.started ? "started by the board" : "linked by hand",
+  const who = [{ plan: "Planning", chat: "Chat in the issue" }[r.role] ?? "Work", r.child ? "started by a session" : r.started ? "started by the board" : "linked by hand",
     r.current ? "main" : r.helper ? "helper" : null].filter(Boolean).join(" · ");
   const detail = r.agent ? "This is the board's Kanban agent, so it stays." : held ? `Card #${r.holder} isn't finished, so this session stays.`
     : [r.cwd ? folderName(r.cwd) : null, r.linked ? `linked ${ago(r.linked)}` : null].filter(Boolean).join(" · ");

@@ -3,8 +3,9 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea, TextView } from "gpui-base";
 import { terminals, panes } from "herdr";
-import { COLUMNS, STATES, SETUP, BY_TASK, setupText, stateOn, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, fromLine, hasSessions, canDeleteSessions, helperTree } from "./board.js";
+import { quickAllowed, COLUMNS, STATES, SETUP, BY_TASK, setupText, stateOn, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, fromLine, hasSessions, canDeleteSessions, helperTree } from "./board.js";
 import { needsPart } from "./needs.js";
+import { issuePart } from "./github.js";
 import { securePart, secureButton } from "./secure.js";
 import { setupChip, runningList } from "./start.js";
 import { setupOf } from "./session.js";
@@ -40,6 +41,7 @@ export function detail(view, t, card, width) {
         .child(title(view, t, card))
         .child(moves(view, t, card))
         .children(secureButton(view, t, card).map((b) => h_flex().flex_none().child(b)))
+        .children(issuePart(view, t, card))
         .children(sessions(view, t, card))
         .when(canDeleteSessions(card, view.board.cards), (el) => el.child(button(t, { id: `kb-sessions-${card.id}`, label: "Delete sessions", name: "trash",
           run: (cx) => view.openSessions(card, false, cx) })))
@@ -127,12 +129,13 @@ function session(view, t, card) {
         .when(planning, (el) => el
           .child(button(t, { id: "kb-plan", label: "Plan with Claude", name: "chat", solid: true, run: (cx) => view.give(card.id, { kind: "new" }, cx) }))
           .child(setupChip(view, t, card))
-          .when(card.column === "ideas", (el) => el.child(quickButton(view, t, card))))
+          .when(card.column === "ideas" && quickAllowed(card, view.board.github?.links), (el) => el.child(quickButton(view, t, card))))
         .when(card.column === "executing" && !card.queued, (el) => el
           .child(button(t, { id: "kb-work", label: "Start with Claude", name: "executing", solid: true, run: (cx) => view.askToStart(card, {}, cx) })))
       )
       .when(planning, (el) => el.child(small(card.column === "ideas"
-        ? "Plan asks you questions and fills in this card, in a tab of this space. Just do it: Claude looks into it and does it, or asks you here if a choice is yours."
+        ? !quickAllowed(card, view.board.github?.links) ? `Plan asks you questions and fills in this card, in a tab of this space. Just do it is off for issues by @${card.issue.author}: see GitHub, at the top right${card.secure ? "" : ". It also needs a secure card"}.`
+        : "Plan asks you questions and fills in this card, in a tab of this space. Just do it: Claude looks into it and does it, or asks you here if a choice is yours."
         : "Asks you questions and fills in this card, in a tab of this space.")))
       .when(!card.secure, (el) => el.child(linkMore(view, t, card, "link", "Link a running session")))];
   }
@@ -148,7 +151,7 @@ function session(view, t, card) {
       .when(state !== "starting" && state !== "held", (el) => el.child(iconButton(t, { id: "kb-session-unlink", name: "close", size: 12, tip: "Unlink this session. It keeps running.", run: (cx) => view.unlink(card.id, card.session, cx) }))))
     .when(state === "held", (el) => el.child(small("You are typing in it: the message goes in once you stop.")))
     .when(!!facts, (el) => el.child(small(facts)))
-    .when(card.column === "ideas" && !["working", "starting", "held", "blocked"].includes(state), (el) => el.child(h_flex().pt(4).child(quickButton(view, t, card))))];
+    .when(card.column === "ideas" && quickAllowed(card, view.board.github?.links) && !["working", "starting", "held", "blocked"].includes(state), (el) => el.child(h_flex().pt(4).child(quickButton(view, t, card))))];
 }
 
 const quickButton = (view, t, card) => button(t, { id: "kb-quick", label: "Just do it", name: "bolt", color: t.working,
@@ -274,9 +277,10 @@ function steps(view, t, card, color) {
 }
 
 function history(t, card) {
-  const who = (by) => ({ you: "by you", hook: "by itself" })[by] ?? "by the agent";
+  const who = (by) => ({ you: "by you", hook: "by itself", github: "from the issue" })[by] ?? "by the agent";
   const line = (h) => {
     if (h.start) return div().text_size(11).text_color(t.dim).child(`${h.look ? "Claude looked into it" : "Started by itself"}, ${ago(h.at)}`);
+    if (!h.from && h.by === "github") return div().text_size(11).text_color(t.dim).child(`Came from GitHub, ${ago(h.at)}`);
     const what = h.from ? `${columnName(h.from)} to ${columnName(h.to)}` : `Created in ${columnName(h.to)}`;
     return div().text_size(11).text_color(t.dim).whitespace_normal().child(`${what} ${h.undo ? (h.to === "stuck" ? "(it couldn't start)" : "(start taken back)") : who(h.by)}, ${ago(h.at)}`);
   };

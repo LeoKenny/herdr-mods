@@ -29,6 +29,8 @@
   folder is kept with the link. `claude --resume <id>` finds a conversation from any folder (checked
   with Claude Code 2.1.355, after its worktree was removed), so `giveSession()` resumes in the card's
   project folder when the session's own folder is gone.
+- **`github.js`** draws the linked repos and a card's issue, and runs `kanban board github check` when `checkDue()` in
+  `board.js` says so. Everything else about GitHub is in the command (see "GitHub").
 - **`chat.js`** is the pane of the Kanban agent beside the board.
 - **`requests.js`** takes and carries out what the Kanban agent asks for (see "The Kanban agent").
 - **`start.js`** draws what is asked about a session. The setups are in Herdr's shared values
@@ -80,7 +82,7 @@
 
 ## A board's file
 
-`{ version, space: { id, name, folder }, next, cards }`. `next` is the number of the next card, and the
+`{ version, space: { id, name, folder }, next, cards }`, `agent` (the Kanban agent) and `github` (the linked repos). `next` is the number of the next card, and the
 order of `cards` is the order inside each column. A card has:
 
 | Field | What it is |
@@ -105,6 +107,7 @@ order of `cards` is the order inside each column. A card has:
 | `queued` | null, or `{ at, setup, now, starting, hold }`: it is in Executing, but its work hasn't started. `setup` is the model, effort and mode it starts with, `now` that you didn't want to wait, `starting` when a process claimed it, `hold` that the time to undo "Just do it" isn't over |
 | `work` | null, or `{ branch, target, worktree, tip }`: what the session wrote about its git work; `tip` is the branch's last commit as last seen, so a branch that is gone can still be judged |
 | `merging` | null, or why an accepted card is back in Executing (its work isn't merged, pushed and cleaned up yet) |
+| `issue`, `chat` | null, or the GitHub issue it comes from and the session that plans it there, see "GitHub" |
 | `createdBy`, `fromCard`, `fromSession`, `created`, `moved`, `history` | `createdBy` is `you` or `agent`; `fromCard` is the card whose agent filed it, `fromSession` the id of the Claude session it was filed from; both can be null |
 
 Raise `VERSION` in the command and in `board.js` together when a change can't be read by the older one.
@@ -264,6 +267,51 @@ when it next changes the card.
 - `terminal.park` finishes later and leaves the board without the keyboard, so `follow()` takes it when the chat is gone.
   Any change can come from the agent while the user types in the chat: what `load()` does must not take the keyboard.
 - In `close()` a space that closes is still listed for a moment, so `endHidden()` looks again after 80 ms.
+
+## GitHub
+
+The fields of `github`, `issue` and `chat` are explained at the top of the GitHub parts of the command.
+
+- **Accounts**: `GitHub` reads the logins from `gh auth status` and gives each call its account's token in `GH_TOKEN`, so
+  the active account never changes. `look()` runs before anything is read or posted: it finds the account, and whether the repo is private *now*.
+  A link keeps the repo's `id`, so another repo that takes over its name isn't used.
+- **One check at a time** for a board (`one_check()`, a lock on `.github-<space>`). It talks to GitHub without the board's
+  lock, and takes that only to save. The first check reads all open issues, later ones what changed since (`since`, ten minutes
+  back, as clocks differ); a new rule reads all again.
+- **"Just do it" by itself**: `import_issue()` marks the card (`issue.run`), and `run_issues()` starts it, outside the board's lock. `strangers()` asks who changed
+  the text or the title, as GitHub lets whoever can write to a repo do that. `quick_off()` decides for the button and for this; `quickAllowed()` in board.js is the same.
+- **A deleted issue** is in no list of GitHub's changes. So each check asks with one GraphQL query whether the issues of the open cards are still there (`missing()`), and
+  then for each that isn't, why (`find()`): only a clear "deleted" (410) or another address flags the card.
+- **Whose word counts** is `GitHub.may()` with one of the settings in `WHO`; `hears()` is "hears" or "approve". Read a setting with `who()`, never from the link: "all" that was
+  chosen for a private repo doesn't count in a public one (`anyone`). `peopleOf()` in `board.js` is the same for the dialog, and a test compares them. `comments_of()` is the only way from comments to Claude, to `told` and to
+  an agreement. Never pass a comment on by another way, not even its author's name.
+- **The chat is not the card's `session`.** The board starts and resumes those with all tools. It is in `chat`, and in `sessions`
+  with the role `chat`, so that it can be erased. `chat_argv()` has its limits: `--tools=` (no tools of Claude Code),
+  `--setting-sources=` (no settings, hooks, allowed tools, plugins or CLAUDE.md of the user), `--strict-mcp-config` with `kanban issue-chat` as
+  the only server. Checked with Claude Code 2.1.358: the session lists only those tools. The flags count for one start, so every resume goes
+  through `open_chat()`.
+- It runs **without `--keep`** and without a shell after it: herdr-core brings a lost terminal back with Claude's own
+  resume command, which has none of those limits.
+- **Nothing that was written on GitHub is typed or put on a command line.** The chat is told that there is something new, and reads it with
+  `read_issue`. Messages to other sessions name a card with `called()` (in the command and in `board.js`), lists for agents with `title_of()`.
+- The code comes out of git at `origin`'s default branch (`git cat-file`, `grep`, `ls-tree`), not from the folder: there are
+  files in it that aren't on GitHub, such as `.env`. `code()` checks that the folder is still that repo.
+- Claude Code tells every session the user's email address. `public_text()` takes it out of what is posted, with paths, calls to people who aren't
+  in the issue, and pictures (their address could carry something out of a private repo). In a result `#7` is a card, so it is kept from linking.
+- **After the agreement** `chat.cut` is the last comment that counts. `more_context()` moves it, `take_answers()` takes answers to `question`, and both only ever pass on what
+  `counted()` or `decides` lets through. `more` on a card means that its session has to be told; `tell_news()` does it once, as each failed start would leave a tab behind.
+- **`kanban ask`** only saves the question; `send_questions()` posts it from the detached process or the next check. While it waits, the hook leaves the card in Stuck
+  until somebody writes to the session. In the container it works because `ask` is in `AGENT_COMMANDS` of `secure.py`.
+- **The Status in GitHub Projects**: `send_status()`, after the results. `status_of()` makes one state of all cards of the issue. It asks with every account,
+  as a project of an organization can be open to another one than the repo. A missing scope isn't tried again until the card moves.
+- **Planning again** touches only cards in Ideas. `chat.fixed` has the others as Claude last read them; when that changed, `post_plan` is refused, or a part would be there twice.
+- **Secure from the start**: `import_issue()` sets `secure`, and `write_plan()` copies it, with `folders`, from the card that came in to those it adds. A
+  new plan leaves the switch of the cards that are there. The chat itself isn't in the container: it has no tools that would need one.
+- **The agreement** is found by `agrees()` in the command, never by Claude, and only after the comment with the plan. Claude's own comments start with
+  `MARK`, so it can't agree by itself. The mark in someone else's comment is another board's Claude: that isn't heard, or the two would answer each other without end.
+- **Done**: `move_card()` writes `issue.report`, and `Store.save()` starts `kanban report SPACE`, so Accept doesn't wait for GitHub. `tried` is
+  saved before a result is posted. If no answer came, the next try looks for the comment by its mark first.
+- Texts from GitHub and from the chat don't go through `text_arg()`: one that is just `-` would be read from standard input.
 
 ## Rules that are easy to break
 

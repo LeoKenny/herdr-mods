@@ -37,7 +37,7 @@ Left out of the repo: backup files (`*.bak*`), generated type files (`*.d.ts`), 
 | `git` | changes, history and branches for the focused repository | MIT |
 | `herdr-nvim` | a real nvim per tab, with a file tree beside it | MIT (parts from Herdr Desktop, Apache-2.0) |
 | `herdr-nvim-header` | the pane header for herdr-nvim's panes, with Preview and Source | MIT (Herdr Desktop code, Apache-2.0) |
-| `kanban` | a task board per space, shared with the agents working there, and a count of what waits for you in the sidebar | MIT |
+| `kanban` | a task board per space, shared with the agents working there, GitHub issues as cards, and a count of what waits for you in the sidebar | MIT |
 | `move-tab` | moves a tab and its terminals to another space | MIT |
 | `nvim-links` | Ctrl-click a file path in a terminal to open it in herdr-nvim | MIT |
 | `file-icons` | a lazy file browser with Material Icon Theme icons; the icon store for filetree | Apache-2.0 (based on Herdr's files mod) |
@@ -93,6 +93,10 @@ What is still not verified or not done:
   card that the agent started and accepted. There, too: "Just do it" with simple cards, an ambiguous one and one that
   reaches outside the project, and the work starting with the model and effort of its card. A board of another machine was tried with a stand-in for Claude only,
   and the Kanban agent's chat not at all there.
+- **`kanban` with the real GitHub** was tried once from start to end on a private repo with two accounts. Not tried: a public
+  repo with strangers (only tested with a stand-in), a card from an issue in its container (secure is its default), questions of the work and
+  "add more context" in an issue, changing the Status in a real GitHub Project (only read), "Just do it" that starts by
+  itself for a new issue, and a board of another machine.
   A secure card was tried with the real Claude and Docker on a git project and a plain folder: work, Review, a conflict,
   combining, Accept and clean-up. An image of a project's own was built and run, without a session. Not tried: a secure card on another machine.
 - **`upstream/update.sh`** is tested against a local stand-in for upstream, not GitHub.
