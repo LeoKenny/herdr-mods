@@ -298,6 +298,8 @@ The fields of `github`, `issue` and `chat` are explained at the top of the GitHu
   `counted()` or `decides` lets through. `more` on a card means that its session has to be told; `tell_news()` does it once, as each failed start would leave a tab behind.
 - **`kanban ask`** only saves the question; `send_questions()` posts it from the detached process or the next check. While it waits, the hook leaves the card in Stuck
   until somebody writes to the session. In the container it works because `ask` is in `AGENT_COMMANDS` of `secure.py`.
+- **The Status in GitHub Projects**: `send_status()`, after the results. `status_of()` makes one state of all cards of the issue. It asks with every account,
+  as a project of an organization can be open to another one than the repo. A missing scope isn't tried again until the card moves.
 - **Planning again** touches only cards in Ideas. `chat.fixed` has the others as Claude last read them; when that changed, `post_plan` is refused, or a part would be there twice.
 - **Secure from the start**: `import_issue()` sets `secure`, and `write_plan()` copies it, with `folders`, from the card that came in to those it adds. A
   new plan leaves the switch of the cards that are there. The chat itself isn't in the container: it has no tools that would need one.

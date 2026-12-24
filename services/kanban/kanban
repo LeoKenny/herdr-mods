@@ -379,7 +379,8 @@ class Store:
         self.due = set()  # the spaces where a saved change lets a card start or catch up
         self.deleted = []  # the secure cards that a saved change deleted
         self.finished = []  # the cards that a saved change took to Done: what start_close() is given
-        self.reports = set()  # the spaces where a card of a GitHub issue got to Done
+        self.reports = set()  # the spaces with something to tell GitHub about a card's issue
+        self.telling = False  # inside one_check(): what is to tell is told by it, not by one more process
 
     def path(self, space):
         if not re.fullmatch(r"[A-Za-z0-9_-]+", space):
@@ -478,7 +479,7 @@ class Store:
         self.finished += [(board["space"]["id"], *card) for card in finished_now]
         if self.launches and is_due(board):
             self.due.add(board["space"]["id"])
-        if self.launches and any(new_report(c) or new_question(c) for c in board["cards"]):
+        if self.launches and not self.telling and any(new_report(c) or new_question(c) or new_status(c) for c in board["cards"]):
             self.reports.add(board["space"]["id"])
 
     @contextlib.contextmanager
@@ -743,6 +744,8 @@ def move_card(board, card, column, by, note=None, before=None, top=False, undo=F
             card["issue"]["question"] = None  # answered, or the user goes on without an answer from the issue
         if origin == "review" or column in ("ideas", "done"):
             card["issue"]["more"] = False  # who goes on with it reads the card anyway
+        if STATUS[origin] != STATUS[column]:
+            card["issue"]["status"] = {**(card["issue"].get("status") or {"state": None}), "due": at, "error": None}
     # The merging mark goes when the user or an agent moves the card, and when it is Done; the hook
     # keeps it while the session is stuck or goes on.
     if column == "done" or (column != "executing" and by != "hook"):
@@ -3609,7 +3612,7 @@ class Closing:
 #   since    from when changes are asked for; None reads all open issues again
 # A card of an issue has `issue`: { repo, number, url, author, untrusted, opened, title, text, hash, edited, closed,
 # lead, planned, ready, report, context, answers, question, more }. `untrusted`: someone else wrote it. `lead`: the card that came
-# in; the chat adds the others. The last four are explained at counted().
+# in; the chat adds the others. The last four are explained at counted(). `status` is null until the card moves, see send_status().
 #
 # Everything runs outside the board's lock, except saving what was found: hooks wait for that lock.
 
@@ -3666,7 +3669,7 @@ def api(token, path, method="GET", fields=None, pages=False):
     if r.returncode:
         status = re.search(r"\(HTTP (\d+)\)", r.stderr)
         said = values[-1].get("message") if values and isinstance(values[-1], dict) else None
-        raise Refused("github", f"GitHub: {shorten(said or r.stderr.strip() or 'no answer', 300)}", status=int(status[1]) if status else None)
+        raise Refused("github", f"GitHub: {shorten(said or r.stderr.strip().removeprefix('gh: ') or 'no answer', 300)}", status=int(status[1]) if status else None)
     if pages:
         return [x for v in values for x in (v if isinstance(v, list) else [v])]
     return values[0] if values else None
@@ -3713,6 +3716,46 @@ class GitHub:
 
     def ask(self, link, path, *args, **more):
         return api(self.accounts[link["account"]], f"repos/{link['repo']}/{path}", *args, **more)
+
+    def graphql(self, login, query, **variables):
+        """GitHub Projects are only in this one of its two interfaces."""
+        try:
+            return api(self.accounts[login], "graphql", "POST", {"query": query, "variables": variables})["data"]
+        except Refused as e:
+            if "required scopes" in str(e):
+                raise Refused("no-scope", f"gh may not use GitHub Projects as {login}; to allow it, log in as {login} and run: gh auth refresh -s project")
+            raise
+
+    def set_status(self, link, number, state):
+        """Gives an issue its Status in the projects that it is in. One without such a choice stays as it is."""
+        owner, name = link["repo"].split("/")
+        found, asked, problems = {}, False, []
+        for login in sorted(self.accounts, key=lambda a: a != link["account"]):  # a project can be open to another account than the repo
+            try:
+                items = self.graphql(login, ITEMS, owner=owner, name=name, number=number)["repository"]["issue"]["projectItems"]["nodes"]
+            except Refused as e:
+                problems.append(e)
+                continue
+            asked = True
+            for item in items:
+                if item and item.get("project") and not item["project"]["closed"] and (item["id"] not in found or item["project"]["viewerCanUpdate"]):
+                    found[item["id"]] = (login, item)
+        if not asked:
+            raise problems[0]
+        locked = []
+        for login, item in found.values():
+            project, there = item["project"], (item.get("fieldValueByName") or {}).get("optionId")
+            field = project.get("field") or {}
+            names = {re.sub(r"[\W_]", "", o["name"]).lower(): o["id"] for o in field.get("options") or []}  # "🏗 In progress" too
+            option = next((names[n] for n in STATUS_NAMES[state] if n in names), None)
+            if not option or option == there:
+                continue
+            if not project["viewerCanUpdate"]:
+                locked.append(clean_line(project["title"]))
+                continue
+            self.graphql(login, SET_STATUS, project=project["id"], item=item["id"], field=field["id"], option=option)
+        if locked:
+            raise Refused("locked", f"no account that is logged in here may change the project {', '.join(locked)}")
 
     def may(self, link, what, user):
         """Whether a GitHub user counts for one of the settings in WHO. In doubt they don't, and programs never do."""
@@ -3933,7 +3976,11 @@ def one_check(store, space):
                 if time.monotonic() > end:
                     raise Refused("checking", "GitHub is still being asked; try again in a moment")
                 time.sleep(0.2)
-        yield
+        store.telling = True
+        try:
+            yield
+        finally:
+            store.telling = False
 
 
 def github_check(store, space):
@@ -3966,6 +4013,7 @@ def github_check(store, space):
                     saved.update({"error": error, "checked": now()})
         send_questions(store, space, hub)
         send_reports(store, space, hub)
+        send_status(store, space, hub)
     return came
 
 
@@ -4055,7 +4103,7 @@ def import_issue(board, link, i, hub):
         "repo": link["repo"], "number": i["number"], "url": f"https://github.com/{link['repo']}/issues/{i['number']}",
         "author": author, "untrusted": not hub.mine(author), "opened": i.get("created_at"), "title": title, "text": clean_text(i.get("body")),
         "hash": fingerprint(i), "edited": None, "closed": None, "lead": True, "planned": False, "ready": None, "report": None,
-        "context": [], "answers": [], "question": None, "more": False}
+        "context": [], "answers": [], "question": None, "more": False, "status": None}
     if link["chat"] == "auto" and (i.get("created_at") or "") > link["added"] and hub.may(link, "opens", i.get("user")):
         card["chat"] = {"wanted": now()}
     return card
@@ -4770,7 +4818,7 @@ def write_plan(board, family, plan, link):
         board["cards"].remove(c)
     while len(cards) < len(plan):
         new = add_card(board, "github", "issue", from_card=lead["id"])
-        new["project"], new["issue"] = lead["project"], {**lead["issue"], "lead": False, "text": "", "edited": None, "report": None, "context": [], "answers": [], "question": None, "more": False}
+        new["project"], new["issue"] = lead["project"], {**lead["issue"], "lead": False, "text": "", "edited": None, "report": None, "context": [], "answers": [], "question": None, "more": False, "status": None}
         new["secure"], new["folders"] = lead["secure"], list(lead["folders"])  # as the user left them on the card that came in
         cards.append(new)
     for card, c in zip(cards, plan):
@@ -4849,6 +4897,7 @@ def run_report(space):
         with one_check(store, space):
             send_questions(store, space)
             send_reports(store, space)
+            send_status(store, space)
     except Exception as e:
         report(e)
 
@@ -4896,6 +4945,65 @@ def post_result(card, link, hub, left, save):
     made = post_once(hub, link, issue["number"], f"{card['id']} {report['due']}", f"**Done and accepted:** {title}\n\n{result}{more}", report["tried"],
                      lambda: save(lambda i: i["report"].update({"tried": now()})))
     save(lambda i: i["report"].update({"posted": made}))
+
+
+# --- GitHub: the Status of an issue in GitHub Projects --------------------------------------------
+#
+# It follows the cards of the issue, never the other way round. move_card() writes `status` on a card, { due, state, error }, and the
+# same process as for the results carries it out. `state` is what was set last: what somebody changed on GitHub since stays until
+# the cards mean something else. Coming in isn't a move, so an issue keeps the Status it had.
+
+STATUS = {"ideas": "Backlog", "tasks": "Todo", "executing": "In progress", "stuck": "In progress", "review": "In review", "done": "Done"}
+STATUS_NAMES = {"Backlog": ["backlog"], "Todo": ["todo", "ready", "readytogo"], "In progress": ["inprogress"], "In review": ["inreview"], "Done": ["done"]}
+
+ITEMS = """query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) {
+  projectItems(first: 50, includeArchived: false) { nodes { id
+    project { id title closed viewerCanUpdate field(name: "Status") { ... on ProjectV2SingleSelectField { id options { id name } } } }
+    fieldValueByName(name: "Status") { ... on ProjectV2ItemFieldSingleSelectValue { optionId } } } } } } }"""
+SET_STATUS = """mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) { updateProjectV2ItemFieldValue(
+  input: {projectId: $project, itemId: $item, fieldId: $field, value: {singleSelectOptionId: $option}}) { projectV2Item { id } } }"""
+
+
+def new_status(card):
+    status = (card.get("issue") or {}).get("status") or {}
+    return bool(status.get("due")) and not status["error"]
+
+
+def status_of(columns):
+    """What the columns of all cards of an issue mean for it. It is in review or done only when no part is left to do."""
+    left = {STATUS[c] for c in columns if c != "done"}
+    if len(left) <= 1 and "done" not in columns:
+        return next(iter(left))
+    if not left or left == {"In review"}:
+        return "In review" if left else "Done"
+    return "In progress" if "done" in columns or left & {"In progress", "In review"} else "Todo"
+
+
+def send_status(store, space, hub=None):
+    due = {}
+    for card in store.load(space)["cards"]:
+        if ((card.get("issue") or {}).get("status") or {}).get("due"):
+            due.setdefault((card["issue"]["repo"].lower(), card["issue"]["number"]), []).append(card)
+    for cards in due.values():
+        issue, error, tries = cards[0]["issue"], None, False
+        family = [c for b in store.load_all() for c in family_of(b, issue)]
+        state = status_of([c["column"] for c in family]) if family else None
+        link = link_of(store.load(space), issue["repo"])
+        try:
+            if state and link and state != next((c["issue"]["status"]["state"] for c in family if (c["issue"].get("status") or {}).get("state")), None):
+                hub = hub or GitHub()
+                hub.look(link)
+                hub.set_status(link, issue["number"], state)
+        except (Refused, KeyError, TypeError, AttributeError) as e:
+            error = str(e) if isinstance(e, Refused) else f"GitHub's answer wasn't understood ({type(e).__name__})"
+            tries = getattr(e, "code", None) != "no-scope"  # this one stays until the user does something
+        seen = {c["id"]: c["issue"]["status"]["due"] for c in cards}
+        with store.edit(space) as board:
+            for c in family_of(board, issue):
+                status = c["issue"].get("status") or {"due": None, "state": None, "error": None}
+                done = status["due"] == seen.get(c["id"])  # else it moved again meanwhile
+                c["issue"]["status"] = {"due": status["due"] if tries or not done else None, "state": status["state"] if error else state,
+                                        "error": error if done and c["id"] in seen else None if not error else status["error"]}
 
 
 def above(terminal, parents):

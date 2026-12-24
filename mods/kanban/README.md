@@ -279,6 +279,21 @@ a comment count that was changed after the one that let it in.
 made from it is Done. If GitHub refuses, the card is Done all the same: it shows why, and every check tries again. A card
 moved to Done without Accept posts nothing, but counts for closing.
 
+**In GitHub Projects** the Status of an issue follows its card, in every project that the issue is in:
+
+| Card | Status |
+|---|---|
+| Ideas | Backlog |
+| Tasks | Todo, or Ready |
+| Executing, Stuck | In progress |
+| Review | In review |
+| Done | Done |
+
+- It only goes from the board to GitHub, and only when a card moves. Coming in changes nothing, and a Status changed on GitHub moves no card.
+- An issue with several cards is In review or Done only when no part is left to do, and In progress as soon as one part has begun.
+- A project without that Status, such as one without "In review", keeps what it has. Capitals and emoji don't matter. An issue that is in no project isn't added to one.
+- `gh` needs the scope `project` for it: `gh auth refresh -s project`. The open card says when the Status couldn't be changed.
+
 In a terminal of the space: `kanban board github`, with `add`, `set`, `rm`, `check`, `chat N`, `take N` and `dismiss N`. The Kanban
 agent can use it too.
 

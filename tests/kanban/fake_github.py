@@ -12,6 +12,7 @@ class FakeGitHub:
         self.accounts = {"me": "token-me", "work": "token-work"}
         self.repos, self.asked, self.down, self.clock = {}, [], None, 0
         self.refuse = {}  # method -> the status it is refused with
+        self.projects, self.unscoped = [], set()  # GitHub Projects; the accounts whose gh may not use them
         self.lose = False  # the next comment is posted, but its answer gets lost
 
     def repo(self, name, private=False, readers=("me", "work"), push=("me",)):
@@ -46,6 +47,26 @@ class FakeGitHub:
     def comments(self, repo, number=1):
         return self.repos[repo]["comments"].get(number, [])
 
+    def project(self, *options, items=(), status=None, can=("me", "work"), sees=("me", "work"), closed=False):
+        """A GitHub Project with these choices of Status, and the issues (repo, number) that are in it."""
+        self.projects.append({"title": f"Project {len(self.projects) + 1}", "options": options, "can": can, "sees": sees, "closed": closed, "items": {i: status for i in items}})
+        return self.projects[-1]
+
+    def graphql(self, account, query, v):
+        if query.startswith("mutation"):
+            p = self.projects[int(v["project"])]
+            assert account in p["can"] and v["field"] == f"f{v['project']}", v
+            p["items"][list(p["items"])[int(v["item"].split("-")[1])]] = p["options"][int(v["option"])]
+            return {"updateProjectV2ItemFieldValue": {"projectV2Item": {"id": v["item"]}}}
+        issue, nodes = (f"{v['owner']}/{v['name']}", v["number"]), []
+        for n, p in enumerate(self.projects):
+            if issue in p["items"] and account in p["sees"]:
+                now = p["items"][issue]
+                nodes.append({"id": f"{n}-{list(p['items']).index(issue)}", "fieldValueByName": {"optionId": str(p["options"].index(now))} if now else None, "project": {
+                    "id": str(n), "title": p["title"], "closed": p["closed"], "viewerCanUpdate": account in p["can"],
+                    "field": {"id": f"f{n}", "options": [{"id": str(i), "name": o} for i, o in enumerate(p["options"])]} if p["options"] else None}})
+        return {"repository": {"issue": {"projectItems": {"nodes": nodes}}}}
+
     # ------------------------------------------------------------------ gh
 
     def run(self, *args, token=None, data=None):
@@ -62,6 +83,11 @@ class FakeGitHub:
             status = self.down or self.refuse[method]
             return answer({"message": f"No, {status}"}, 1, f"gh: No, {status} (HTTP {status})")
         account = next((a for a, t in self.accounts.items() if t == token), None)
+        if path == "graphql":
+            if account in self.unscoped:
+                return answer({"errors": [{}]}, 1, "gh: Your token has not been granted the required scopes to execute this query.")
+            asked = json.loads(data)
+            return answer({"data": self.graphql(account, asked["query"], asked["variables"])})
         url = urllib.parse.urlsplit(path)
         query = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
         name, rest = re.fullmatch(r"repos/([^/]+/[^/]+)/?(.*)", url.path).groups()

@@ -219,6 +219,9 @@ export function issuePart(view, t, card) {
     parts.push(box(t, t.working, [head(t.working, "More context came in the issue"), small(t, "The work was finished before it. Send the card back to have it worked in.", t.foreground),
       ...issue.context.filter((c) => c.note).map((c) => TextView.markdown(`kb-issue-more-${card.id}-${c.id}`, issueText(`**@${c.by}:** ${c.text}`)).selectable(true).raw_html(false))]));
   }
+  if (issue.status?.error) {
+    parts.push(box(t, t.working, [head(t.working, "Its Status in the GitHub Project didn't follow"), small(t, issue.status.error, t.foreground)]));
+  }
   if (issue.report?.error) {
     parts.push(box(t, t.blocked, [head(t.blocked, "The result isn't in the issue yet"), small(t, `${issue.report.error}. Every check tries it again.`, t.foreground),
       h_flex().child(button(t, { id: "kb-issue-again", label: "Try again", name: "refresh", run: (cx) => checkIssues(view, cx, true) }))]));

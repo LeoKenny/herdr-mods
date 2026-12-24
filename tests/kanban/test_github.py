@@ -365,6 +365,96 @@ class Untrusted(GitHubCase):
         self.assertEqual(text, "abc[31md")
 
 
+class Status(GitHubCase):
+    """The Status in GitHub Projects follows the cards."""
+    ALL = ("Backlog", "Todo", "In progress", "In review", "Done")
+
+    def bring(self, count=1, **more):
+        self.link()
+        for _ in range(count):
+            self.github.issue(MINE)
+        self.check()
+
+    def move(self, column, card_id=1):
+        self.board("move", card_id, column, *(["--no-start"] if column == "executing" else []))
+        return self.report()
+
+    def writes(self):
+        return sum(1 for _, path, _ in self.github.asked if path == "graphql")
+
+    def test_it_follows_the_card_through_the_columns(self):
+        self.bring()
+        project = self.github.project(*self.ALL, items=[(MINE, 1)])
+        self.assertEqual((self.check(), project["items"][(MINE, 1)])[1], None, "coming in is no move")
+        for column, status in (("tasks", "Todo"), ("executing", "In progress"), ("stuck", "In progress"), ("review", "In review"), ("done", "Done"), ("ideas", "Backlog")):
+            self.move(column)
+            self.assertEqual(project["items"][(MINE, 1)], status, column)
+            self.assertEqual(self.reports, [], "telling GitHub starts nothing more")
+        self.assertEqual((self.card()["issue"]["status"]["due"], self.card()["issue"]["status"]["error"]), (None, None))
+
+    def test_what_somebody_set_on_github_stays_until_the_card_means_something_else(self):
+        self.bring()
+        project = self.github.project(*self.ALL, "Blocked", items=[(MINE, 1)])
+        self.move("executing")
+        project["items"][(MINE, 1)] = "Blocked"
+        self.assertFalse(self.move("stuck"))
+        self.check()
+        self.assertEqual((project["items"][(MINE, 1)], self.card()["column"]), ("Blocked", "stuck"))
+        self.move("review")
+        self.assertEqual(project["items"][(MINE, 1)], "In review")
+
+    def test_the_names_of_other_projects_and_those_that_are_missing(self):
+        self.bring()
+        ready = self.github.project("📋 Backlog", "🔖 Ready to go", "🏗 In progress", "✅ Done", items=[(MINE, 1)])
+        small = self.github.project("Todo", "In Progress", "Done", items=[(MINE, 1)])
+        none, over = self.github.project(items=[(MINE, 1)]), self.github.project(*self.ALL, items=[(MINE, 1)], closed=True)
+        for column, there in (("tasks", ("🔖 Ready to go", "Todo")), ("executing", ("🏗 In progress", "In Progress")), ("review", ("🏗 In progress", "In Progress")),
+                              ("done", ("✅ Done", "Done")), ("ideas", ("📋 Backlog", "Done"))):
+            self.move(column)
+            self.assertEqual((ready["items"][(MINE, 1)], small["items"][(MINE, 1)]), there, column)
+        self.assertEqual((none["items"][(MINE, 1)], over["items"][(MINE, 1)], self.card()["issue"]["status"]["error"]), (None, None, None))
+
+    def test_several_cards_make_one_state(self):
+        for columns, state in ((["ideas", "ideas"], "Backlog"), (["ideas", "tasks"], "Todo"), (["tasks", "executing"], "In progress"), (["tasks", "review"], "In progress"),
+                               (["review", "review"], "In review"), (["done", "review"], "In review"), (["done", "tasks"], "In progress"), (["done", "ideas"], "In progress"),
+                               (["stuck", "review"], "In progress"), (["done", "done"], "Done"), (["done"], "Done")):
+            self.assertEqual(kanban.status_of(columns), state, columns)
+
+    def test_an_account_that_may_is_used_and_an_issue_in_no_project_is_fine(self):
+        self.bring(2)
+        project = self.github.project(*self.ALL, items=[(MINE, 1)], can=("work",))
+        self.move("tasks")
+        self.move("tasks", 2)
+        self.assertEqual((project["items"], self.card(2)["issue"]["status"]["error"]), ({(MINE, 1): "Todo"}, None))
+
+    def test_a_project_that_nobody_here_may_change_is_named_and_the_others_follow(self):
+        self.bring()
+        self.github.project(*self.ALL, items=[(MINE, 1)], can=())
+        project = self.github.project(*self.ALL, items=[(MINE, 1)])
+        self.move("tasks")
+        self.assertIn("may change the project Project 1", self.card()["issue"]["status"]["error"])
+        self.assertEqual((project["items"][(MINE, 1)], self.card()["column"]), ("Todo", "tasks"))
+
+    def test_a_failure_is_tried_again_but_not_a_missing_scope(self):
+        self.bring()
+        project = self.github.project(*self.ALL, items=[(MINE, 1)])
+        self.github.down = 502
+        self.move("tasks")
+        self.assertIn("502", self.card()["issue"]["status"]["error"])
+        self.github.down = None
+        self.check()
+        self.assertEqual((project["items"][(MINE, 1)], self.card()["issue"]["status"]["error"]), ("Todo", None))
+        self.github.unscoped = {"me", "work"}
+        self.move("executing")
+        self.assertIn("gh auth refresh -s project", self.card()["issue"]["status"]["error"])
+        asked = self.writes()
+        self.check()
+        self.assertEqual(self.writes(), asked)
+        self.github.unscoped = {"me"}
+        self.move("review")
+        self.assertEqual((project["items"][(MINE, 1)], self.card()["issue"]["status"]["error"]), ("In review", None))
+
+
 class Done(GitHubCase):
     def bring(self, private=False):
         self.link()
