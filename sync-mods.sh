@@ -7,9 +7,12 @@
 #   --dry-run      show what would change, copy nothing
 #   --watch [N]    keep syncing, every N seconds (default 2), for live editing
 #
-# Only mods that are in mods/ are touched. In those, what is made per machine is left alone (see
+# Only mods that are in mods/ (folders with mod.json) are touched. In those, what is made per machine is left alone (see
 # EXCLUDES: generated type files, the herdr-nvim app build and wrapper, backups, hidden files); any
 # other file the repo doesn't have is deleted.
+#
+# An installed mod that the repo once had (its git history) and no longer has, because it was removed
+# or renamed, is listed after the sync and never deleted. Without git there is no such list.
 
 set -euo pipefail
 
@@ -26,7 +29,7 @@ while [ $# -gt 0 ]; do
     --watch)
       WATCH=1; shift
       if [[ "${1:-}" =~ ^[0-9]+$ ]]; then INTERVAL="$1"; shift; fi ;;
-    -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^$/{/^#/p;}' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
@@ -49,6 +52,9 @@ sync_once() {
   local src name dst out own
   [ "${#DRY[@]}" -gt 0 ] || mkdir -p "$HOME_DIR/mods"
   for src in "$ROOT"/mods/*/; do
+    # Without mod.json it is no mod: git leaves a removed one's folder behind when an ignored file is
+    # in it, and syncing that would empty the installed mod.
+    [ -f "${src}mod.json" ] || continue
     name="$(basename "$src")"
     dst="$HOME_DIR/mods/$name"
     own=()
@@ -62,19 +68,47 @@ sync_once() {
   done
 }
 
+# The folders of installed mods that the repo once had and no longer has, one a line. A mod is a
+# folder with mod.json; the history tells these from Herdr's own mods and mods from elsewhere.
+# Prints nothing without git or outside a git repository.
+removed_mods() {
+  local name
+  git -C "$ROOT" log --full-history --no-renames --diff-filter=A --relative --format= --name-only -z -- mods 2>/dev/null |
+    tr '\0' '\n' | cut -d/ -f2 | sort -u |
+    while IFS= read -r name; do
+      if [ -n "$name" ] && [ ! -f "$ROOT/mods/$name/mod.json" ] && [ -f "$HOME_DIR/mods/$name/mod.json" ]; then
+        printf '  %s\n' "$HOME_DIR/mods/$name"
+      fi
+    done || true
+}
+
+report_removed() {
+  [ -n "$1" ] || return 0
+  echo "the repo no longer has these mods, but they are still installed:"
+  printf '%s\n' "$1"
+  echo "delete the folders if you don't want them"
+}
+
 if [ "$WATCH" -eq 1 ]; then
   trap 'echo; echo "sync stopped"; exit 0' INT TERM
   echo "watching $ROOT/mods -> $HOME_DIR/mods every ${INTERVAL}s (Ctrl+C to stop)"
+  listed=""
   while true; do
     changes="$(sync_once)"
     if [ -n "$changes" ]; then
       echo "$(date '+%H:%M:%S') changed:"
       printf '%s\n' "$changes"
     fi
+    gone="$(removed_mods)"
+    if [ "$gone" != "$listed" ]; then
+      report_removed "$gone"
+      listed="$gone"
+    fi
     sleep "$INTERVAL"
   done
 else
   echo "syncing $ROOT/mods -> $HOME_DIR/mods${DRY:+ (dry run)}"
   sync_once
+  report_removed "$(removed_mods)"
   echo "done"
 fi

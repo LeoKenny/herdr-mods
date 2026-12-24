@@ -12,7 +12,7 @@ My [Herdr](https://herdr.dev) mods, shared by every machine I run Herdr on.
 | `upstream/` | an untouched copy of an upstream project, with `update.sh` to bring in a newer one |
 | `.claude-plugin/marketplace.json` | lets Claude Code install `session-bar`'s plugin from this repo |
 | `tests/<name>/` | the tests of a mod (Node `node:test` or Python `unittest`) |
-| `tests/sync-mods/` | checks what `sync-mods.sh` copies, deletes and leaves alone |
+| `tests/sync-mods/` | checks what `sync-mods.sh` copies, deletes and leaves alone, and which removed mods it lists |
 | `tests/smoke/` | checks every mod: `mod.json` is valid and every JavaScript file parses |
 | `tests/support/` | the loader the Node tests use to run a mod's pure functions without Herdr, and the sandbox the installer tests run in |
 | `sync-mods.sh` | copies `mods/` into Herdr's mods folder on this machine |
@@ -106,3 +106,9 @@ What is still not verified or not done:
 `sync-mods.sh` copies `mods/` into Herdr's mods folder on this machine, and it leaves the
 per-machine herdr-nvim files alone. The mods are copied, not linked, because Herdr does not reload
 a mod it reaches through a symlink.
+
+A mod that is removed or renamed in the repo stays installed and goes on running. After the sync,
+`sync-mods.sh` lists the folders of those mods (`--watch` again only when the list changes) and never
+deletes them: delete the ones you don't want. A folder in `mods/` without `mod.json` is not synced. It finds them in the repo's git history, so Herdr's own
+mods and mods from elsewhere are not listed. Without git there is no list, and in a shallow clone it
+can be incomplete.
