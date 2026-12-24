@@ -89,17 +89,46 @@ class Linking(GitHubCase):
                          [(True, "all", "button", "me", []), (False, "assigned", "button", "me", [])])
 
     def test_settings_when_linking_and_later(self):
-        self.link(MINE, "--import", "label:to do", "--chat", "auto", "--users", "@bob, alice,bob", "--approve", "users")
+        self.link(MINE, "--import", "label:to do", "--chat", "auto", "--hears", "users:@bob, alice,bob", "--approve", "users:carol")
         link = self.one()
         self.assertEqual((link["rule"], link["label"], link["chat"], link["users"], link["approve"]), ("label", "to do", "auto", ["bob", "alice"], "users"))
-        self.board("github", "set", MINE, "--import", "all", "--users", "")
+        self.board("github", "set", MINE, "--import", "all", "--hears", "me")
         link = self.one()
-        self.assertEqual((link["rule"], link["label"], link["chat"], link["users"], link["approve"]), ("all", None, "auto", [], "users"))
+        self.assertEqual((link["rule"], link["label"], link["chat"], link["hears"], link["approve"]), ("all", None, "auto", "me", "users"))
+        self.board("github", "set", MINE, "--hears", "users", "--approve", "users:")
+        link = self.one()
+        self.assertEqual((link["hears"], link["users"], link["approve"]), ("users", ["bob", "alice"], "me"), "the names stay; nobody named is only you")
+
+    def test_whom_claude_hears_at_first(self):
+        self.github.repo("me/private", private=True)
+        self.link(MINE)
+        self.link("me/private")
+        self.assertEqual([(x["opens"], x["hears"], x["approve"]) for x in self.board("github")["links"]], [("me", "me", "me"), ("me", "all", "me")])
+
+    def test_everyone_in_a_private_repo_isnt_everyone_on_github_once_it_is_public(self):
+        hub = kanban.GitHub()
+        carol = {"login": "carol", "type": "User"}
+        self.github.repos[MINE]["private"] = True
+        self.link(MINE, "--hears", "all", "--opens", "all")
+        for private, setting, heard in ((True, None, True), (False, None, False), (False, "all", True), (True, None, True), (False, None, True)):
+            self.github.repos[MINE]["private"] = private
+            self.check()
+            if setting:
+                self.board("github", "set", MINE, "--hears", setting)
+            self.assertEqual((hub.may(self.one(), "hears", carol), hub.may(self.one(), "opens", carol)), (heard, private), (private, setting))
+
+    def test_a_link_of_before_each_setting_had_its_own_people(self):
+        old = {"chat": "auto", "users": ["bob"], "approve": "users"}
+        for private, more, now in ((False, old, ("users", ["bob"], "users", "users", ["bob"])), (True, old, ("all", ["bob"], "all", "users", ["bob"])),
+                                   (True, {"chat": "button", "users": [], "approve": "users"}, ("all", [], "me", "me", [])), (False, {"chat": "button", "users": [], "approve": "me"}, ("me", [], "me", "me", []))):
+            link = {"repo": MINE, "private": private, **more}
+            kanban.settle_link(link)
+            self.assertEqual(tuple(link[k] for k in ("hears", "users", "opens", "approve", "approvers")), now)
 
     def test_wrong_ones_are_refused(self):
         for given, code in (("nothing", "bad-repo"), ("a/b/c", "bad-repo"), ("me/none", "no-repo"), (self.plain, "no-repo"), ("/no/such", "no-folder")):
             self.assertEqual(self.link(given, ok=False)["error"]["code"], code, given)
-        for setting, code in ((("--import", "label:"), "bad-rule"), (("--import", "mine"), "bad-rule"), (("--users", "a b"), "bad-user")):
+        for setting, code in ((("--import", "label:"), "bad-rule"), (("--import", "mine"), "bad-rule"), (("--hears", "users:a b"), "bad-user"), (("--hears", "bob"), "bad-who"), (("--approve", "all"), "bad-who"), (("--opens", "me:bob"), "bad-who")):
             self.assertEqual(self.link(MINE, *setting, ok=False)["error"]["code"], code)
         self.link("Me/App")
         self.assertEqual(self.one()["repo"], MINE)

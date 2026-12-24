@@ -36,8 +36,12 @@ class FakeGitHub:
     def comment(self, repo, number, by, body, kind="User"):
         self.clock += 1
         comments = self.repos[repo]["comments"].setdefault(number, [])
-        comments.append({"id": 1000 + self.clock, "user": {"login": by, "type": kind}, "body": body, "created_at": self.at()})
+        at = self.at()
+        comments.append({"id": 1000 + self.clock, "user": {"login": by, "type": kind}, "body": body, "created_at": at, "updated_at": at})
         return comments[-1]
+
+    def edit(self, comment, body):
+        comment.update({"body": body, "updated_at": self.at()})
 
     def comments(self, repo, number=1):
         return self.repos[repo]["comments"].get(number, [])

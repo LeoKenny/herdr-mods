@@ -4,7 +4,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, TextView } from "gpui-base";
 import { notify } from "herdr";
-import { args, ago, address, checkDue, folderName, issueName, issueText, chatState, chatSays, hearsOf } from "./board.js";
+import { args, ago, address, checkDue, folderName, issueName, issueText, chatSays, hearsOf, peopleOf } from "./board.js";
 import { kanban, change } from "./store.js";
 import { icon, iconButton, button, dialog, field, tint } from "./ui.js";
 
@@ -80,14 +80,15 @@ function link(view, text, cx) {
 
 const set = (view, l, settings, cx) => view.change(args.setRepo(l.repo, settings), cx);
 
-// The label, or the users, being typed for a link.
+// The label, or the people of a setting, being typed for a link.
 function startEdit(view, l, kind, value, cx) {
   stopEdit(view);
   const state = InputState.new({ value, placeholder: kind === "label" ? "Name of the label" : "GitHub names, with commas" });
   const save = (cx) => {
     const text = state.value().trim();
     stopEdit(view);
-    if (kind === "users" || text) set(view, l, kind === "label" ? { import: `label:${text}` } : { users: text }, cx);
+    if (kind !== "label") set(view, l, { [kind]: `users:${text}` }, cx); // nobody named: only the user
+    else if (text) set(view, l, { import: `label:${text}` }, cx);
     cx.notify();
   };
   state.on("submit", (_e, cx) => save(cx));
@@ -106,7 +107,19 @@ function repo(view, t, l) {
   const pick = (key, label, on, tip, run) => button(t, { id: `kb-gh-${id}-${key}`, label, on, tip, color: t.accent, run });
   const typed = () => field(t).h(26).w(260).border_color(t.accent).child(Input.new(edit.state).flex_1().h_full());
   const save = () => button(t, { id: `kb-gh-${id}-save`, label: "Save", solid: true, run: (cx) => edit.save(cx) });
-  const label = edit?.kind === "label", users = edit?.kind === "users";
+  const label = edit?.kind === "label";
+  // Whose word counts: only the user's, that of the people they name, or everyone's.
+  const people = (what, me, all, tips) => {
+    const { rule, names } = peopleOf(l, what), typing = edit?.kind === what;
+    return [
+      pick(`${what}-me`, me, !typing && rule === "me", tips[0], (cx) => set(view, l, { [what]: "me" }, cx)),
+      typing ? typed() : pick(`${what}-users`, rule === "users" ? names.map((u) => `@${u}`).join(", ") : "Selected people", rule === "users", tips[1],
+        (cx) => startEdit(view, l, what, names.join(", "), cx)),
+      typing && save(),
+      all && pick(`${what}-all`, all, !typing && rule === "all", tips[2], (cx) => set(view, l, { [what]: "all" }, cx)),
+    ];
+  };
+  const anyone = !l.private && (peopleOf(l, "hears").rule === "all" || (l.chat === "auto" && peopleOf(l, "opens").rule === "all"));
   return v_flex().id(`kb-gh-${id}`).flex_none().p(12).gap(8).rounded(9).border_1().border_color(l.error ? tint(t.blocked, "66") : t.border)
     .child(h_flex().gap(8).items_center().child(icon("issue", 14, t.accent)).child(div().font_semibold().child(l.repo))
       .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
@@ -123,13 +136,15 @@ function repo(view, t, l) {
       label && save()))
     .child(row("Chat starts",
       pick("button", "By my button", l.chat === "button", "Plan in the issue, on a card", (cx) => set(view, l, { chat: "button" }, cx)),
-      pick("auto", "By itself for new issues", l.chat === "auto", "For issues opened after you linked the repo, by people Claude hears", (cx) => set(view, l, { chat: "auto" }, cx))))
-    .child(row("Claude hears", l.private ? div().pt(5).text_size(12).child("Everyone who can comment in this private repo") : null,
-      !l.private && (users ? typed() : pick("users", hearsOf(l).replace(/^./, (c) => c.toUpperCase()), false, "The repo is public, so only you and the people you name reach Claude", (cx) => startEdit(view, l, "users", l.users.join(", "), cx))),
-      users && save()))
-    .child(row("Who agrees",
-      pick("me", "Only me", l.approve === "me", "Planned cards wait in Ideas, marked ready, until you agree here or in the issue", (cx) => set(view, l, { approve: "me" }, cx)),
-      pick("anyone", "Whoever Claude hears", l.approve === "users", "Their \"I agree\" in the issue moves the cards to Tasks", (cx) => set(view, l, { approve: "users" }, cx))));
+      pick("auto", "Automatically", l.chat === "auto", "For issues that are opened after you linked the repo", (cx) => set(view, l, { chat: "auto" }, cx))))
+    .when(l.chat === "auto", (el) => el.child(row("For issues by", ...people("opens", "Me", "All",
+      ["New issues that you open", "New issues of you and the people you name", "Every new issue, whoever opens it"]))))
+    .child(row("Claude hears", ...people("hears", "Only me", "Everyone",
+      ["Your comments, and those of the people who agree", "Your comments, and those of the people you name", "The comments of everyone who can write there"])))
+    .child(row("Who agrees", ...people("approve", "Only me", null,
+      ["Only your \"I agree\" moves the planned cards to Tasks. Later, only your answers and \"add more context\" count",
+        "The same goes for the people you name. Claude hears them, too"])))
+    .when(anyone, (el) => el.child(small(t, "This repo is public: anyone on GitHub can have Claude work on what they write, which uses up your limits.", t.working)));
 }
 
 export function githubDialog(view, t) {
@@ -139,7 +154,7 @@ export function githubDialog(view, t) {
   return dialog(t, "kb-github", 640, [
     v_flex().gap(2).child(div().text_size(15).font_semibold().child("GitHub issues"))
       .child(small(t, "Open issues of these repos come in as cards in Ideas. What changes on GitHub later only flags the card.")),
-    ...(links.length ? [v_flex().id("kb-github-links").gap(8).max_h(400).overflow_y_scroll().children(links.map((l) => repo(view, t, l)))] : []),
+    ...(links.length ? [v_flex().id("kb-github-links").gap(8).max_h(460).overflow_y_scroll().children(links.map((l) => repo(view, t, l)))] : []),
     v_flex().flex_none().gap(6)
       .child(h_flex().gap(8).items_center()
         .child(field(t).h(32).flex_1().child(Input.new(g.add).flex_1().h_full()))
@@ -197,11 +212,18 @@ export function issuePart(view, t, card) {
       small(t, `${agreed ? `${agreed} agreed. ` : "It is posted in the issue. "}Move the card to Tasks to agree, or comment "I agree" there.`, t.foreground)]));
   }
   if (card.chat?.error && card.column === "ideas") parts.push(box(t, t.blocked, [head(t.blocked, "The chat in the issue"), small(t, card.chat.error, t.foreground)]));
+  if (issue.question?.error) {
+    parts.push(box(t, t.blocked, [head(t.blocked, "The question isn't in the issue yet"), small(t, `${issue.question.error}. Every check tries it again. You can also answer it in the session.`, t.foreground)]));
+  }
+  if (issue.more && card.column === "review") {
+    parts.push(box(t, t.working, [head(t.working, "More context came in the issue"), small(t, "The work was finished before it. Send the card back to have it worked in.", t.foreground),
+      ...issue.context.filter((c) => c.note).map((c) => TextView.markdown(`kb-issue-more-${card.id}-${c.id}`, issueText(`**@${c.by}:** ${c.text}`)).selectable(true).raw_html(false))]));
+  }
   if (issue.report?.error) {
     parts.push(box(t, t.blocked, [head(t.blocked, "The result isn't in the issue yet"), small(t, `${issue.report.error}. Every check tries it again.`, t.foreground),
       h_flex().child(button(t, { id: "kb-issue-again", label: "Try again", name: "refresh", run: (cx) => checkIssues(view, cx, true) }))]));
   }
-  if (issue.lead && card.column === "ideas" && link) parts.push(chat(view, t, card, link));
+  if (issue.lead && link && (card.column === "ideas" || view.chatState(card))) parts.push(chat(view, t, card, link));
   if (card.column === "review" && link) parts.push(small(t, `Accept posts the result below as a comment in this ${link.private ? "private" : "public"} repo.`));
   if (issue.lead && issue.text) {
     parts.push(v_flex().flex_none().p(10).gap(4).rounded(8).border_1().border_color(t.border)
@@ -221,5 +243,5 @@ function chat(view, t, card, link) {
       .when(!state, (el) => el.child(start("Plan in the issue", false)))
       .when(state === "closed", (el) => el.child(start("Open it again", false))))
     .child(small(t, state ? "A new reply reaches it by itself, also when its tab is closed."
-      : `Claude asks its questions in the issue's comments and posts the plan there. It hears ${link.private ? "everyone who can comment" : hearsOf(link)}, can read the repo's code and nothing else.`));
+      : `Claude asks its questions in the issue's comments and posts the plan there. It hears ${hearsOf(link)}, can read the repo's code and nothing else.`));
 }

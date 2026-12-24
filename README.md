@@ -94,7 +94,8 @@ What is still not verified or not done:
   reaches outside the project, and the work starting with the model and effort of its card. A board of another machine was tried with a stand-in for Claude only,
   and the Kanban agent's chat not at all there.
 - **`kanban` with the real GitHub** was tried once from start to end on a private repo with two accounts. Not tried: a public
-  repo with strangers (only tested with a stand-in), a card from an issue in its container (secure is its default), and a board of another machine.
+  repo with strangers (only tested with a stand-in), a card from an issue in its container (secure is its default), questions of the work and
+  "add more context" in an issue, and a board of another machine.
   A secure card was tried with the real Claude and Docker on a git project and a plain folder: work, Review, a conflict,
   combining, Accept and clean-up. An image of a project's own was built and run, without a session. Not tried: a secure card on another machine.
 - **`upstream/update.sh`** is tested against a local stand-in for upstream, not GitHub.

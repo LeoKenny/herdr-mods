@@ -233,11 +233,13 @@ Each link has its own settings:
 | Setting | Choices |
 |---|---|
 | Comes in | all open issues (the default for your own repos), those assigned to you (the default for others), or those with a label |
-| Chat starts | by your button (the default), or by itself for issues opened after you linked the repo, by people Claude hears |
-| Claude hears | in a private repo everyone who can comment, except bots; in a public one you and the people you name |
-| Who agrees | only you (the default), or whoever Claude hears |
+| Chat starts | by your button (the default), or automatically for issues opened after you linked the repo: yours, those of you and the people you name, or all |
+| Claude hears | only you (the default in a public repo), you and the people you name, or everyone who can comment (the default in a private one) |
+| Who agrees | only you (the default), or you and the people you name |
 
-"You" is any `gh` account that is logged in on the machine.
+"You" is any `gh` account that is logged in on the machine. Each setting has its own list of people: click **Selected people** and type their
+GitHub names, with commas. Those who agree are always heard, bots never. In a public repo, "everyone" means anyone on GitHub, and what they write
+uses up your limits. When a private repo becomes public, "everyone" falls back to the people you named, until you choose it again.
 
 - **Issues come in** once, as cards in Ideas; pull requests don't. GitHub is asked every 3 minutes while a board is
   open in Herdr, every minute while a chat waits for replies, and by **Check now**. A deleted card's issue doesn't come
@@ -252,17 +254,26 @@ Each link has its own settings:
   like any other.
 
 **Plan in the issue** (in the open card) has Claude plan it with the people there. It asks its questions in the issue's
-comments, writes the plan as one card or several, and posts it. "I agree", as a comment of its own, accepts the plan: by you, or
-where you chose so by anyone Claude hears, it moves the cards to Tasks. Otherwise they wait in Ideas, marked "Plan ready". You can
-also just move them. A new reply reaches the chat by itself, also when its tab is closed.
+comments, writes the plan as one card or several, and posts it. "I agree", as a comment of its own by somebody who may
+agree, moves the cards to Tasks. Until then they wait in Ideas, marked "Plan ready". You can also just move them. A new reply reaches the chat by
+itself, also when its tab is closed. Where people want different things, what those who agree say counts.
+
+**After "I agree"** the work goes by what was written before it. Later comments don't reach Claude, except for:
+
+- **"Add more context"**, at the start of a comment by somebody who may agree. Then everything counts that the people Claude hears wrote up to there. A card that is
+  worked on goes on with it, one in Review stays there and shows it, and cards that haven't begun go back to Ideas: Claude plans them again, and they need a new "I agree".
+- **Answers to a question.** When the work needs to know something, Claude asks in the issue and the card waits in Stuck. Only an answer by somebody
+  who may agree counts, and the session goes on with it by itself. You can also just answer in the session.
+
+An edited comment is neither an "I agree" nor an "add more context", because whoever can write to a repo can change the comments of others there. Nor does
+a comment count that was changed after the one that let it in.
 
 - The chat is a session in a tab of the space. It can read the issue, and the repo's code as it is on GitHub's default
   branch; comment; and write the cards of that issue. It has no shell, no files, no web and none of your Claude settings.
-- In a public repo, a comment by someone you didn't name never reaches Claude, nor what they edit into their issue later. When you
-  start the chat on a stranger's issue, Claude reads its text as it is on the card.
+- A comment by someone Claude doesn't hear never reaches it, nor what they edit into their issue later. When the chat
+  starts on the issue of such a person, Claude reads its text as it is on the card.
 - Its comments say that they are from Claude. After three without an answer it stops.
-- It starts with the model and effort of **Sessions > Planning**. Once the plan is agreed on the chat is over: its tab
-  closes, and later comments don't reach it.
+- It starts with the model and effort of **Sessions > Planning**. Its tab closes once the plan is agreed on.
 
 **Accept** posts the card's result as a comment in the issue, without paths of this computer, and closes the issue once every card
 made from it is Done. If GitHub refuses, the card is Done all the same: it shows why, and every check tries again. A card
@@ -366,6 +377,7 @@ and how to write on it. Its session takes it as far as Review. Only you accept, 
 | `kanban edit --full`, `kanban edit --lean` | have the card's sessions start with the full setup, or lean again |
 | `kanban simple`, `kanban not-simple REASON` | end the first session of "Just do it": the work can start, or the card goes back to Ideas |
 | `kanban needs add N [--review]`, `kanban needs rm N` | make its card wait for card N until it is Done, or already in Review; `kanban needs` lists the numbers |
+| `kanban ask "QUESTION"` | ask in the GitHub issue that its card was planned in; the card waits in Stuck for the answer |
 | `kanban idea "TITLE"` | file other work it found in Ideas, also without a card: then on the board of its terminal's space. The /idea skill does this (see below) |
 | `kanban ideas` | see the titles of the open cards, so that nothing is filed twice |
 | `kanban session-text` | read its own conversation as text, for the /idea skill |

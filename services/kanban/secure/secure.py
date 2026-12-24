@@ -39,7 +39,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 IMAGE = "herdr-kanban"
 SPARE = 2 << 30          # bytes that stay free on the disk
 SYSTEM = ("/bin", "/boot", "/dev", "/etc", "/kanban", "/lib", "/lib64", "/proc", "/root", "/run", "/sbin", "/sys", "/usr", "/var")
-AGENT_COMMANDS = ("show", "edit", "step", "needs", "idea", "ideas", "session-text", "simple", "not-simple", "agree", "start",
+AGENT_COMMANDS = ("show", "edit", "step", "needs", "idea", "ideas", "session-text", "simple", "not-simple", "agree", "start", "ask",
                   "stuck", "review", "done", "hook")
 LOGIN = "Run `kanban secure-login` in a terminal"
 

@@ -278,7 +278,8 @@ The fields of `github`, `issue` and `chat` are explained at the top of the GitHu
 - **One check at a time** for a board (`one_check()`, a lock on `.github-<space>`). It talks to GitHub without the board's
   lock, and takes that only to save. The first check reads all open issues, later ones what changed since (`since`, ten minutes
   back, as clocks differ); a new rule reads all again.
-- **Who is heard** is `GitHub.hears()` and nothing else. `comments_of()` is the only way from comments to Claude, to `told` and to
+- **Whose word counts** is `GitHub.may()` with one of the settings in `WHO`; `hears()` is "hears" or "approve". Read a setting with `who()`, never from the link: "all" that was
+  chosen for a private repo doesn't count in a public one (`anyone`). `peopleOf()` in `board.js` is the same for the dialog, and a test compares them. `comments_of()` is the only way from comments to Claude, to `told` and to
   an agreement. Never pass a comment on by another way, not even its author's name.
 - **The chat is not the card's `session`.** The board starts and resumes those with all tools. It is in `chat`, and in `sessions`
   with the role `chat`, so that it can be erased. `chat_argv()` has its limits: `--tools=` (no tools of Claude Code),
@@ -293,6 +294,11 @@ The fields of `github`, `issue` and `chat` are explained at the top of the GitHu
   files in it that aren't on GitHub, such as `.env`. `code()` checks that the folder is still that repo.
 - Claude Code tells every session the user's email address. `public_text()` takes it out of what is posted, with paths, calls to people who aren't
   in the issue, and pictures (their address could carry something out of a private repo). In a result `#7` is a card, so it is kept from linking.
+- **After the agreement** `chat.cut` is the last comment that counts. `more_context()` moves it, `take_answers()` takes answers to `question`, and both only ever pass on what
+  `counted()` or `decides` lets through. `more` on a card means that its session has to be told; `tell_news()` does it once, as each failed start would leave a tab behind.
+- **`kanban ask`** only saves the question; `send_questions()` posts it from the detached process or the next check. While it waits, the hook leaves the card in Stuck
+  until somebody writes to the session. In the container it works because `ask` is in `AGENT_COMMANDS` of `secure.py`.
+- **Planning again** touches only cards in Ideas. `chat.fixed` has the others as Claude last read them; when that changed, `post_plan` is refused, or a part would be there twice.
 - **Secure from the start**: `import_issue()` sets `secure`, and `write_plan()` copies it, with `folders`, from the card that came in to those it adds. A
   new plan leaves the switch of the cards that are there. The chat itself isn't in the container: it has no tools that would need one.
 - **The agreement** is found by `agrees()` in the command, never by Claude, and only after the comment with the plan. Claude's own comments start with

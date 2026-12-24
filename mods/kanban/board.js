@@ -461,21 +461,40 @@ export const called = (card) => (card.issue?.untrusted && card.title === card.is
 // Text from GitHub as it is drawn: a picture is only a link, so that looking at the card fetches nothing.
 export const issueText = (text) => text.replace(/!(?=\[)/g, "");
 
-// Whose comments Claude hears in a public repo.
-export const hearsOf = (link) => (link.users.length ? `you, ${link.users.map((u) => `@${u}`).join(", ")}` : "only you");
+// Whose word counts for a setting of a link: { rule: "me", "users" or "all", names }. The command has the same: WHO, who() and settle_link().
+const NAMES = { opens: "openers", hears: "users", approve: "approvers" };
+export function peopleOf(link, what) {
+  const names = link[NAMES[what]] ?? link.users ?? [];
+  if (!link.hears) { // a link of before each setting had its own people; the next check writes them
+    const heard = link.private ? "all" : names.length ? "users" : "me";
+    return { rule: what === "hears" || (what === "opens" && link.chat === "auto") ? heard : what === "approve" && link.approve === "users" && names.length ? "users" : "me", names };
+  }
+  return { rule: link[what] === "all" && !link.private && !link.anyone.includes(what) ? "users" : link[what], names };
+}
 
-// Whether GitHub is to be asked again: every few minutes, and more often while a chat waits for replies.
+// Whose comments Claude hears: also those of the people who may agree.
+export function hearsOf(link) {
+  const hears = peopleOf(link, "hears"), agree = peopleOf(link, "approve");
+  if (hears.rule === "all") return "everyone who can comment";
+  const names = [...new Set([hears, agree].flatMap((p) => (p.rule === "users" ? p.names : [])))];
+  return names.length ? `you, ${names.map((u) => `@${u}`).join(", ")}` : "only you";
+}
+
+// Whether a chat plans the card's issue. The card that came in can be worked on already while the rest is planned again.
+const talks = (card) => !!card.chat && !card.chat.ended && (card.column === "ideas" || !!card.chat.again);
+
+// Whether GitHub is to be asked again: every few minutes, and more often while a chat waits for replies or the work for an answer.
 const CHECK_EVERY = 180_000, TALK_EVERY = 60_000;
 export function checkDue(board, now = Date.now()) {
   const links = board?.github?.links ?? [];
   if (!links.length) return false;
-  const talks = board.cards.some((c) => c.column === "ideas" && c.chat && !c.chat.ended);
-  return now - Math.min(...links.map((l) => Date.parse(l.checked) || 0)) > (talks ? TALK_EVERY : CHECK_EVERY);
+  const soon = board.cards.some((c) => talks(c) || c.issue?.question);
+  return now - Math.min(...links.map((l) => Date.parse(l.checked) || 0)) > (soon ? TALK_EVERY : CHECK_EVERY);
 }
 
 // How the chat in the issue of a card is doing: null without one, or once it is over.
 export const chatState = (card, space, agents, terminals, now) =>
-  (card.column === "ideas" && card.chat && !card.chat.ended ? (card.chat.wanted ? "starting" : linkState(card.chat, space, agents, terminals, now)) : null);
+  (talks(card) ? (card.chat.wanted ? "starting" : linkState(card.chat, space, agents, terminals, now)) : null);
 
 // The same in words. Closed or not, it goes on when somebody replies.
 export function chatSays(card, state) {
@@ -492,6 +511,8 @@ export function issueNotes(card) {
   if (card.column === "done") return issue.report?.error ? [{ text: "The result isn't in the issue yet", color: STATES.blocked.color }] : notes;
   if (issue.closed) notes.push({ text: "Closed on GitHub", color: STATES.working.color });
   if (issue.edited) notes.push({ text: "Edited on GitHub", color: STATES.working.color });
+  if (issue.question?.error) notes.push({ text: "The question isn't in the issue yet", color: STATES.blocked.color });
+  if (issue.more && card.column === "review") notes.push({ text: "More context in the issue", color: STATES.working.color });
   if (card.column !== "ideas") return notes;
   if (issue.ready) notes.push({ text: issue.ready.agreed.length ? `Plan ready, @${issue.ready.agreed[0]} agreed` : "Plan ready", color: (t) => t.ansi2 });
   if (card.chat?.error) notes.push({ text: "The chat in the issue has a problem", color: STATES.blocked.color });
@@ -617,7 +638,8 @@ export function workTask(card, worktree) {
   return `${again ? "Go on with" : "Do"} card #${card.id} of my Kanban board, ${called(card)}. I moved it to Executing, so start now. `
     + "Run `kanban` to read it: what to do, the steps, and what I said if I sent it back. "
     + (worktree ? `Another card is being worked on in the same folder, so first create a git worktree named ${worktree} and work there. ` : "")
-    + "Tick each step when it is finished. " + ASK
+    + "Tick each step when it is finished. "
+    + (card.issue?.planned ? "If you have a question, ask it the way `kanban` says, never in plain text. " : ASK)
     + "When everything is finished and checked, say what you did and where to look."
     + (card.quick ? " End that message with a part \"What I decided\": the small choices, those written on the card and your own." : "");
 }

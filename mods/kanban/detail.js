@@ -277,7 +277,7 @@ function steps(view, t, card, color) {
 }
 
 function history(t, card) {
-  const who = (by) => ({ you: "by you", hook: "by itself", github: "by an agreement in the issue" })[by] ?? "by the agent";
+  const who = (by) => ({ you: "by you", hook: "by itself", github: "from the issue" })[by] ?? "by the agent";
   const line = (h) => {
     if (h.start) return div().text_size(11).text_color(t.dim).child(`${h.look ? "Claude looked into it" : "Started by itself"}, ${ago(h.at)}`);
     if (!h.from && h.by === "github") return div().text_size(11).text_color(t.dim).child(`Came from GitHub, ${ago(h.at)}`);
