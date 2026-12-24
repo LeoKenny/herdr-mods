@@ -94,7 +94,7 @@ What is still not verified or not done:
   reaches outside the project, and the work starting with the model and effort of its card. A board of another machine was tried with a stand-in for Claude only,
   and the Kanban agent's chat not at all there.
   A secure card was tried with the real Claude and Docker on a git project and a plain folder: work, Review, a conflict,
-  combining, Accept and clean-up. Not tried: one on another machine, and one with a `.kanban/Dockerfile`.
+  combining, Accept and clean-up. An image of a project's own was built and run, without a session. Not tried: a secure card on another machine.
 - **`upstream/update.sh`** is tested against a local stand-in for upstream, not GitHub.
 - **Licences.** `filetree`, `file-icons` and the session-bar Claude plugin come from cybertron288's
   MIT repository (kept as MIT, with file-icons under Apache-2.0 because its marketplace notice says
