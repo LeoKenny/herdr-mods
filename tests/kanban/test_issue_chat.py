@@ -324,6 +324,15 @@ class Planning(ChatCase):
         self.assertEqual(self.titles(), ["A", "B"])
         self.assertEqual([[n["id"] for n in c["needs"]] for c in self.cards()], [[2], []], "no circle")
 
+    def test_the_cards_it_adds_are_as_secure_as_the_one_that_came_in(self):
+        self.bring()
+        self.board("edit", 1, "--folder", self.plain)
+        self.plan(PLAN, {**PLAN, "title": "Second"})
+        self.assertEqual([(c["secure"], c["folders"]) for c in self.cards()], [(True, [self.plain])] * 2)
+        self.board("edit", 1, "--no-secure")
+        self.plan(PLAN, {**PLAN, "title": "Second"}, {**PLAN, "title": "Third"})
+        self.assertEqual([c["secure"] for c in self.cards()], [False, True, False], "the switch of a card that is there stays")
+
     def test_a_plan_that_isnt_whole_changes_nothing(self):
         self.bring()
         for wrong in ({"steps": []}, {"model": "gpt"}, {"title": " "}, {"description": "x" * 20000}):

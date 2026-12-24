@@ -3960,6 +3960,7 @@ def import_issue(board, link, i, hub):
     card = add_card(board, "github", "issue")
     card["title"] = title  # not through title_arg(): a text that is just "-" would be read from standard input
     card["project"] = link["folder"] if link["folder"] and os.path.isdir(link["folder"]) else None
+    card["secure"] = sys.platform.startswith("linux")  # the default for work from GitHub; the user can switch it off. Elsewhere there are no secure cards
     card["issue"] = {
         "repo": link["repo"], "number": i["number"], "url": f"https://github.com/{link['repo']}/issues/{i['number']}",
         "author": author, "untrusted": not hub.mine(author), "opened": i.get("created_at"), "title": title, "text": clean_text(i.get("body")),
@@ -4469,6 +4470,7 @@ def write_plan(board, family, plan, link):
     while len(cards) < len(plan):
         new = add_card(board, "github", "issue", from_card=lead["id"])
         new["project"], new["issue"] = lead["project"], {**lead["issue"], "lead": False, "text": "", "edited": None, "report": None}
+        new["secure"], new["folders"] = lead["secure"], list(lead["folders"])  # as the user left them on the card that came in
         cards.append(new)
     for card, c in zip(cards, plan):
         notes = card["description"] if not card["issue"]["planned"] else (card["issue"].get("notes") or "")

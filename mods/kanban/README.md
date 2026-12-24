@@ -103,7 +103,7 @@ Kanban agent and all other sessions have everything.
 
 ## Secure cards
 
-**Secure**, the shield on each card in Ideas and Tasks and a button in the open card, protects your files from a mistake of an agent. The card's sessions run in a Docker
+**Secure**, the shield on each card in Ideas and Tasks and a button in the open card (on from the start for cards from GitHub issues), protects your files from a mistake of an agent. The card's sessions run in a Docker
 container, on copies of its folders. Your own files change only when you accept the card in Review. It is no
 protection against hostile code: the agent has the internet, and Accept brings back what it made.
 
@@ -246,6 +246,10 @@ Each link has its own settings:
   card as it is.
 - **What others wrote is not trusted.** Agents read it between marks, as data and not as instructions, without what is
   invisible on GitHub. A title that someone else wrote is in no message to a session. "Just do it" is off for their issues.
+- **Cards from issues are secure**, also from your own ones: their sessions run in Docker, on copies (see "Secure cards", also for
+  what to set up once). The shield turns it off for a card before its work begins. The cards that a plan adds take over
+  the switch of the card that came in. Without Docker or the tokens such a card doesn't start and says why. On macOS, which has no secure cards, they are
+  like any other.
 
 **Plan in the issue** (in the open card) has Claude plan it with the people there. It asks its questions in the issue's
 comments, writes the plan as one card or several, and posts it. "I agree", as a comment of its own, accepts the plan: by you, or

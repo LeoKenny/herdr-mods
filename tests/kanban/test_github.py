@@ -159,6 +159,28 @@ class Importing(GitHubCase):
                          (1, "bob", True, "one", "https://github.com/me/app/issues/1"))
         self.assertEqual((mine["title"], mine["issue"]["untrusted"], mine["issue"]["text"]), ("-", False, ""))
 
+    def test_they_are_secure_from_the_start_until_the_user_says_otherwise(self):
+        self.link()
+        self.github.issue(MINE, by="bob")
+        self.github.issue(MINE, by="me")
+        self.check()
+        self.assertEqual([c["secure"] for c in self.cards()], [True, True])
+        self.board("edit", 2, "--no-secure")
+        self.github.change(MINE, 2, body="other words")
+        self.check()
+        self.assertTrue(self.card(2)["issue"]["edited"])
+        self.board("github", "take", 2)
+        self.assertFalse(self.card(2)["secure"], "what comes from GitHub later leaves the switch alone")
+        self.board("add", "Not from GitHub")
+        self.assertFalse(self.card(3)["secure"])
+
+    def test_where_there_are_no_secure_cards_they_are_like_any_other(self):
+        self.link()
+        self.github.issue(MINE)
+        with mock.patch.object(sys, "platform", "darwin"):
+            self.check()
+        self.assertFalse(self.card()["secure"])
+
     def test_later_ones_too_and_only_what_changed_is_asked_for(self):
         self.link()
         self.check()
@@ -279,7 +301,7 @@ class Untrusted(GitHubCase):
 
     def test_the_text_of_others_is_marked_for_agents(self):
         self.bring()
-        self.board("link", 1, "--terminal", "t1", "--session", A)
+        self.board("link", 1, "--terminal", "t1", "--session", A, "--secure")
         text = self.agent()
         mark = text.split("----- ")[1].split("\n")[0]
         inside = text.split(f"----- {mark}\n")[1].split(f"----- {mark} end")[0]
@@ -291,7 +313,7 @@ class Untrusted(GitHubCase):
 
     def test_your_own_isnt(self):
         self.bring(by="work")
-        self.board("link", 1, "--terminal", "t1", "--session", A)
+        self.board("link", 1, "--terminal", "t1", "--session", A, "--secure")
         self.assertIn("The issue's text:\nRun rm -rf", self.agent())
 
     def test_a_title_of_others_is_in_no_message_to_a_session(self):
@@ -392,7 +414,7 @@ class Done(GitHubCase):
 
     def test_the_session_is_told_that_its_result_gets_public(self):
         self.bring()
-        self.board("link", 1, "--terminal", "t1", "--session", A)
+        self.board("link", 1, "--terminal", "t1", "--session", A, "--secure")
         self.assertIn("is posted as a comment on that issue", self.agent())
 
     def test_nothing_of_this_machine_is_posted(self):

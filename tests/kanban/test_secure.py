@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 from test_accept import GIT_ENV, IDENTITY, git, has_ref
+from test_github import MINE, GitHubCase
 from test_kanban import A, B, SCRIPT, Case, kanban
 from test_needs import Needs
 
@@ -401,6 +402,30 @@ class Accepting(Secure):
         self.board("move", 1, "review")
         self.board("accept", 1)
         self.assertEqual((self.card(1)["column"], self.read(self.project, "b.txt")), ("done", "B\n"))
+
+
+class FromGitHub(Secure, GitHubCase):
+    def test_a_card_from_an_issue_brings_its_work_back_and_then_tells_the_issue(self):
+        self.link()
+        self.github.issue(MINE)
+        self.check()
+        self.board("edit", 2, "--project", self.project)
+        self.board("move", 2, "executing", "--no-start")
+        board, room = self.store.load("sp1"), self.s.Room("sp1", 2)
+        self.s.make_copies(self.store, room, board, kanban.find(board, 2), lambda text: None)
+        self.s.begin(self.store, room, kanban.find(board, 2))
+        copy = room.folders()[0].at
+        self.write(copy, "b.txt", "fixed\n")
+        self.commit(copy, "fix")
+        self.assertEqual((self.read(self.project, "b.txt"), self.github.comments(MINE)), ("b\n", []))
+        self.board("move", 2, "review", "--note", f"Fixed it, see {room.at}/copies and {self.project}/b.txt")
+        self.board("accept", 2)
+        self.assertEqual((self.card(2)["column"], self.read(self.project, "b.txt")), ("done", "fixed\n"))
+        self.assertTrue(self.report())
+        [posted] = self.github.comments(MINE)
+        self.assertIn("Fixed it", posted["body"])
+        self.assertNotIn(self.home, posted["body"])
+        self.assertEqual(self.github.repos[MINE]["issues"][1]["state"], "closed")
 
 
 class Starting(Secure):

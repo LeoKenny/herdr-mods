@@ -293,6 +293,8 @@ The fields of `github`, `issue` and `chat` are explained at the top of the GitHu
   files in it that aren't on GitHub, such as `.env`. `code()` checks that the folder is still that repo.
 - Claude Code tells every session the user's email address. `public_text()` takes it out of what is posted, with paths, calls to people who aren't
   in the issue, and pictures (their address could carry something out of a private repo). In a result `#7` is a card, so it is kept from linking.
+- **Secure from the start**: `import_issue()` sets `secure`, and `write_plan()` copies it, with `folders`, from the card that came in to those it adds. A
+  new plan leaves the switch of the cards that are there. The chat itself isn't in the container: it has no tools that would need one.
 - **The agreement** is found by `agrees()` in the command, never by Claude, and only after the comment with the plan. Claude's own comments start with
   `MARK`, so it can't agree by itself. The mark in someone else's comment is another board's Claude: that isn't heard, or the two would answer each other without end.
 - **Done**: `move_card()` writes `issue.report`, and `Store.save()` starts `kanban report SPACE`, so Accept doesn't wait for GitHub. `tried` is
