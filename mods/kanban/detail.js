@@ -5,6 +5,7 @@ import { v_flex, h_flex, Input, Textarea, TextView } from "gpui-base";
 import { terminals, panes } from "herdr";
 import { COLUMNS, STATES, SETUP, BY_TASK, setupText, stateOn, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, fromLine, hasSessions, canDeleteSessions, helperTree } from "./board.js";
 import { needsPart } from "./needs.js";
+import { securePart } from "./secure.js";
 import { setupChip, runningList } from "./start.js";
 import { setupOf } from "./session.js";
 import { icon, iconButton, button, bar, field, tint } from "./ui.js";
@@ -46,10 +47,12 @@ export function detail(view, t, card, width) {
         .when(!!card.feedback, (el) => el.child(box(t, t.working, "You sent it back", `kb-feedback-${card.id}`, card.feedback)))
         .when(!!card.merging, (el) => el.child(box(t, t.working, "Accepted, not merged yet", `kb-merging-${card.id}`, card.merging)))
         .when(!!card.result, (el) => el.child(box(t, t.ansi6, "Result", `kb-result-${card.id}`, card.result)))
+        .when(!!card.redo, (el) => el.child(box(t, t.working, "Accepted, not brought back yet", `kb-redo-${card.id}`, card.redo)))
         .children(needsPart(view, t, card))
         .child(choice(view, t, card))
         .child(fullSetup(view, t, card))
         .child(project(view, t, card))
+        .children(securePart(view, t, card))
         .when(!!fromLine(card), (el) => el.child(origin(t, card)))
         .when(!!card.work, (el) => el.child(git(t, card)))
         .child(description(view, t, card))
@@ -86,7 +89,7 @@ function sessions(view, t, card) {
     ...session(view, t, card),
     ...(helpers.length ? [v_flex().flex_none().gap(4).child(label(t, "HELPERS"))
       .child(v_flex().id("kb-helpers").gap(1).max_h(260).overflow_y_scroll().children(helpers.map((h) => helper(view, t, card, h))))] : []),
-    ...(card.session ? [linkMore(view, t, card, "helper", "Link another session")] : []),
+    ...(card.session && !card.secure ? [linkMore(view, t, card, "helper", "Link another session")] : []),
   ];
 }
 
@@ -130,7 +133,7 @@ function session(view, t, card) {
       .when(planning, (el) => el.child(small(card.column === "ideas"
         ? "Plan asks you questions and fills in this card, in a tab of this space. Just do it: Claude looks into it and does it, or asks you here if a choice is yours."
         : "Asks you questions and fills in this card, in a tab of this space.")))
-      .child(linkMore(view, t, card, "link", "Link a running session"))];
+      .when(!card.secure, (el) => el.child(linkMore(view, t, card, "link", "Link a running session")))];
   }
   const { text, color } = stateOn(card, state), s = card.session;
   const branch = s?.terminal && panes().find((p) => p.terminal === address(view.space, s.terminal))?.branch;

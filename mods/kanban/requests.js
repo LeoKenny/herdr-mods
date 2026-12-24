@@ -128,10 +128,10 @@ const ACTIONS = {
     if (card.column === "done") return `Accepted: card #${id} is Done.`;
     const how = mergeHow(card);
     try { await giveSession(space, card, how, cx); } catch (e) {
-      throw refusal("no-session", `Card #${id} is accepted and back in Executing to be merged (${card.merging}), but no session was told: ${e.message} `
+      throw refusal("no-session", `Card #${id} is accepted and back in Executing to be merged (${card.merging ?? card.redo}), but no session was told: ${e.message} `
         + `Then: kanban board start ${id}`);
     }
-    return `Accepted, but not finished: ${card.merging}. Card #${id} is back in Executing, where the work is merged ${opened(how, card)}.`;
+    return `Accepted, but not finished: ${card.merging ?? card.redo}. Card #${id} is back in Executing, where the work is merged ${opened(how, card)}.`;
   },
 
   // Only for a card in Done: elsewhere only the card goes, and the command does that alone.

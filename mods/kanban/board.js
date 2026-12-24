@@ -105,6 +105,7 @@ export function noteOf(card) {
   if (card.column === "stuck") return card.stuck;
   if (card.column === "review") return card.result;
   if (card.column === "executing" && card.merging) return `Merging: ${card.merging}`;
+  if (card.column === "executing" && card.redo) return `Accepted, not brought back yet: ${card.redo}`;
   if (card.column === "ideas" && card.unsure) return card.unsure;
   return card.feedback;
 }
@@ -128,6 +129,10 @@ export const args = {
   // Without a reason: the one on the card was for the choice before it.
   choose: (id, key, value) => ["edit", String(id), `--${key}=${value}`],
   full: (id, on) => ["edit", String(id), on ? "--full" : "--lean"],
+  secure: (id, on) => ["edit", String(id), on ? "--secure" : "--no-secure"],
+  folder: (id, path) => ["edit", String(id), `--folder=${path}`],
+  dropFolder: (id, path) => ["edit", String(id), `--no-folder=${path}`],
+  container: (id) => ["secure", String(id)],
   worktree: (id) => ["worktree", String(id)],
   edit: (id, field, text) => ["edit", String(id), field === "project" ? `--project=${text}` : `--${field}=${words(text)}`],
   addStep: (id, text) => ["step", String(id), "add", "--", words(text)],
@@ -135,7 +140,8 @@ export const args = {
   editStep: (id, n, text) => ["step", String(id), "edit", String(n), "--", words(text)],
   removeStep: (id, n) => ["step", String(id), "rm", String(n)],
   remove: (id) => ["rm", String(id)],
-  link: (id, { take, started, helper, ...link }) => ["link", String(id), ...(take ? ["--take"] : []), ...(helper ? ["--helper"] : []),
+  link: (id, { take, started, helper, secure, ...link }) => ["link", String(id), ...(take ? ["--take"] : []), ...(helper ? ["--helper"] : []),
+    ...(secure ? ["--secure"] : []),
     ...(started ? ["--started"] : []),
     ...["terminal", "session", "cwd", "setup", "worktree"].filter((k) => link[k]).map((k) => `--${k}=${link[k]}`)],
   unlink: (id, link) => ["unlink", String(id), ...(link ? [`--session=${link.id || link.terminal}`] : [])],
@@ -393,16 +399,19 @@ export function mergesElsewhere(card) {
 }
 
 // The session that merges the work of an accepted card.
-export const mergeHow = (card) => ({ kind: card.session && !mergesElsewhere(card) ? "own" : "new" });
+// Its session runs in a container and the card isn't secure, or the other way round: the user changed the switch since.
+export const misplaced = (card) => !!card.session && !!card.session.secure !== !!card.secure;
+
+export const mergeHow = (card) => ({ kind: card.session && !mergesElsewhere(card) && !misplaced(card) ? "own" : "new" });
 
 // How the work of a card that enters Executing starts: in a new session with the work setup, unless it
 // was started before; then its session goes on (resumed if it is closed).
 // The first session of "Just do it" (`look`) has no tools to edit files, until it is resumed.
-export const startHow = (card) => ({ kind: workedBefore(card) && !card.session?.look && !mergesElsewhere(card) ? "own" : "new" });
+export const startHow = (card) => ({ kind: workedBefore(card) && !card.session?.look && !mergesElsewhere(card) && !misplaced(card) ? "own" : "new" });
 
 // Another card being worked on in the same project folder, unless one of the two has a worktree.
-export const sameFolder = (cards, card) => (!card.project || card.session?.worktree ? null
-  : cards.find((c) => c.id !== card.id && c.column === "executing" && !c.queued && !looking(c) && c.project === card.project && c.session && !c.session.worktree) ?? null);
+export const sameFolder = (cards, card) => (!card.project || card.secure || card.session?.worktree ? null // a secure card works on copies
+  : cards.find((c) => c.id !== card.id && !c.secure && c.column === "executing" && !c.queued && !looking(c) && c.project === card.project && c.session && !c.session.worktree) ?? null);
 
 // ------------------------------------------------------------------------------------ "Just do it"
 //
@@ -510,7 +519,8 @@ export function startAs(card, state, busy, repo, { fresh, own, worktree, same } 
   if (worktree && !repo) throw refusal("no-git", `The folder of card #${id} isn't in a git repository, so it can't have a worktree.`);
   if (own && card.session?.look && state !== "closed") throw refusal("choose", `The session of card #${id} only looked into it and can't edit files. Without --own the card gets a new one.`);
   if (own && mergesElsewhere(card)) throw refusal("choose", `The session of card #${id} sits in a worktree, where it can't merge the accepted work. Without --own a new one does it.`);
-  const goOn = !fresh && !mergesElsewhere(card) && !(card.session?.look && state !== "closed") && (own || card.column === "executing" || workedBefore(card)) && (state && state !== "closed" ? true : !!card.session?.id);
+  if (own && misplaced(card)) throw refusal("choose", `The session of card #${id} was started before the card was made ${card.secure ? "secure" : "not secure"}. Without --own a new one does it.`);
+  const goOn = !fresh && !mergesElsewhere(card) && !misplaced(card) && !(card.session?.look && state !== "closed") && (own || card.column === "executing" || workedBefore(card)) && (state && state !== "closed" ? true : !!card.session?.id);
   if (busy && !worktree && !same && (goOn || !repo)) { // a new session in a repository has a worktree of its own
     throw refusal("choose", `Card #${busy.id} (${busy.title}) is being worked on in the same folder, ${card.project}. Choose: `
       + `${repo ? "--worktree (its session makes a git worktree), " : ""}--same-folder (both work there), or wait for #${busy.id}.`);

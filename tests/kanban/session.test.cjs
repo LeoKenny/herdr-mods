@@ -6,7 +6,7 @@ const assert = require("node:assert");
 const { load, mod } = require("../support/load.cjs");
 
 const NAMES = ["args", "address", "sessionState", "sendCheck", "hcError", "awaitSend", "canPlan", "tabName", "planTask", "workTask", "lookTask", "looking", "claudeArgv", "LEAN",
-  "setupFrom", "withSetup", "forCard", "quickSetups", "setupText", "worktreeName", "mergesElsewhere"];
+  "setupFrom", "withSetup", "forCard", "quickSetups", "setupText", "worktreeName", "mergesElsewhere", "misplaced"];
 const board = load(mod("kanban", "board.js"), NAMES);
 const NEW = "99999999-9999-4999-8999-999999999999";
 const at = "2026-12-22T12:00:00Z";
@@ -21,7 +21,7 @@ async function give(c, how, { running = [] } = {}) {
   const { giveSession } = load(mod("kanban", "session.js"), ["giveSession"], {
     ...board, Date, randomUUID: () => NEW, home: () => "/home", shared: () => null, setShared: () => {}, panes: () => [],
     agents: () => running, terminals: () => terminals,
-    kanban: async (_space, a) => { log.kanban.push(a.join(" ")); return a[0] === "worktree" ? { worktree: "card-1-sp1" } : {}; },
+    kanban: async (_space, a) => { log.kanban.push(a.join(" ")); if (a[0] === "secure" && c.refused) throw new Error(c.refused); return a[0] === "worktree" ? { worktree: c.secure ? null : "card-1-sp1" } : a[0] === "secure" ? { argv: ["kanban", "secure-run", "sp1", "1"] } : {}; },
     run: (_action, options) => { log.tab = JSON.parse(JSON.stringify(options)); terminals.push({ address: "t9", argv: options.argv }); },
     exec: async (program, a) => {
       if (program === "hc" && a[0] === "send") log.sent.push(a.at(-1));
@@ -77,5 +77,26 @@ test("sessions start lean, for planning and for work, unless the card has the fu
       const { argv } = (await give(card({ column, full, session: how.kind === "own" ? inMain : null }), how)).tab;
       for (const flag of board.LEAN) assert.equal(argv.includes(flag), !full, `${column} ${how.kind} ${full}`);
     }
+  }
+});
+
+test("a secure card's session starts and resumes in its container, and never outside it", async () => {
+  const inside = { id: "old", terminal: "t1", cwd: "/w", secure: true, linked: at };
+  for (const [c, how] of [[{ column: "tasks" }, { kind: "new" }], [{}, { kind: "new" }], [{}, { kind: "new", worktree: true }], [{ session: inside }, { kind: "own" }]]) {
+    const log = await give(card({ secure: true, ...c }), how);
+    assert.deepEqual([...log.tab.argv.slice(0, 5)], ["kanban", "secure-run", "sp1", "1", "claude"]);
+    assert.equal(worktreeOf(log), null);
+    assert.match(log.kanban.at(-1), /^link 1 .*--secure/);
+  }
+  const told = await give(card({ secure: true, session: inside }), { kind: "own" }, { running: idle });
+  assert.deepEqual([told.tab, told.sent.length], [null, 1]);
+  await assert.rejects(give(card({ secure: true, refused: "no Docker" }), { kind: "new" }), /no Docker/);
+});
+
+test("a session from before the switch was changed isn't used", async () => {
+  for (const [secure, was] of [[true, false], [false, true]]) {
+    const log = await give(card({ secure, session: { ...inMain, secure: was } }), { kind: "own" }, { running: idle });
+    assert.ok(log.tab.argv.includes(NEW));
+    assert.deepEqual([log.tab.argv[0], log.sent.length], [secure ? "kanban" : "claude", 0]);
   }
 });
