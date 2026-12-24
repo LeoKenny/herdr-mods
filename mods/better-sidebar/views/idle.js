@@ -9,8 +9,12 @@ import { div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, readTextFile, appHome, machines, checking, notify } from "herdr";
 import { findNode } from "./find-node.js";
+import { loadSettings } from "../settings.js";
+import { DEFAULT_SETTINGS } from "../defaults.js";
 
-const OFF_FOLDS = ["off", "off-int", "off-closed", "off-remote"];
+const OFF_FOLDS = ["off", "off-int", "off-closed", "off-remote", "off-hidden"];
+// A saved fold. Folds saved before there was a Hidden group don't name it: it is folded then.
+const isFolded = (folds, id) => Boolean(folds[id] ?? id === "off-hidden");
 const SCRIPT = "mods/better-sidebar/offline.py";
 // claude.ai sessions; read-only, signs in with Claude Code's login (see claude_ai.py).
 const CLOUD = "mods/better-sidebar/claude_ai.py";
@@ -115,7 +119,7 @@ export class Idle {
     let folds;
     try { folds = JSON.parse(localStorage.getItem(KEY.fold) ?? "null"); } catch { folds = null; }
     folds = folds && typeof folds === "object" ? folds : { "off-closed": true };
-    for (const id of OFF_FOLDS) if (folds[id]) this.folded.add(id);
+    for (const id of OFF_FOLDS) if (isFolded(folds, id)) this.folded.add(id);
     // Spaces whose Closed row is open; folded is the default.
     try { this.closedOpen = new Set(JSON.parse(localStorage.getItem(KEY.closedOpen) ?? "[]")); } catch { this.closedOpen = new Set(); }
     this.migrate(cx);
@@ -154,11 +158,11 @@ export class Idle {
       try { old = JSON.parse((await readTextFile(`${appHome()}/${OLD_STORE}`)) ?? "null"); } catch { old = null; }
       if (!old || typeof old !== "object") return;
       try { for (const k of JSON.parse(old.offHidden ?? "[]")) this.hidden.add(k); } catch {}
-      localStorage.setItem(KEY.hidden, JSON.stringify([...this.hidden]));
+      this.saveHidden();
       try {
         const folds = JSON.parse(old.offFold ?? "null");
         if (folds && typeof folds === "object") {
-          for (const id of OFF_FOLDS) folds[id] ? this.folded.add(id) : this.folded.delete(id);
+          for (const id of OFF_FOLDS) isFolded(folds, id) ? this.folded.add(id) : this.folded.delete(id);
           localStorage.setItem(KEY.fold, old.offFold);
         }
       } catch {}
@@ -188,9 +192,10 @@ export class Idle {
   }
 
   // claude.ai sessions that no machine here has a transcript or running session for.
-  remoteItems() {
+  // `hidden`: the ones hidden here instead of the ones shown.
+  remoteItems(hidden = false) {
     const known = new Set(Object.values(this.bridges).flat());
-    return this.cloud.sessions.filter((s) => !known.has(bridgeOf(s.id)) && !this.hidden.has(offKey(s)));
+    return this.cloud.sessions.filter((s) => !known.has(bridgeOf(s.id)) && this.hidden.has(offKey(s)) === hidden);
   }
 
   openUrl(url) {
@@ -200,6 +205,7 @@ export class Idle {
 
   remoteRow(t, s, now) {
     const key = offKey(s);
+    const isHidden = this.hidden.has(key);
     const hovered = this.hovered === `off-${key}`;
     return h_flex()
       .id(`off-${key}`)
@@ -222,7 +228,7 @@ export class Idle {
       .child(h_flex().flex_1().min_w(0).gap(5).items_center()
         .child(div().min_w(0).max_w(170).truncate().text_color(t.muted).child(s.title || "Claude session"))
         .when(Boolean(s.line), (el) => el.child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`\u00b7 ${s.line}`))))
-      .when(hovered, (el) => el.child(div()
+      .when(hovered, (el) => el.child(isHidden ? this.showButton(t, s) : div()
         .id(`off-hide-${key}`)
         .flex_none()
         .p(2)
@@ -257,6 +263,9 @@ export class Idle {
     cx.spawn(async (cx) => {
       this.src ??= await readTextFile(`${appHome()}/${SCRIPT}`);
       if (!this.src) return;
+      // Before the first read, which restores unless the setting is off. Read once: Herdr
+      // reloads the mod when mod.json is saved.
+      this.autoRestore ??= (await loadSettings("better-sidebar", DEFAULT_SETTINGS)).settings.auto_restore;
       const names = ["", ...machines().filter((m) => m.name && m.layout !== "unavailable").map((m) => m.name)];
       for (const k of Object.keys(this.offline)) if (!names.includes(k)) { delete this.offline[k]; delete this.running[k]; delete this.bridges[k]; }
       cx.notify();
@@ -265,9 +274,10 @@ export class Idle {
   }
 
   // One machine's lists; if it fails it keeps the last ones. A refresh asked for while one runs
-  // is run again right after it. It also resumes that machine's cut-off sessions: a record is
-  // closed once its session is typed into its terminal, so each one is resumed once; a record
-  // whose terminal isn't ready yet (herdr-core brings them back after a restart) is tried again.
+  // is run again right after it. With auto_restore on it also resumes that machine's cut-off
+  // sessions: a record is closed once its session is typed into its terminal, so each one is
+  // resumed once; a record whose terminal isn't ready yet (herdr-core brings them back after a
+  // restart) is tried again.
   async refreshMachine(name, cx) {
     if (this.refreshing.has(name)) {
       this.refreshing.set(name, true);
@@ -277,12 +287,15 @@ export class Idle {
     do {
       this.refreshing.set(name, false);
       try {
-        const r = await exec("python3", ["-I", "-c", this.src, "refresh"], { on, timeout: 60000 });
+        const r = await exec("python3", ["-I", "-c", this.src, this.autoRestore === false ? "list" : "refresh"], { on, timeout: 60000 });
         if (r.code === 0) {
           const d = JSON.parse(r.stdout);
           this.offline[name] = (d.sessions ?? []).map((s) => ({ ...s, machine: on, off: true }));
           this.running[name] = d.running ?? [];
           this.bridges[name] = d.bridges ?? [];
+          // A hidden session that runs again is no longer hidden.
+          const running = new Set(this.running[name]);
+          this.unhide((k) => running.has(k.slice(k.lastIndexOf("|") + 1)));
           cx.notify();
         }
       } catch {}
@@ -292,7 +305,8 @@ export class Idle {
 
   // One list across machines: running anywhere drops it; a transcript copied to
   // several machines shows once, from where its folder exists (then the newest).
-  offlineItems() {
+  // `hidden`: the ones hidden here instead of the ones shown.
+  offlineItems(hidden = false) {
     const running = new Set(Object.values(this.running).flat());
     const now = Date.now();
     for (const [k, at] of this.opening) if (now - at > 60000 || running.has(k)) this.opening.delete(k);
@@ -305,7 +319,7 @@ export class Idle {
       cur.copies.push(s.machine);
       if ((s.cwd_ok && !cur.cwd_ok) || (s.cwd_ok === cur.cwd_ok && s.updated > cur.updated)) best.set(k, { ...s, copies: cur.copies });
     }
-    const items = [...best.values()].filter((s) => !this.hidden.has(offKey(s))).sort((a, b) => b.updated - a.updated);
+    const items = [...best.values()].filter((s) => this.hidden.has(offKey(s)) === hidden).sort((a, b) => b.updated - a.updated);
     // A /rename title several rows share tells them apart from nothing: use the summary there.
     const uses = new Map();
     for (const s of items) if (s.custom) uses.set(s.custom, (uses.get(s.custom) ?? 0) + 1);
@@ -337,7 +351,44 @@ export class Idle {
 
   hide(s) {
     this.hidden.add(offKey(s));
+    this.saveHidden();
+  }
+
+  // Forgets the hidden keys `match` picks.
+  unhide(match) {
+    const keys = [...this.hidden].filter(match);
+    if (!keys.length) return;
+    for (const k of keys) this.hidden.delete(k);
+    this.saveHidden();
+  }
+
+  // The Show button: the key of every machine's copy goes, since which copy is listed can change.
+  show(s) {
+    this.unhide((k) => k === offKey(s) || Boolean(s.id && k.endsWith(`|${s.id}`)));
+  }
+
+  saveHidden() {
     localStorage.setItem(KEY.hidden, JSON.stringify([...this.hidden]));
+  }
+
+  // A hidden session's button, in place of the x.
+  showButton(t, s) {
+    return div()
+      .id(`off-show-${offKey(s)}`)
+      .flex_none()
+      .p(2)
+      .rounded(4)
+      .cursor_pointer()
+      .text_color(t.dim)
+      .hover((el) => el.bg(t.hover).text_color(t.foreground))
+      .tooltip("Show in the lists again")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.show(s);
+        this.hovered = null;
+        cx.notify();
+      })
+      .child(div().px(2).text_size(10.5).font_semibold().child("Show"));
   }
 
   // Deletes the transcript on every machine that has a copy (a record without an id: forgets the record).
@@ -455,7 +506,9 @@ export class Idle {
     const key = offKey(s);
     const hovered = this.hovered === `off-${key}`;
     const armed = this.armed?.key === key;
-    const hint = [offTitle(s), s.cwd, s.machine ? `on ${s.machine}` : null, s.reason, s.cwd_ok ? null : "folder missing: opens in home"].filter(Boolean).join("\n");
+    // offline.py says "waiting to restore" whether or not anything will restore it.
+    const reason = this.autoRestore === false && s.reason === "waiting to restore" ? "not restored automatically" : s.reason;
+    const hint = [offTitle(s), s.cwd, s.machine ? `on ${s.machine}` : null, reason, s.cwd_ok ? null : "folder missing: opens in home"].filter(Boolean).join("\n");
     const btn = (id, child, tip, act) => div()
       .id(`${id}-${key}`)
       .flex_none()
@@ -471,7 +524,7 @@ export class Idle {
         cx.notify();
       })
       .child(child);
-    const hideBtn = btn("off-hide", svg("mods/better-sidebar/icons/x.svg").size(13), "Hide from this list", () => {
+    const hideBtn = this.hidden.has(key) ? this.showButton(t, s) : btn("off-hide", svg("mods/better-sidebar/icons/x.svg").size(13), "Hide from this list", () => {
       this.hide(s);
       this.hovered = null;
     });
@@ -742,21 +795,23 @@ export class Idle {
     return out;
   }
 
-  // The Offline group: sessions without an open space, then claude.ai's.
+  // The Offline group: sessions without an open space, then claude.ai's, then every hidden one,
+  // whatever its space. The header counts the ones shown.
   offlineRows(t, placed, now, collapsed) {
     const { homeless } = placed;
     const ints = homeless.filter((s) => s.kind === "interrupted");
     const closed = homeless.filter((s) => s.kind !== "interrupted");
     const remote = collapsed ? [] : this.remoteItems();
     const remoteError = !collapsed && !remote.length && this.cloud.error;
+    const hidden = collapsed || !this.hidden.size ? [] : [...this.offlineItems(true), ...this.remoteItems(true)];
     const offAll = [...homeless, ...remote];
-    if (!offAll.length && !remoteError) return [];
+    if (!offAll.length && !hidden.length && !remoteError) return [];
+    const row = (s) => (s.kind === "remote" ? this.remoteRow(t, s, now) : this.offlineRow(t, s, now));
     return [this.header(t, { id: "off", label: "Offline", status: null, members: offAll }, false),
-      ...(this.folded.has("off") ? [] : [[ints, "off-int", "Interrupted"], [closed, "off-closed", "Closed"], [remote, "off-remote", "Remote"]]
+      ...(this.folded.has("off") ? [] : [[ints, "off-int", "Interrupted"], [closed, "off-closed", "Closed"], [remote, "off-remote", "Remote"], [hidden, "off-hidden", "Hidden"]]
         .filter(([m, id]) => m.length || (id === "off-remote" && remoteError))
-        .flatMap(([m, id, label]) => [this.header(t, { id, label, status: null, members: m, sub: true }, false), ...(this.folded.has(id) ? [] : id === "off-remote"
-          ? (m.length ? m.map((s) => this.remoteRow(t, s, now)) : [div().px(12).py(4).text_size(11.5).text_color(t.dim).child(`claude.ai: ${remoteError}`)])
-          : m.map((s) => this.offlineRow(t, s, now)))]))];
+        .flatMap(([m, id, label]) => [this.header(t, { id, label, status: null, members: m, sub: true }, false), ...(this.folded.has(id) ? []
+          : m.length ? m.map(row) : [div().px(12).py(4).text_size(11.5).text_color(t.dim).child(`claude.ai: ${remoteError}`)])]))];
   }
 
   // The button that opens the sort menu: in this view's heading, or the lists view's tab bar.

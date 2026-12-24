@@ -21,4 +21,9 @@ Changes from upstream:
   Desktop's icon set.
 - views/agents.js: moving the pointer from one agent row to the next no longer
   clears the hover of the new row, so its buttons stay.
+- views/idle.js: hidden sessions are listed in a folded Hidden group under
+  Offline, each with a Show button, and one that runs again is no longer
+  hidden.
+- views/idle.js, defaults.js and mod.schema.json: the auto_restore setting.
+  Off, cut-off sessions are only listed, never resumed by themselves.
 - The tests are in tests/better-sidebar/.

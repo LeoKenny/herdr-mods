@@ -102,6 +102,12 @@
             "title": "Terminal title"
           },
           "default": "tab"
+        },
+        "auto_restore": {
+          "title": "Restore sessions automatically",
+          "description": "Resume cut-off Claude sessions in their terminals by itself, on every machine this app reads. Off: they stay under Interrupted until you click one.",
+          "type": "boolean",
+          "default": true
         }
       }
     }

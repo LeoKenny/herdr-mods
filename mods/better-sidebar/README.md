@@ -11,6 +11,9 @@ A sidebar for Herdr desktop with three things in one place:
   sessions that aren't running, with resume, hide, delete and kill.
 - **Footer** and a panel toggle.
 
+A session you hide (the x on its row) moves to a folded **Hidden** group, last in Offline, in both
+tabs. **Show** there puts it back where it was. A hidden session that runs again is no longer hidden.
+
 Sessions keep their Herdr space: a `SessionStart` / `SessionEnd` hook writes a record per session,
 so a session cut off by a crash, a reboot or a closed window can be listed and resumed in its
 terminal.
@@ -61,6 +64,29 @@ The other blocks (`spaces`, `agents`, `panel-toggle`) still work. The agent mana
 This replaces it. Hidden sessions, folded groups and state times were copied from its store the
 first time the lists block opened, and the install moves its hooks. The records it wrote are the
 same files and keep working.
+
+## Automatic restore
+
+A cut-off session is resumed by itself (`claude --resume`) in its terminal once that terminal is
+back. To stop that, set `auto_restore` to `false` in the installed `mod.json`:
+
+```json
+{
+  "$schema": "./mod.schema.json",
+  "version": "3.11.0",
+  "place": "none",
+  "title": "Better Sidebar",
+  "settings": { "auto_restore": false }
+}
+```
+
+Cut-off sessions then stay under Interrupted, and a click resumes one in a new tab. The setting
+belongs to the Herdr app that has it and covers every machine that app reads; another computer's
+Herdr connected to the same machine follows its own setting.
+
+`install.sh` keeps `settings`, but `sync-mods.sh` overwrites the installed `mod.json`, which turns
+restore on again. To keep the setting through a sync, set it in the repo's
+`mods/better-sidebar/mod.json`.
 
 ## Files
 
