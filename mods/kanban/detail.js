@@ -48,6 +48,7 @@ export function detail(view, t, card, width) {
         .when(!!card.result, (el) => el.child(box(t, t.ansi6, "Result", `kb-result-${card.id}`, card.result)))
         .children(needsPart(view, t, card))
         .child(choice(view, t, card))
+        .child(fullSetup(view, t, card))
         .child(project(view, t, card))
         .when(!!fromLine(card), (el) => el.child(origin(t, card)))
         .when(!!card.work, (el) => el.child(git(t, card)))
@@ -170,6 +171,12 @@ function choice(view, t, card) {
     .when(fixed.length > 0 && card.column !== "done", (el) => el.child(small(
       `Sessions > Work has a fixed ${fixed.map((p) => p.name.toLowerCase()).join(" and ")}, which is used instead.`)));
 }
+
+// Whether the card's sessions start with everything, or lean.
+const fullSetup = (view, t, card) => h_flex().flex_none().h(24).gap(8).items_center().child(label(t, "FULL SETUP"))
+  .child(button(t, { id: "kb-full", label: card.full ? "On" : "Off", color: t.accent, on: !!card.full,
+    tip: "On: its sessions start with the built-in skills, connectors, artifacts and Chrome, which costs more. It counts when a session is started or resumed.",
+    run: (cx) => view.change(args.full(card.id, !card.full), cx, (c) => ({ ...c, full: !card.full }), card.id) }));
 
 function project(view, t, card) {
   const row = h_flex().gap(8).items_center().child(label(t, "PROJECT"));

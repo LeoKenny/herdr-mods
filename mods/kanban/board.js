@@ -127,6 +127,7 @@ export const args = {
   release: (id) => ["release", String(id)],
   // Without a reason: the one on the card was for the choice before it.
   choose: (id, key, value) => ["edit", String(id), `--${key}=${value}`],
+  full: (id, on) => ["edit", String(id), on ? "--full" : "--lean"],
   worktree: (id) => ["worktree", String(id)],
   edit: (id, field, text) => ["edit", String(id), field === "project" ? `--project=${text}` : `--${field}=${words(text)}`],
   addStep: (id, text) => ["step", String(id), "add", "--", words(text)],
@@ -292,7 +293,7 @@ export const readSetup = (saved, kind) => Object.fromEntries(SETUP.map((part) =>
 // The setup of one kind from all that is saved. saved_setup() in the command reads it in the same way.
 // `byTask` is there once something was saved since the choice "By task" exists; before that it replaces
 // what was chosen for the work.
-const QUICK_SETUP = { model: "opus", effort: "medium", mode: "auto" };
+const QUICK_SETUP = { model: "sonnet", effort: "medium", mode: "auto" };
 export function setupFrom(all, kind) {
   if (kind === "quick" && !all?.quick) return QUICK_SETUP;
   const saved = kind === "work" && !all?.byTask ? { ...all?.work, model: BY_TASK, effort: BY_TASK } : all?.[kind];
@@ -307,11 +308,17 @@ export const forCard = (setup, card) => ({ ...setup,
 export const setupText = (setup) =>
   SETUP.flatMap((part) => [{ key: part.key, options: optionsOf("work", part) }]).flatMap(({ key, options }) => (setup[key] ? [options.find(([value]) => value === setup[key])[1]] : [])).join(" · ") || "Default";
 
+// A card's sessions start without what few of them use: each start writes its descriptions to the cache again.
+// The user's own skills stay. A card with `full` has everything. The command has the same: LEAN there.
+export const LEAN = ["--settings=" + JSON.stringify({ disableBundledSkills: true, syncClaudeAiSkills: false, syncClaudeAiPlugins: false,
+  disableClaudeAiConnectors: true, enableArtifact: false }), "--no-chrome"];
+
 // `claude` for a card: a new conversation with a known id, or the one it had. Only the card's own
 // command is allowed without asking.
-export const claudeArgv = ({ session, resume, setup, worktree, look }) => [
+export const claudeArgv = ({ session, resume, setup, worktree, look, full }) => [
   "claude", resume ? "--resume" : "--session-id", session, "--allowedTools=Bash(kanban),Bash(kanban *)",
   ...SETUP.flatMap(({ key, flag }) => (setup[key] ? [`${flag}=${setup[key]}`] : [])),
+  ...(full ? [] : LEAN),
   ...(look ? ["--disallowedTools=Edit,Write,NotebookEdit"] : []),
   ...(worktree && !resume ? [`--worktree=${worktree}`] : []),
 ];
@@ -328,9 +335,9 @@ export const AGENT_PROMPT = "You are the Kanban agent of the user's board in Her
   + "in plain text. You don't plan cards or do their work yourself, and you change no files. Answer in a few lines: the "
   + "user sees the board.";
 
-// `claude` for the Kanban agent. It has no tools that change files: the work belongs to the cards' sessions.
+// `claude` for the Kanban agent, with the full setup. It has no tools that change files: the work belongs to the cards' sessions.
 export const agentArgv = ({ session, resume, setup }) => [
-  ...claudeArgv({ session, resume, setup }), "--disallowedTools=Edit,Write,NotebookEdit", `--append-system-prompt=${AGENT_PROMPT}`,
+  ...claudeArgv({ session, resume, setup, full: true }), "--disallowedTools=Edit,Write,NotebookEdit", `--append-system-prompt=${AGENT_PROMPT}`,
 ];
 
 // Where the Kanban agent of a board is. `where`: "none" (the board never had one), "closed", "hidden" (it
@@ -547,7 +554,8 @@ export function workTask(card, worktree) {
 // The message for the first session of "Just do it". `kanban` tells it what to find out, and how to go on.
 export const lookTask = (card) =>
   `Look into card #${card.id} of my Kanban board, "${card.title}", which I want done without planning it with you. Run \`kanban\` to read it `
-  + "and to see what to find out. You only look into it: don't change any files and don't start the work.";
+  + "and to see what to find out. Your result is the card: write on it what you found, with the `kanban` commands it shows you, and end with "
+  + "`kanban simple` or `kanban not-simple`. Don't change the project's files and don't start the work.";
 
 export function ago(iso, now = Date.now()) {
   const m = Math.floor((now - Date.parse(iso)) / 60_000);

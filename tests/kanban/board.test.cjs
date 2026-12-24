@@ -5,11 +5,11 @@ const assert = require("node:assert"); // loose: the loader runs modules in thei
 const { load, mod } = require("../support/load.cjs");
 
 const { COLUMNS, STATES, readBoard, localId, matches, columnCards, dropBefore, place, noteFor, progress, folderName, ago, args,
-  canPlan, sessionState, tabName, planTask, workTask, claudeArgv, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart, waitingGroups, acceptsNow, workLine, fromLine, noteOf,
+  canPlan, sessionState, tabName, planTask, workTask, claudeArgv, LEAN, backTo, SETUP, readSetup, setupText, worktreeName, sameFolder, asksToStart, waitingGroups, acceptsNow, workLine, fromLine, noteOf,
   keyOf, hasSessions, canDeleteSessions, ticksAtFirst, sendCheck, hcError, awaitSend, workedBefore, startHow, mergesElsewhere, mergeHow, linksOf, helperTree, helpersNow, linkState } = load(
   mod("kanban", "board.js"),
   ["COLUMNS", "STATES", "readBoard", "localId", "matches", "columnCards", "dropBefore", "place", "noteFor", "progress", "folderName", "ago", "args",
-    "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart", "waitingGroups", "acceptsNow", "workLine", "fromLine", "noteOf",
+    "canPlan", "sessionState", "tabName", "planTask", "workTask", "claudeArgv", "LEAN", "backTo", "SETUP", "readSetup", "setupText", "worktreeName", "sameFolder", "asksToStart", "waitingGroups", "acceptsNow", "workLine", "fromLine", "noteOf",
     "keyOf", "hasSessions", "canDeleteSessions", "ticksAtFirst", "sendCheck", "hcError", "awaitSend", "workedBefore", "startHow", "mergesElsewhere", "mergeHow", "linksOf", "helperTree", "helpersNow", "linkState"],
 );
 
@@ -143,10 +143,11 @@ const DEFAULT = readSetup(null);
 
 test("claude starts with a known id or resumes it, and may only run the card's command unasked", () => {
   const allowed = "--allowedTools=Bash(kanban),Bash(kanban *)";
-  assert.deepEqual(plain(claudeArgv({ session: "s", setup: DEFAULT })), ["claude", "--session-id", "s", allowed]);
-  assert.deepEqual(plain(claudeArgv({ session: "s", resume: true, setup: DEFAULT, worktree: "card-1" })), ["claude", "--resume", "s", allowed]);
+  assert.deepEqual(plain(claudeArgv({ session: "s", setup: DEFAULT })), ["claude", "--session-id", "s", allowed, ...LEAN]);
+  assert.deepEqual(plain(claudeArgv({ session: "s", setup: DEFAULT, full: true })), ["claude", "--session-id", "s", allowed]);
+  assert.deepEqual(plain(claudeArgv({ session: "s", resume: true, setup: DEFAULT, worktree: "card-1" })), ["claude", "--resume", "s", allowed, ...LEAN]);
   assert.deepEqual(plain(claudeArgv({ session: "s", setup: readSetup({ model: "sonnet", effort: "high", mode: "auto" }), worktree: "card-1" })),
-    ["claude", "--session-id", "s", allowed, "--model=sonnet", "--effort=high", "--permission-mode=auto", "--worktree=card-1"]);
+    ["claude", "--session-id", "s", allowed, "--model=sonnet", "--effort=high", "--permission-mode=auto", ...LEAN, "--worktree=card-1"]);
 });
 
 test("a setup keeps only what is offered, and never offers to skip permissions", () => {

@@ -11,7 +11,7 @@ from test_accept import git
 from test_kanban import A, B, kanban
 from test_needs import STOP, Needs
 
-SETUPS = json.dumps({"look": {"model": "opus", "effort": "medium", "mode": "auto"}, "work": {"model": "task", "effort": "task", "mode": "auto"}})
+SETUPS = json.dumps({"look": {"model": "sonnet", "effort": "medium", "mode": "auto"}, "work": {"model": "task", "effort": "task", "mode": "auto"}})
 QUESTION = {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Red or blue?"}]}}
 AGREED = {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_response": {"answers": {kanban.AGREE_QUESTION: kanban.AGREE_ANSWER}}}
 
@@ -60,6 +60,79 @@ class Choice(Needs):
     def test_without_one_claudes_settings_count(self):
         run = self.start({"model": "task", "effort": "task", "mode": ""})
         self.assertFalse([x for x in run if x.startswith(("--model", "--effort"))])
+
+
+class FullSetup(Needs):
+    """Sessions start lean, unless the card has the full setup."""
+
+    def start(self, *edit):
+        self.board("add", "first", "--column", "review")
+        self.board("add", "a", "--column", "tasks", "--project", self.plain)
+        if edit:
+            self.board("edit", 2, *edit)
+        self.needs(2, 1)
+        self.queue(2)
+        self.board("accept", 1)
+        self.assertTrue(self.launch())
+        return [str(x) for x in self.runs[0]]
+
+    def test_lean_is_the_default(self):
+        run = self.start()
+        for want in kanban.LEAN:
+            self.assertIn(want, run)
+        settings = json.loads(kanban.LEAN[0].removeprefix("--settings="))
+        self.assertTrue(settings["disableBundledSkills"] and settings["disableClaudeAiConnectors"])
+        self.assertTrue(run[-1].startswith("Do card #2"), "the message stays last")
+
+    def test_a_card_with_the_full_setup_has_everything(self):
+        run = self.start("--full")
+        self.assertFalse([x for x in run if x.startswith("--settings") or x == "--no-chrome"])
+
+    def test_resumed_it_follows_the_card_as_it_is_then(self):
+        self.start()
+        card = self.card(2)
+        for flag, lean in (("--full", False), ("--lean", True)):
+            self.board("edit", 2, flag)
+            self.state = None  # closed
+            with mock.patch.object(kanban, "wait_for_claude", lambda t: None), mock.patch.dict(os.environ, self.env(), clear=True):
+                kanban.go_on(kanban.Store(self.boards, launches=False), "sp1", 2, "go on", {})
+            run = [str(x) for x in self.runs[-1]]
+            self.assertIn(card["session"]["id"], run)
+            self.assertEqual(kanban.LEAN[0] in run and kanban.LEAN[1] in run, lean, flag)
+
+    def test_the_session_and_the_user_switch_it(self):
+        self.linked("ideas")
+        self.assertIn("kanban edit --full", self.agent())
+        self.assertNotIn("Full setup:", self.agent())
+        self.agent("edit", "--full")
+        self.assertIs(self.card()["full"], True)
+        self.assertIn("Full setup:", self.agent())
+        self.agent("edit", "--title", "other")
+        self.assertIs(self.card()["full"], True, "another edit leaves it")
+        self.board("edit", 1, "--lean")
+        self.assertIs(self.card()["full"], False)
+        self.assertEqual(self.run_kanban(["board", "--space", "sp1", "edit", 1, "--full", "--lean"]).returncode, 2)
+
+
+class Haiku(Needs):
+    """A work session on Haiku gets directions by itself."""
+
+    def told(self, column, setup):
+        self.linked(column)
+        self.board("link", 1, "--terminal", "t1", "--session", A, *(["--setup", setup] if setup else []))
+        return "Read the whole function you change" in self.agent()
+
+    def test_at_work(self):
+        self.assertTrue(self.told("executing", "Haiku · Low · Auto"))
+
+    def test_not_with_another_model(self):
+        self.assertFalse(self.told("executing", "Sonnet · High"))
+
+    def test_not_without_one(self):
+        self.assertFalse(self.told("executing", None))
+
+    def test_not_while_it_is_planned(self):
+        self.assertFalse(self.told("ideas", "Haiku · Low"))
 
 
 class StillPlanning(Needs):
@@ -118,12 +191,19 @@ class Looking(Quick):
     def test_the_first_session(self):
         first = self.look()
         run, card = [str(x) for x in self.runs[0]], self.card()
-        for want in ("--model=opus", "--effort=medium", "--permission-mode=auto", "--disallowedTools=Edit,Write,NotebookEdit", first):
+        for want in ("--model=sonnet", "--effort=medium", "--permission-mode=auto", "--disallowedTools=Edit,Write,NotebookEdit", first):
             self.assertIn(want, run)
         self.assertTrue(run[-1].startswith("Look into card #1"))
         self.assertEqual((card["column"], card["queued"], card["quick"]["phase"], card["sessions"][0]["role"]), ("executing", None, "look", "plan"))
         self.assertFalse(kanban.worked_before(card))
         self.assertIn("kanban not-simple", self.agent(terminal="t51", session=first))
+        self.assertIn(kanban.LEAN[0], run)
+
+    def test_on_haiku_it_isnt_told_how_to_work(self):
+        self.board("move", 1, "executing", "--quick", "--setup", json.dumps({"look": {"model": "haiku"}, "work": {}}))
+        self.launch()
+        self.assertEqual(self.card()["session"]["setup"], "Haiku")
+        self.assertNotIn(kanban.HAIKU, self.agent(terminal="t51", session=self.card()["session"]["id"]))
 
     def test_it_gets_no_worktree(self):
         git(self.plain, "init", "-q", "-b", "main")
@@ -219,7 +299,9 @@ class Simple(Quick):
         self.assertTrue(run[-1].startswith("Do card #1"))
         self.assertIn(("t51",), self.sent, "hc kill")
         self.assertEqual([(s["id"], s["role"]) for s in card["sessions"]], [(first, "plan"), (second, "work")])
-        self.assertIn("What I decided", self.agent(terminal="t52", session=second))
+        text = self.agent(terminal="t52", session=second)
+        self.assertIn("What I decided", text)
+        self.assertIn("Read the whole function you change", text, "it runs on Haiku")
 
     def test_the_card_stays_in_executing_during_the_handover(self):
         first = self.look()

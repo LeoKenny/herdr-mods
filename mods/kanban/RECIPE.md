@@ -71,6 +71,7 @@ order of `cards` is the order inside each column. A card has:
 | `waiting` | null, or `{ said, at, helpers }`: the main session stopped, with `said` as its last message, while helpers may still work; `helpers` has the last message of each one that stopped since |
 | `sessions` | every session the card has had, the current ones included: the same fields, `parent`, and `role` (`plan` while the card was in Ideas or Tasks, else `work`). Cards from before it have none: their `session` is the only one known. A session is known by its `id`, or by its `terminal` until it has one |
 | `choice` | null, or `{ model, effort, why }`: what the session that does the work starts with |
+| `full` | true when its sessions start with the full setup and not lean; missing on older cards, which counts as false |
 | `quick` | null, or `{ phase, look, work, started, now, session, looked }`: it was started with "Just do it", see there |
 | `unsure` | null, or why "Just do it" put it back in Ideas. It goes when the card leaves Ideas |
 | `needs` | what it depends on: `[{ id, when, met, base, back, due, told }]`, see "Cards that wait for others" |
@@ -92,6 +93,18 @@ when it next changes the card.
 - `forCard()` and `for_card()` put the card's choice in, as late as possible: a queued card keeps `task` in its
   `queued.setup`, so a later change of the card counts. `task` must never reach `claude --model`.
 - A new model or effort without `--why` drops the reason, which was for the old choice.
+- `next_text()` adds `HAIKU` (directions) for a main session at work whose link says that it was started with Haiku
+  (`setup`, as `setup_text()` writes it). They are in the command only, so both ways to start a session have them.
+- The rule for choosing the model is in `CHOOSE` (planning) and in `LOOK` ("Just do it"). Change both together.
+
+## Lean sessions
+
+- `LEAN` (in `board.js` and in the command; a test compares them) is what `claudeArgv()` and `open_session()` add unless
+  the card has `full`: `--settings` with the settings as JSON, so that no file has to be on the card's machine, and
+  `--no-chrome`. `--settings` is merged with the user's own. `agentArgv()` passes `full`, so the Kanban agent has it all.
+- Why: each start writes its skill descriptions and connectors to the cache again, 11-12k tokens of about 34k
+  (measured with Claude Code 2.1.357 in card #23). Check with `/context` in a new session after a Claude Code update.
+- The switch is read at each start and resume; nothing on the link says how a running session was started.
 
 ## "Just do it"
 
