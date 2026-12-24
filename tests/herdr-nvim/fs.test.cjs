@@ -134,3 +134,13 @@ test("yank and paste copy that file", { skip }, () => {
   assert.strictEqual(read(path.join("sub", DOLLAR)), "dollar");
   assert.strictEqual(read(OTHER), "other");
 });
+
+// The tree shows a link to a folder as a folder: what it does to that row is done to the link.
+test("delete and rename of a link to a folder leave the folder and its files", { skip }, () => {
+  write(path.join("sub", "in.txt"), "in");
+  for (const link of ["one", "two"]) fs.symlinkSync(at("sub"), at(link));
+  nvim([{ op: "delete", paths: [at("one")] }, { op: "rename", path: at("two"), to: at("three") }]);
+  assert.deepStrictEqual(fs.readdirSync(root).sort(), ["sub", "three"]);
+  assert.strictEqual(fs.readlinkSync(at("three")), at("sub"));
+  assert.strictEqual(read(path.join("sub", "in.txt")), "in");
+});
