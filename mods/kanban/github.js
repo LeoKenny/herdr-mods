@@ -5,7 +5,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, TextView } from "gpui-base";
 import { notify } from "herdr";
 import { args, ago, address, checkDue, folderName, issueName, issueText, chatSays, hearsOf, peopleOf, likelyFolder } from "./board.js";
-import { kanban, change } from "./store.js";
+import { SHOWN, kanban, change } from "./store.js";
 import { icon, iconButton, button, dialog, field, tint } from "./ui.js";
 
 const CHECK_IN = 300_000; // ms a check may take: some requests for each repo, and the chats it starts
@@ -79,19 +79,32 @@ function link(view, text, cx) {
 }
 
 // "Just do it" needs the project's folder: a link without one asks for that first, and then sets both.
-const set = (view, l, settings, cx) => (settings.runs && settings.runs !== "no" && !l.folder
-  ? startEdit(view, l, "project", likelyFolder(view.board, l.repo), cx, settings) : view.change(args.setRepo(l.repo, settings), cx));
+const needsFolder = (l, settings) => settings.runs && settings.runs !== "no" && !l.folder && !settings.project;
+const askFolder = (view, l, settings, cx) => startEdit(view, l, "project", likelyFolder(view.board, l.repo), cx, settings);
+function set(view, l, settings, cx) {
+  if (needsFolder(l, settings)) return askFolder(view, l, settings, cx);
+  stopEdit(view);
+  view.change(args.setRepo(l.repo, settings), cx);
+}
 
 // The label, the people of a setting, or the folder being typed for a link. `more`: the settings that go with it.
 function startEdit(view, l, kind, value, cx, more = {}) {
   stopEdit(view);
   const state = InputState.new({ value, placeholder: { label: "Name of the label", project: "The project's folder on this computer" }[kind] ?? "GitHub names, with commas" });
   const save = (cx) => {
-    const text = state.value().trim();
-    stopEdit(view);
-    if (kind === "project") { if (text) view.change(args.setRepo(l.repo, { project: text, ...more }), cx); }
-    else if (kind !== "label") set(view, l, { [kind]: `users:${text}` }, cx); // nobody named: only the user
-    else if (text) set(view, l, { import: `label:${text}` }, cx);
+    const text = state.value().trim(), edit = view.github?.edit;
+    if (edit?.state !== state || edit.busy) return;
+    const settings = { project: { project: text, ...more }, label: { import: `label:${text}` } }[kind] ?? { [kind]: `users:${text}` }; // nobody named: only the user
+    if (!text && ["project", "label"].includes(kind)) stopEdit(view);
+    else if (needsFolder(l, settings)) return askFolder(view, l, settings, cx);
+    else {
+      Object.assign(edit, { busy: true, error: null });
+      const open = () => view.github?.edit === edit;
+      // What was typed stays there until it is saved: GitHub may not know one of the names.
+      view.change(args.setRepo(l.repo, settings), cx, null, null,
+        (e) => { Object.assign(edit, { busy: false, error: e?.message ?? String(e) }); return open() && SHOWN; },
+        () => { if (open()) stopEdit(view); });
+    }
     cx.notify();
   };
   state.on("submit", (_e, cx) => save(cx));
@@ -109,7 +122,8 @@ function repo(view, t, l) {
     .child(h_flex().flex_1().min_w(0).flex_wrap().gap(5).items_center().children(children.filter(Boolean)));
   const pick = (key, label, on, tip, run) => button(t, { id: `kb-gh-${id}-${key}`, label, on, tip, color: t.accent, run });
   const typed = () => field(t).h(26).w(edit.kind === "project" ? 360 : 260).border_color(t.accent).child(Input.new(edit.state).flex_1().h_full());
-  const save = () => button(t, { id: `kb-gh-${id}-save`, label: "Save", solid: true, run: (cx) => edit.save(cx) });
+  const wrong = () => !!edit.error && div().w_full().child(small(t, `${edit.error[0].toUpperCase()}${edit.error.slice(1)}.`, t.blocked));
+  const save = () => button(t, { id: `kb-gh-${id}-save`, label: edit.busy ? "Checking" : "Save", solid: true, run: (cx) => edit.save(cx) });
   const label = edit?.kind === "label";
   // Whose word counts: only the user's, that of the people they name, or everyone's.
   const people = (what, me, all, tips) => { // tips: of the user, the named people, and all
@@ -121,6 +135,7 @@ function repo(view, t, l) {
         (cx) => startEdit(view, l, what, names.join(", "), cx)),
       typing && save(),
       all && pick(`${what}-all`, all, !typing && rule === "all", tips[2], (cx) => set(view, l, { [what]: "all" }, cx)),
+      typing && wrong(),
     ];
   };
   const runs = peopleOf(l, "runs").rule;
@@ -136,13 +151,13 @@ function repo(view, t, l) {
     .when(!!l.error, (el) => el.child(small(t, l.error, t.blocked)))
     .when(!l.folder, (el) => el.child(row("Folder",
       edit?.kind === "project" ? typed() : pick("project", "Choose its folder", false, "Without one, Claude sees no code there", (cx) => startEdit(view, l, "project", likelyFolder(view.board, l.repo), cx)),
-      edit?.kind === "project" && save())))
+      edit?.kind === "project" && save(), edit?.kind === "project" && wrong())))
     .when(!!edit?.more.runs, (el) => el.child(small(t, "\"Just do it\" works in the project's folder, so say where it is on this computer. Save then sets both.", t.working)))
     .child(row("Comes in",
       pick("all", "All open issues", !label && l.rule === "all", null, (cx) => set(view, l, { import: "all" }, cx)),
       pick("assigned", "Assigned to me", !label && l.rule === "assigned", null, (cx) => set(view, l, { import: "assigned" }, cx)),
       label ? typed() : pick("label", l.rule === "label" ? `Label: ${l.label}` : "With a label", l.rule === "label", null, (cx) => startEdit(view, l, "label", l.label ?? "", cx)),
-      label && save()))
+      label && save(), label && wrong()))
     .child(row("Chat starts",
       pick("button", "By my button", l.chat === "button", "Plan in the issue, on a card", (cx) => set(view, l, { chat: "button" }, cx)),
       pick("auto", "Automatically", l.chat === "auto", "For issues that are opened after you linked the repo", (cx) => set(view, l, { chat: "auto" }, cx))))

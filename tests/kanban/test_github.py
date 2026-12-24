@@ -99,6 +99,19 @@ class Linking(GitHubCase):
         link = self.one()
         self.assertEqual((link["hears"], link["users"], link["approve"]), ("users", ["bob", "alice"], "me"), "the names stay; nobody named is only you")
 
+    def test_the_names_are_checked_on_github_before_anything_is_saved(self):
+        self.link(MINE, "--hears", "users:@BOB,bob, bob-b", "--approve", "users:Carol")
+        self.assertEqual((self.one()["users"], self.one()["approvers"]), (["bob", "Bob-B"], ["carol"]), "as GitHub writes them")
+        error = self.board("github", "set", MINE, "--chat", "auto", "--hears", "users:bob,bobb,github", "--approve", "users:dan", ok=False)["error"]
+        self.assertEqual(error["code"], "no-user")
+        self.assertIn("nobody on GitHub is called @bobb or @github", error["message"])
+        self.assertEqual((self.one()["users"], self.one()["approvers"], self.one()["chat"]), (["bob", "Bob-B"], ["carol"], "button"))
+        self.assertEqual(self.link("me/other", "--opens", "users:bobb", ok=False)["error"]["code"], "no-user")
+        self.github.down = 502
+        self.assertIn("502", self.board("github", "set", MINE, "--hears", "users:dan", ok=False)["error"]["message"])
+        self.board("github", "set", MINE, "--hears", "me")
+        self.assertEqual((self.one()["users"], self.one()["hears"]), (["bob", "Bob-B"], "me"), "without names nobody is asked for")
+
     def test_whom_claude_hears_at_first(self):
         self.github.repo("me/private", private=True)
         self.link(MINE)

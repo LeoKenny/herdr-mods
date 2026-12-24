@@ -240,7 +240,7 @@ Each link has its own settings:
 | Just do it | never (the default), or without planning for new issues: yours, those of you and the people you name, or always |
 
 "You" is any `gh` account that is logged in on the machine. Each setting has its own list of people: click **Selected people** and type their
-GitHub names, with commas. Those who agree are always heard, bots never. In a public repo, "everyone" means anyone on GitHub, and what they write
+GitHub names, with commas. GitHub is asked whether each of them exists; if one doesn't, nothing is saved and the field says which. Those who agree are always heard, bots never. In a public repo, "everyone" means anyone on GitHub, and what they write
 uses up your limits. When a private repo becomes public, "everyone" falls back to the people you named, until you choose it again.
 
 - **Issues come in** once, as cards in Ideas; pull requests don't. GitHub is asked every 3 minutes while a board is

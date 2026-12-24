@@ -13,6 +13,7 @@ class FakeGitHub:
         self.repos, self.asked, self.down, self.clock = {}, [], None, 0
         self.refuse = {}  # method -> the status it is refused with
         self.projects, self.unscoped = [], set()  # GitHub Projects; the accounts whose gh may not use them
+        self.people = {"me", "work", "alice", "Bob-B", "bob", "carol", "dan", "mallory"}
         self.changed = {}  # (repo, number) -> who changed its text, and who its title
         self.lose = False  # the next comment is posted, but its answer gets lost
 
@@ -98,6 +99,12 @@ class FakeGitHub:
             if account in self.unscoped:
                 return answer({"errors": [{}]}, 1, "gh: Your token has not been granted the required scopes to execute this query.")
             asked = json.loads(data)
+            names = re.findall(r'u\d+: user\(login: "([^"]+)"\)', asked["query"])
+            if names:
+                known = {p.lower(): p for p in self.people}
+                there = {f"u{n}": {"login": known[u.lower()]} if u.lower() in known else None for n, u in enumerate(names)}
+                lost = [k for k, v in there.items() if not v]
+                return answer({"data": there, **({"errors": [{"type": "NOT_FOUND", "path": [k]} for k in lost]} if lost else {})}, 1 if lost else 0, "gh: Could not resolve to a User" if lost else "")
             numbers = [int(n) for n in re.findall(r"i\d+: issue\(number: (\d+)\)", asked["query"])]
             if numbers:
                 there = {f"i{n}": {"number": n} if n in self.repos[f"{asked['variables']['owner']}/{asked['variables']['name']}"]["issues"] else None for n in numbers}

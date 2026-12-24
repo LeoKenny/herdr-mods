@@ -15,7 +15,7 @@ import {
   sessionState, linkState, chatState, chatSays, issueName, issueNotes, helpersNow, keyOf, setupText, sameFolder, placeOf, asksToStart, startHow, mergeHow, address, args, acceptsNow, workLine, noteOf, unmet, needsLine, acceptAfter, workedBefore, quickPending, canQuick, stateOn, tabName, ticksAtFirst, hasSessions, canDeleteSessions,
   COLUMN_MIN, GAP, fit,
 } from "./board.js";
-import { BOARDS, kanban, loadBoard, change, acceptCard } from "./store.js";
+import { BOARDS, SHOWN, kanban, loadBoard, change, acceptCard } from "./store.js";
 import { icon, iconButton, button, bar, field, tint, dialog } from "./ui.js";
 import { detail } from "./detail.js";
 import { secureMark } from "./secure.js";
@@ -233,15 +233,14 @@ export default class Kanban extends View {
       await before;
       let answer = null;
       try { answer = await change(space, command); } catch (e) {
-        notify({ title: "Kanban", body: e?.message ?? String(e), level: "error" });
-        failed?.();
+        if (failed?.(e) !== SHOWN) notify({ title: "Kanban", body: e?.message ?? String(e), level: "error" });
       }
       this.pending--;
       recount(space.machine);
       return answer;
     })();
     const done = this.queue;
-    cx.spawn(async (cx) => { const answer = await done; if (answer && this.space?.id === space.id) saved?.(answer, cx); if (!this.pending) this.load(cx); });
+    cx.spawn(async (cx) => { const answer = await done; if (answer && this.space?.id === space.id) saved?.(answer, cx); if (!answer) cx.notify(); if (!this.pending) this.load(cx); });
     cx.notify();
   }
 

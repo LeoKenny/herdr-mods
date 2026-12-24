@@ -3758,6 +3758,18 @@ class GitHub:
             found += [n for n in some if not there.get(f"i{n}")]
         return found
 
+    def people(self, logins):
+        """The names of these users as GitHub writes them; those that aren't a person there are left out. Organizations and programs aren't."""
+        query = f"{{ {' '.join(f'u{n}: user(login: {json.dumps(u)}) {{ login }}' for n, u in enumerate(logins))} }}"
+        try:
+            there = self.graphql(next(iter(self.accounts)), query)
+        except Refused as e:  # so it says that one is missing, with the others in its answer
+            answer = getattr(e, "answer", None) or {}
+            there = answer.get("data")
+            if not there or any(x.get("type") != "NOT_FOUND" for x in answer.get("errors") or []):
+                raise
+        return {u.lower(): there[f"u{n}"]["login"] for n, u in enumerate(logins) if there.get(f"u{n}")}
+
     def find(self, link, number):
         """An issue as (issue, None), or as (None, why) when it is gone; (None, None) when that isn't clear."""
         try:
@@ -3915,6 +3927,28 @@ def who(link, what):
     return "users" if link[what] == "all" and not link["private"] and what not in link["anyone"] else link[what]
 
 
+def names_in(text):
+    names = list(dict.fromkeys(u.strip().removeprefix("@") for u in text.split(",") if u.strip()))
+    wrong = [u for u in names if not re.fullmatch(LOGIN, u)]
+    if wrong:
+        raise Refused("bad-user", f"not a GitHub user name: {', '.join(wrong)}")
+    return names
+
+
+def check_people(args):
+    """Asks GitHub for the names that the user gives, before anything is saved: a wrong one would count for nobody, without a word."""
+    given = {what: names_in(text.partition(":")[2]) for what in WHO if (text := getattr(args, what) or "").startswith("users:")}
+    names = list(dict.fromkeys(u for users in given.values() for u in users))
+    if not names:
+        return
+    there = GitHub().people(names)
+    wrong = [f"@{u}" for u in names if u.lower() not in there]
+    if wrong:
+        raise Refused("no-user", f"nobody on GitHub is called {' or '.join(wrong)}. Nothing was saved; check the spelling. Only people count, no organizations")
+    for what, users in given.items():
+        setattr(args, what, "users:" + ",".join(dict.fromkeys(there[u.lower()] for u in users)))
+
+
 def set_who(link, what, text):
     rule, given, names = text.partition(":")
     rules = RULES.get(what, ("me", "users", "all"))
@@ -3923,11 +3957,7 @@ def set_who(link, what, text):
     if what == "runs" and rule != "no" and not link["folder"]:
         raise Refused("no-folder", f"\"Just do it\" works in a project folder, and {link['repo']} was linked without one. Name it: kanban board github set {link['repo']} --project DIR")
     if given:
-        users = [u.strip().removeprefix("@") for u in names.split(",") if u.strip()]
-        wrong = [u for u in users if not re.fullmatch(LOGIN, u)]
-        if wrong:
-            raise Refused("bad-user", f"not a GitHub user name: {', '.join(wrong)}")
-        link[WHO[what]] = list(dict.fromkeys(users))
+        link[WHO[what]] = names_in(names)
     link[what] = "me" if rule == "users" and not link[WHO[what]] else rule
     link["anyone"] = [w for w in link["anyone"] if w != what] + ([what] if rule == "all" and not link["private"] else [])
 
@@ -4016,6 +4046,8 @@ def link_line(link):
 def github_command(store, args, space):
     """`kanban board github`: the linked repos, a check, and what is done with the card of an issue."""
     what, text = args.github or "ls", None
+    if what in ("add", "set"):
+        check_people(args)
     if what == "add":
         link = add_link(store, space, args)
         text = f"Linked {link['repo']}{' with ' + link['folder'] if link['folder'] else ''}. Its issues come in with the next check: kanban board github check\n{link_line(link)}"

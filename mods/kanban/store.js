@@ -46,6 +46,9 @@ const ACCEPTS_IN = 600_000;
 export const acceptCard = (space, id, mode, by = "you") =>
   kanban(space, [`--name=${space.name ?? ""}`, `--folder=${space.folder ?? ""}`, "accept", String(id), ...(by === "you" ? [] : [`--by=${by}`]), ...(mode ? [`--${mode}`] : [])], ACCEPTS_IN);
 
+// What the `failed` of a change returns when it shows the reason itself, so that no notification does.
+export const SHOWN = Symbol("shown");
+
 // Every change also keeps the space's name and folder in its board.
 export const change = (space, args, timeout) =>
   kanban(space, [`--name=${space.name ?? ""}`, `--folder=${space.folder ?? ""}`, ...args], timeout);
