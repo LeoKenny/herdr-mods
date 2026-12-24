@@ -15,8 +15,10 @@ local function snacks()
   return ok and type(s) == "table" and s.rename and s or nil
 end
 
+-- expand_env off (local patch): a `$NAME` in a file name is part of the name,
+-- and expanding it would act on another file.
 local function norm(path)
-  return vim.fs.normalize(vim.fn.fnamemodify(path, ":p")):gsub("/$", "")
+  return vim.fs.normalize(vim.fn.fnamemodify(path, ":p"), { expand_env = false }):gsub("/$", "")
 end
 
 local function exists(path)
