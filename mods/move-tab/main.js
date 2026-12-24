@@ -1,5 +1,5 @@
 // Move a tab, with its running terminals, to another space on the same
-// machine, or to a new space. Opens on the focused tab (or props().target.id).
+// machine, or to a new space there. Opens on the focused tab (or props().target.id).
 // Type to filter, ↑/↓ and Enter to pick, Esc to leave. The work is done by
 // ~/.local/bin/herdr-move-tab: it parks each terminal and relabels it into
 // the target space, so Herdr adopts it there as a new tab. Splits and mod
@@ -38,13 +38,13 @@ export default class MoveTab extends View {
 
   rows() {
     const src = this.source();
-    if (!src || src.space.machine) return []; // the helper moves this computer's tabs only
+    if (!src) return [];
     const f = this.filter.toLowerCase();
     const out = spaces()
       .filter((s) => s.id !== src.space.id && s.machine === src.space.machine)
       .filter((s) => !f || s.name.toLowerCase().includes(f))
       .map((s) => ({ kind: "space", space: s }));
-    out.push({ kind: "new" });
+    out.push({ kind: "new", machine: src.space.machine });
     return out;
   }
 
@@ -57,7 +57,7 @@ export default class MoveTab extends View {
     cx.spawn(async () => {
       let err = null;
       try {
-        const res = await exec(`${home()}/.local/bin/herdr-move-tab`, args);
+        const res = await exec(`${home()}/.local/bin/herdr-move-tab`, args, { timeout: 120_000 }); // another machine is slow to answer
         if (res.code !== 0) err = (res.stderr || res.stdout).trim();
       } catch (e) {
         err = String(e);
@@ -75,7 +75,7 @@ export default class MoveTab extends View {
 
     const row = (r, i) => {
       const on = i === this.at;
-      const label = r.kind === "new" ? "New space" : r.space.name;
+      const label = r.kind !== "new" ? r.space.name : r.machine ? `New space on ${r.machine}` : "New space";
       const tabs = r.kind === "new" ? "" : `${r.space.tabs.length} tab${r.space.tabs.length === 1 ? "" : "s"}`;
       return h_flex()
         .id(r.kind === "new" ? "mt-new" : `mt-${r.space.id}`)
@@ -95,7 +95,7 @@ export default class MoveTab extends View {
         .child(div().text_size(11).text_color(t.dim).child(tabs));
     };
 
-    const title = src?.space.machine ? "Tabs on other machines can't be moved yet" : src ? `Move “${src.tab.name}” from ${src.space.name} to…` : "No tab to move";
+    const title = src ? `Move “${src.tab.name}” from ${src.space.name} to…` : "No tab to move";
 
     return v_flex()
       .id("move-tab")

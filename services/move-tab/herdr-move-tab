@@ -7,8 +7,13 @@ Herdr has no cross-space tab move, but it adopts any terminal labelled
 herdr.space/herdr.tab it doesn't already show. So each terminal of the tab is
 parked (pane removed, process kept) and relabelled into the target space
 under a fresh tab id; "new" makes a fresh space id, which Herdr turns into a
-new space. Terminals keep running throughout. Same machine only. A tab's
-split arrangement and mod panes are not carried over.
+new space. Terminals keep running throughout. A tab's split arrangement and mod
+panes are not carried over.
+
+A tab on another machine moves from here too, between that machine's spaces or
+to a new space on it; never from one machine to another. The app shows its ids
+as <machine>/<id>: herdr-app and hc take them like that, while the labels on a
+terminal hold the bare id.
 """
 import argparse
 import json
@@ -33,7 +38,18 @@ def labels(term):
     return json.loads(sh("hc", "get", term, "--json")).get("labels") or {}
 
 
-def wait(cond, what, timeout=8.0):
+def bare(ident):
+    """The id as a terminal's labels hold it, without the <machine>/ the app shows."""
+    return ident.split("/", 1)[-1]
+
+
+def new_id(kind, machine):
+    """A fresh space ("sp") or tab ("tb") id, as the app will show it."""
+    ident = kind + secrets.token_hex(16)
+    return f"{machine}/{ident}" if machine else ident
+
+
+def wait(cond, what, timeout):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         if cond():
@@ -42,16 +58,41 @@ def wait(cond, what, timeout=8.0):
     raise SystemExit(f"timed out waiting for {what}")
 
 
-def put_back(terms, space):
-    """After a failed move: the parked terminals go to a new tab of the space they came from,
-    so none is left running in no tab. One that is gone is passed over."""
-    tab = "tb" + secrets.token_hex(16)
-    for t in terms:
-        try:
-            if "herdr.tab" not in labels(t):
-                sh("hc", "label", t, f"herdr.space={space}", f"herdr.tab={tab}")
-        except SystemExit:
-            pass
+def put_back(terms, parking, space, moved_tab, timeout):
+    """After a failed move: every terminal that left its tab goes to a new tab of the space it
+    came from, so none is left half moved or running in no tab.
+
+    One already labelled into moved_tab is parked again first. One whose park was accepted
+    (parking) but hasn't finished is waited for. One that can't be read is given up on.
+    """
+    tab = new_id("tb", None)
+    left = list(terms)
+    unread = dict.fromkeys(terms, 0)
+    asked = set()
+    end = time.monotonic() + timeout
+    while left and time.monotonic() < end:
+        for t in list(left):
+            try:
+                now = labels(t).get("herdr.tab")
+            except SystemExit:
+                unread[t] += 1
+                if unread[t] == 3:
+                    left.remove(t)
+                continue
+            try:
+                if now is None:
+                    sh("hc", "label", t, f"herdr.space={bare(space)}", f"herdr.tab={tab}")
+                    left.remove(t)
+                elif now == bare(moved_tab):
+                    if t not in asked:
+                        sh("herdr-app", "do", "terminal.park", "--terminal", t)
+                        asked.add(t)
+                elif t not in parking:
+                    left.remove(t)  # it never left
+            except SystemExit:
+                pass  # tried again on the next round
+        if left:
+            time.sleep(0.1)
 
 
 def main():
@@ -67,16 +108,18 @@ def main():
     if not src:
         sys.exit(f"no tab {a.tab}")
     tab = next(t for t in src["tabs"] if t["id"] == a.tab)
-    if src.get("machine"):
-        sys.exit("tabs on other machines aren't supported yet")
+    machine = src.get("machine")
+    # Another machine answers more slowly.
+    timeout = 20.0 if machine else 8.0
     if a.dest == "new":
-        dest = "sp" + secrets.token_hex(16)
+        dest = new_id("sp", machine)
     else:
         d = next((s for s in spaces if s["id"] == a.dest), None)
         if not d:
             sys.exit(f"no space {a.dest}")
-        if d.get("machine"):
-            sys.exit("can't move a tab to another machine")
+        if d.get("machine") != machine:
+            sys.exit(f"can't move a tab from {machine or 'this computer'} to {d.get('machine') or 'this computer'}: "
+                     "a running terminal can't change machine")
         if d["id"] == src["id"]:
             sys.exit("the tab is already in that space")
         dest = d["id"]
@@ -85,19 +128,22 @@ def main():
     if not terms:
         sys.exit("that tab has no terminals to move")
     name = a.name if a.name is not None else (None if tab["name"].isdigit() else tab["name"])
-    new_tab = "tb" + secrets.token_hex(16)
+    new_tab = new_id("tb", machine)
 
+    parking = []
     try:
         for t in terms:
             sh("herdr-app", "do", "terminal.park", "--terminal", t)
+            parking.append(t)
         # Parking finishes in the background and drops the labels; relabelling
         # before that would be undone.
         for t in terms:
-            wait(lambda: "herdr.tab" not in labels(t), f"{t} to park")
+            wait(lambda: "herdr.tab" not in labels(t), f"{t} to park", timeout)
         for t in terms:
-            sh("hc", "label", t, f"herdr.space={dest}", f"herdr.tab={new_tab}")
+            sh("hc", "label", t, f"herdr.space={bare(dest)}", f"herdr.tab={bare(new_tab)}")
     except SystemExit:
-        put_back(terms, src["id"])
+        # Longer than one step: a park that timed out may still be on its way.
+        put_back(terms, parking, src["id"], new_tab, 3 * timeout)
         raise
 
     def landed():
@@ -107,7 +153,7 @@ def main():
                     return len([x for x in tb["terminals"] if x.get("terminal")]) == len(terms)
         return False
 
-    wait(landed, "Herdr to show the moved tab")
+    wait(landed, "Herdr to show the moved tab", timeout)
     if name:
         sh("herdr-app", "do", "tab.rename", "--id", new_tab, "--name", name)
     if not a.no_follow:
