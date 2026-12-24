@@ -128,6 +128,43 @@ class Repo(Case):
         self.write(path, f"#!/bin/sh\n{line}\n")
         os.chmod(path, 0o755)
 
+    def someone_else(self):
+        """Another clone of origin, whose pushes this project hasn't fetched."""
+        other = os.path.join(self.tmp.name, "other")
+        if not os.path.isdir(other):
+            subprocess.run(["git", "clone", "-q", "-b", "main", self.origin, other], check=True, env=GIT_ENV)
+        return other
+
+    def origin_moves_on(self, name="more.txt", branch="main"):
+        """Somebody pushes a commit to origin; returns it."""
+        other = self.someone_else()
+        self.commit(other, name)
+        git(other, "push", "-q", "origin", f"HEAD:{branch}")
+        return self.sha("HEAD", other)
+
+    def merged_on_origin(self, into="main"):
+        """feat is merged on origin only, as by a pull request; returns the merge."""
+        git(self.worktree, "push", "-q", "origin", "feat")
+        other = self.someone_else()
+        git(other, "fetch", "-q", "origin")
+        git(other, "checkout", "-q", "-B", into, f"origin/{into}")
+        git(other, "merge", "-q", "--no-ff", "origin/feat", "-m", "Merge pull request #1")
+        git(other, "push", "-q", "origin", into)
+        return self.sha(into, other)
+
+    def spying(self, *skip):
+        """Notes what the command asks git, in self.asked; the subcommands in `skip` do nothing."""
+        real, self.asked = kanban.git, []
+
+        def spy(folder, *args, **more):
+            self.asked.append(args)
+            return subprocess.CompletedProcess(args, 0, "", "") if args[0] in skip else real(folder, *args, **more)
+
+        return mock.patch.object(kanban, "git", spy)
+
+    def fetches(self):
+        return [args for args in self.asked if args[0] == "fetch"]
+
     def refuse_pushes(self):
         self.hook_of(self.origin, "pre-receive", "echo 'main is protected' >&2; exit 1")
 
@@ -239,16 +276,28 @@ class Accepting(Repo):
         self.assertIn("origin has commits of feat that aren't in main", self.card()["merging"])
         self.assertEqual(self.sha("feat", self.origin), theirs)
 
-    def test_a_commit_pushed_since_the_last_fetch_refuses_the_delete(self):
+    def pushed_since_the_last_fetch(self):
+        """The work is merged, and then somebody pushes a commit to its branch; returns that commit."""
         self.write_work()
         self.merge()
-        seen = self.sha("feat", self.origin)
-        self.commit(self.worktree, "theirs.txt")
-        git(self.worktree, "push", "-q", "origin", "feat")
-        theirs = self.sha("feat", self.origin)
-        git(self.worktree, "reset", "-q", "--hard", "HEAD~1")
-        git(self.project, "update-ref", "refs/remotes/origin/feat", seen)
-        self.accept(ok=False)
+        git(self.someone_else(), "checkout", "-q", "feat")
+        return self.origin_moves_on("theirs.txt", branch="feat")
+
+    def test_a_commit_pushed_since_the_last_fetch_is_seen_and_goes_back(self):
+        theirs = self.pushed_since_the_last_fetch()
+        self.accept()
+        self.assertEqual(self.column(), "executing")
+        self.assertIn("origin has commits of feat that aren't in main", self.card()["merging"])
+        self.assertEqual(self.sha("feat", self.origin), theirs)
+        self.assertTrue(has_ref(self.project, "refs/heads/feat"))
+
+    def test_a_commit_pushed_after_the_fetch_refuses_the_delete(self):
+        theirs = self.pushed_since_the_last_fetch()
+        with self.spying("fetch"):
+            r = self.accept(ok=False)
+        self.assertEqual(len(self.fetches()), 1)
+        self.assertEqual(r["error"]["code"], "push-failed")
+        self.assertEqual(self.column(), "review")
         self.assertEqual(self.sha("feat", self.origin), theirs)
         self.assertTrue(has_ref(self.project, "refs/heads/feat"))
 
@@ -596,15 +645,11 @@ class Merging(Repo):
         self.assertTrue(os.path.exists(self.worktree))
 
     def test_an_origin_that_is_ahead_is_not_overwritten(self):
-        other = os.path.join(self.tmp.name, "other")
-        subprocess.run(["git", "clone", "-q", "-b", "main", self.origin, other], check=True, env=GIT_ENV)
-        self.commit(other)
-        git(other, "push", "-q", "origin", "main")
-        ahead = self.sha("main", other)
-        self.accept()
-        self.assertEqual(self.column(), "executing")
-        self.assertIn("it is merged here, but git couldn't push main", self.card()["merging"])
-        self.assertEqual(self.sha("main", self.origin), ahead)
+        self.before = self.origin_moves_on()  # the merge is made on top of it
+        self.merges()
+        self.assertEqual(self.sha("main", self.origin), self.sha("main"))
+        self.assertEqual(self.read(self.project, "more.txt"), "more\n")
+        self.assertEqual(self.read(self.project, "feature.txt"), "feature\n")
 
     def test_a_conflict_goes_back_before_any_file_is_touched(self):
         self.commit(self.project, "feature.txt")
@@ -769,6 +814,242 @@ class Merging(Repo):
         self.assertEqual(kanban.git_says(r), "fatal: can't read 'https://host/x'")
 
 
+class Fetching(Repo):
+    """Accept fetches first: it judges the work by what origin has now, and brings the target up to date."""
+
+    def setUp(self):
+        super().setUp()
+        self.write_work()
+        self.before = self.sha("main")
+
+    def exclude(self, line):
+        with open(os.path.join(self.project, ".git", "info", "exclude"), "a") as f:
+            f.write(line + "\n")
+
+    def assert_done_with(self, main):
+        """Done with main at a commit that somebody else made: nothing was merged here."""
+        self.assertEqual((self.column(), self.card()["merging"]), ("done", None))
+        self.assertEqual((self.sha("main"), self.sha("main", self.origin)), (main, main))
+        self.assertFalse(has_ref(self.project, "refs/heads/feat"))
+        self.assertFalse(has_ref(self.project, "refs/remotes/origin/feat"))
+        self.assertFalse(os.path.exists(self.worktree))
+        self.assertEqual(git(self.origin, "branch", "--list", "feat").stdout.strip(), "")
+        self.assertEqual(git(self.project, "status", "--porcelain").stdout, "")
+
+    def goes_back(self, *why, main=None):
+        """The card is back with the reasons, and main here, main on origin and the branch are as they were."""
+        ahead, feat = self.sha("main", self.origin), self.sha("feat")
+        self.accept()
+        self.assertEqual(self.column(), "executing")
+        for text in ("feat isn't merged into main. Accept couldn't do it by itself: ", *why):
+            self.assertIn(text, self.card()["merging"])
+        self.assertEqual((self.sha("main"), self.sha("main", self.origin), self.sha("feat")), (main or self.before, ahead, feat))
+        self.assertTrue(os.path.exists(self.worktree))
+
+    def test_work_merged_on_origin_only_is_not_merged_again(self):
+        merged = self.merged_on_origin()
+        self.accept()
+        self.assert_done_with(merged)
+        self.assertEqual(self.read(self.project, "feature.txt"), "feature\n")
+
+    def test_work_merged_on_origin_whose_branch_is_deleted_there_too(self):
+        merged = self.merged_on_origin()
+        git(self.origin, "update-ref", "-d", "refs/heads/feat")
+        self.accept()
+        self.assert_done_with(merged)
+
+    def test_work_merged_on_origin_whose_branch_is_gone_here_is_judged_by_its_commit(self):
+        merged = self.merged_on_origin()
+        git(self.project, "worktree", "remove", "--force", self.worktree)
+        git(self.project, "branch", "-D", "feat")
+        self.accept()
+        self.assert_done_with(merged)
+
+    def test_a_branch_that_stays_and_is_merged_on_origin_is_done(self):
+        git(self.project, "branch", "trunk", "feat")
+        git(self.project, "push", "-q", "origin", "trunk", "main:dev")
+        git(self.project, "remote", "set-head", "origin", "trunk")
+        git(self.project, "checkout", "-q", "-b", "dev", "main")
+        merged = self.merged_on_origin(into="dev")
+        self.board("edit", 1, "--branch", "trunk", "--target", "dev", "--worktree", "")
+        self.accept()
+        self.assertEqual(self.column(), "done")
+        self.assertEqual(self.sha("dev"), merged)
+        self.assertTrue(has_ref(self.project, "refs/heads/trunk"))
+        self.assert_on_origin("trunk")
+
+    def test_the_target_in_a_linked_worktree_is_brought_up_to_date_there(self):
+        git(self.project, "checkout", "-q", "-b", "other")
+        tree = os.path.join(self.tmp.name, "main-tree")
+        git(self.project, "worktree", "add", "-q", tree, "main")
+        merged = self.merged_on_origin()
+        self.accept()
+        self.assert_done_with(merged)
+        self.assertTrue(os.path.exists(os.path.join(tree, "feature.txt")))
+        self.assertFalse(os.path.exists(os.path.join(self.project, "feature.txt")))
+
+    def test_local_changes_that_are_not_in_the_way_stay(self):
+        merged = self.merged_on_origin()
+        self.write(os.path.join(self.project, "app.txt"), "mine\n")
+        git(self.project, "add", "app.txt")
+        self.accept()
+        self.assertEqual((self.column(), self.sha("main")), ("done", merged))
+        self.assertEqual(git(self.project, "status", "--porcelain").stdout, "M  app.txt\n")
+
+    def test_a_conflict_with_what_origin_has_goes_back_with_main_up_to_date(self):
+        ahead = self.origin_moves_on("feature.txt")
+        self.goes_back("it conflicts with main in feature.txt", main=ahead)
+        self.assertFalse(has_ref(self.project, "MERGE_HEAD"))
+        self.assertEqual(git(self.project, "status", "--porcelain").stdout, "")
+
+    def test_a_target_that_went_both_ways_is_left_to_a_session(self):
+        for merged_there in (False, True):
+            with self.subTest(merged_there=merged_there):
+                if merged_there:
+                    self.board("move", 1, "review")
+                    self.merged_on_origin()
+                else:
+                    self.commit(self.project, "ours.txt")
+                    self.before = self.sha("main")
+                    self.origin_moves_on("theirs.txt")
+                self.goes_back("main here and main on origin both have commits that the other one doesn't have")
+
+    def test_work_merged_here_already_with_an_origin_that_is_ahead_is_refused_by_the_push(self):
+        self.merge(push_target=False, push_branch=False)
+        merged, ahead = self.sha("main"), self.origin_moves_on()
+        self.accept()
+        self.assertEqual(self.column(), "executing")
+        self.assertIn("Accept couldn't do it by itself: git couldn't push main", self.card()["merging"])
+        self.assertEqual((self.sha("main"), self.sha("main", self.origin)), (merged, ahead))
+
+    def test_a_new_or_an_ignored_file_in_the_way_is_not_overwritten(self):
+        self.origin_moves_on("notes.txt")
+        self.write(os.path.join(self.project, "notes.txt"), "mine\n")
+        why = f"main is behind origin, and files in {self.project} are in the way: notes.txt"
+        self.goes_back(why)
+        self.board("move", 1, "review")
+        self.exclude("notes.txt")
+        self.goes_back(why)
+        self.assertEqual(self.read(self.project, "notes.txt"), "mine\n")
+
+    def test_a_changed_file_in_the_way_stays_and_is_not_stashed(self):
+        other = self.someone_else()
+        self.write(os.path.join(other, "app.txt"), "two\n")
+        git(other, "commit", "-q", "-a", "-m", "app")
+        git(other, "push", "-q", "origin", "main")
+        self.write(os.path.join(self.project, "app.txt"), "mine\n")
+        git(self.project, "config", "merge.autostash", "true")
+        self.goes_back(f"main is behind origin, and git couldn't fast-forward it in {self.project}")
+        self.assertEqual(self.read(self.project, "app.txt"), "mine\n")
+        self.assertEqual(git(self.project, "stash", "list").stdout, "")
+
+    def test_a_merge_under_way_in_the_folder_of_the_target_is_left_alone(self):
+        git(self.project, "branch", "topic", "main")
+        git(self.project, "checkout", "-q", "topic")
+        self.commit(self.project, "topic.txt")
+        git(self.project, "checkout", "-q", "main")
+        git(self.project, "merge", "-q", "--no-ff", "--no-commit", "topic")
+        theirs = self.sha("MERGE_HEAD")
+        self.merged_on_origin()
+        self.goes_back(f"main is behind origin, and a merge is under way in {self.project}")
+        self.assertEqual(self.sha("MERGE_HEAD"), theirs)
+
+    def test_a_target_that_is_checked_out_nowhere_goes_back(self):
+        git(self.project, "checkout", "-q", "-b", "other")
+        self.merged_on_origin()
+        self.goes_back("main is behind origin, and main is checked out in no folder")
+
+    def test_a_hook_that_takes_too_long_after_the_fast_forward_does_not_hold_it(self):
+        merged = self.merged_on_origin()
+        self.hook_of(os.path.join(self.project, ".git"), "post-merge", "sleep 20")
+        real, free = kanban.git, []
+
+        def git_(folder, *args, **more):
+            if args[0] == "merge":
+                more["timeout"] = 1
+            if args[:2] == ("worktree", "remove"):
+                with open(os.path.join(self.boards, ".lock"), "a") as f:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises when it is held
+                free.append(True)
+            return real(folder, *args, **more)
+
+        with mock.patch.object(kanban, "git", git_):
+            self.accept()
+        self.assertEqual(free, [True], "the clean-up went on before the board was locked")
+        self.assert_done_with(merged)
+
+    def test_without_a_network_it_goes_on_with_what_is_known(self):
+        """The fetch fails; the merge is made here, and the push says that origin can't be reached."""
+        feat = self.sha("feat")
+        os.rename(self.origin, self.origin + ".away")
+        self.accept()
+        self.assertEqual(self.column(), "executing")
+        self.assertIn("it is merged here, but git couldn't push main", self.card()["merging"])
+        self.assertEqual(self.sha("main^2"), feat)
+        os.rename(self.origin + ".away", self.origin)
+        self.board("move", 1, "review")
+        self.accept()
+        self.assertEqual((self.column(), self.sha("main", self.origin)), ("done", self.sha("main")))
+
+    def test_a_fetch_that_takes_too_long_is_ended_and_the_work_is_merged(self):
+        slow = os.path.join(self.tmp.name, "slow-upload-pack")
+        self.write(slow, "#!/bin/sh\nsleep 20\n")
+        os.chmod(slow, 0o755)
+        git(self.project, "config", "remote.origin.uploadpack", slow)
+        started = time.monotonic()
+        with mock.patch.object(kanban, "FETCH_TIMEOUT", 1):
+            self.accept()
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertEqual((self.column(), self.sha("main", self.origin)), ("done", self.sha("main")))
+
+    def test_it_fetches_once_without_tags_and_other_refs_stay(self):
+        git(self.project, "push", "-q", "origin", "main:old")
+        git(self.origin, "update-ref", "-d", "refs/heads/old")
+        git(self.origin, "tag", "v1", "main")
+        self.origin_moves_on()
+        with self.spying():
+            self.accept()
+        self.assertEqual(self.fetches(), [("fetch", "--no-tags", "origin")])
+        self.assertEqual(self.column(), "done")
+        self.assertTrue(has_ref(self.project, "refs/remotes/origin/old"))
+        self.assertFalse(has_ref(self.project, "refs/tags/v1"))
+
+    def test_the_board_is_not_locked_while_it_fetches_and_fast_forwards(self):
+        merged, real, free = self.merged_on_origin(), kanban.git, []
+
+        def git_(folder, *args, **more):
+            if args[0] in ("fetch", "merge"):
+                with open(os.path.join(self.boards, ".lock"), "a") as f:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises when it is held
+                free.append(args[0])
+            return real(folder, *args, **more)
+
+        with mock.patch.object(kanban, "git", git_):
+            self.accept()
+        self.assertEqual(free, ["fetch", "merge"])
+        self.assert_done_with(merged)
+
+    def test_nothing_is_fetched_where_accept_has_nothing_to_judge(self):
+        def accepts(why, *extra, ok=True):
+            with self.subTest(why), self.spying():
+                self.accept(*extra, ok=ok)
+                self.assertEqual(self.fetches(), [])
+
+        self.board("move", 1, "tasks")
+        accepts("not in Review", ok=False)
+        self.board("move", 1, "review")
+        accepts("just", "--just")
+        self.board("move", 1, "review")
+        self.board("edit", 1, "--branch", "")
+        accepts("no branch", ok=False)
+        accepts("no branch, a session looks for it", "--check")
+        self.board("move", 1, "review")
+        self.write_work()
+        git(self.project, "remote", "rename", "origin", "upstream")
+        accepts("no origin")
+        self.assertEqual(self.column(), "done")
+
+
 class Hooked(Repo):
     def back_with_the_mark(self):
         """The card is back in Executing with the mark, and its session is linked."""
@@ -833,6 +1114,16 @@ class Hooked(Repo):
         self.assertEqual(card["column"], "stuck")
         self.assertEqual(card["stuck"], "the work is done")
         self.assertIsNotNone(card["merging"], "the mark stays until the work is done or the user moves it")
+
+    def test_a_stop_fetches_nothing(self):
+        """The hook has ten seconds: work merged on origin counts once the session fetched it."""
+        self.back_with_the_mark()
+        self.merged_on_origin()
+        with self.spying():
+            card = self.hook(STOP)
+        self.assertEqual(card["column"], "stuck")
+        self.assertTrue(self.asked, "it did ask git")
+        self.assertEqual(self.fetches(), [])
 
     def test_a_stop_without_a_message_still_says_why(self):
         self.back_with_the_mark()

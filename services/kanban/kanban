@@ -643,12 +643,13 @@ def change_steps(card, args):
 
 # --- The work of a card, as git sees it ---------------------------------------------------------
 # Reading uses local git only: the hook runs it after a session stops, with ten seconds to answer.
-# Accept is the only one that merges (merge_work()), pushes and deletes (clean_up()).
+# Accept is the only one that fetches, merges and pushes (merge_work()), and deletes (clean_up()).
 
 # Files that git doesn't track and that can be rebuilt: deleted without asking. gpui-kit.d.ts is written
 # into a mod's folder by every run of `herdr-app check`.
 CACHES = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", "node_modules", "gpui-kit.d.ts"}
 GIT_TIMEOUT = 8
+FETCH_TIMEOUT = 20  # seconds; an Accept without a network goes on after it
 MERGE_TIMEOUT = 60  # seconds, for a merge and for a push, with the project's own hooks; the board's lock isn't held then
 CLAUDE_LOCK = "claude session "  # how the reason of Claude Code's own lock starts (2.1.355)
 
@@ -826,7 +827,7 @@ def work_problems(card, cleaned):
     Before the clean-up (cleaned=False): the branch is merged into its target, the target is pushed
     where it exists on origin, and the worktree holds nothing but caches. After it (cleaned=True):
     the branch, its worktree and its branch on origin are all gone. A branch that is gone is judged by
-    the commit recorded on the card.
+    the commit recorded on the card. Origin is judged as it was when somebody last fetched: this never does.
 
     Work committed straight on the target (branch == target) has nothing to merge or clean up: before
     and after, the target is there and, where origin has it, pushed. Its folders aren't looked at, as
@@ -893,6 +894,10 @@ def work_problems(card, cleaned):
 def merge_work(card):
     """Merges the work of an accepted card into its target and pushes the target, when nothing else is missing.
 
+    It fetches first, so that work merged on origin (by a pull request, say) counts, and a merge made here goes
+    on top of what origin has. Without a network it goes on with what is known of origin: the push, and the
+    lease of the delete in clean_up(), are refused when origin has moved on.
+
     Returns why it couldn't, for the session that does it then; None when it did, or when there was
     nothing that it may do by itself. work_problems() judges afterwards. Nothing is forced, and no change
     of somebody else is touched: anything in the way is left to that session.
@@ -901,8 +906,16 @@ def merge_work(card):
     branch, target = work.get("branch"), work.get("target")
     if not branch or not target:
         return None
+    if project and git(project, "remote", "get-url", "origin").returncode == 0:
+        git(project, "fetch", "--no-tags", "origin", timeout=FETCH_TIMEOUT)
+    may_do = {not_merged(work), not_pushed(work)}
     problems = work_problems(card, cleaned=False)
-    if not problems or set(problems) - {not_merged(work), not_pushed(work)} or not git_sha(project, f"refs/heads/{branch}"):
+    if not_merged(work) in problems and not set(problems) - may_do:
+        why = fast_forward(project, target)
+        if why:
+            return why
+        problems = work_problems(card, cleaned=False)
+    if not problems or set(problems) - may_do or not git_sha(project, f"refs/heads/{branch}"):
         return None
     merges = not_merged(work) in problems
     if merges:
@@ -917,6 +930,51 @@ def merge_work(card):
     return None
 
 
+def fast_forward(project, target):
+    """Fast-forwards the target to what origin has of it, in the folder where it is checked out.
+
+    Returns why it couldn't, or None: also when origin has nothing new.
+    """
+    ours, theirs = git_sha(project, f"refs/heads/{target}"), git_sha(project, f"refs/remotes/origin/{target}")
+    if not ours or not theirs or is_ancestor(project, theirs, ours):
+        return None
+    if not is_ancestor(project, ours, theirs):
+        return f"{target} here and {target} on origin both have commits that the other one doesn't have"
+    behind = f"{target} is behind origin, and "
+    folder, why = folder_to_merge_in(project, target)
+    why = why or files_in_the_way(project, folder, ours, theirs)
+    if why:
+        return behind + why
+    r = git(folder, "merge", "--ff-only", "--no-squash", "--no-autostash", theirs, timeout=MERGE_TIMEOUT)
+    # Judged by the branch: a post-merge hook that takes too long is ended after the fast-forward was made.
+    if git_sha(project, f"refs/heads/{target}") != theirs:
+        return f"{behind}git couldn't fast-forward it in {folder}: {git_says(r)}"
+    return None
+
+
+def folder_to_merge_in(project, target, worktree=None):
+    """The folder where the target is checked out, and why nothing can be merged there now, or None.
+    Nothing may be under way in the worktree of the work either."""
+    folder = folder_with(project, target)
+    if not folder:
+        return None, f"{target} is checked out in no folder"
+    for path in (folder, worktree):
+        what = path and os.path.isdir(path) and under_way(path)
+        if what:
+            return folder, f"{what} is under way in {path}"
+    return folder, None
+
+
+def files_in_the_way(project, folder, ours, theirs):
+    """Why the files that a merge adds can't be written in a folder, or None. `theirs` is the commit or tree it
+    ends with. Git refuses to overwrite changed and new files, but not files that it ignores."""
+    r = git(project, "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=A", ours, theirs)
+    if r.returncode:
+        return f"git couldn't compare the merge: {git_says(r)}"
+    there = [name for name in r.stdout.split("\0") if name and is_taken(folder, name)]
+    return f"files in {folder} are in the way: {', '.join(there[:5])}" if there else None
+
+
 def merge_into(project, work):
     """The merge itself, in the folder where the target is checked out. Returns why it wasn't made, or None."""
     branch, target = work["branch"], work["target"]
@@ -926,13 +984,9 @@ def merge_into(project, work):
         lock = others_lock(path)
         if lock:
             return f"its worktree {path} is locked ({lock})"
-    folder = folder_with(project, target)
-    if not folder:
-        return f"{target} is checked out in no folder"
-    for path in (folder, work.get("worktree")):
-        what = path and os.path.isdir(path) and under_way(path)
-        if what:
-            return f"{what} is under way in {path}"
+    folder, why = folder_to_merge_in(project, target, work.get("worktree"))
+    if why:
+        return why
 
     # First without touching a file. Before git 2.38 this fails, and a session merges.
     ours, theirs = f"refs/heads/{target}", f"refs/heads/{branch}"
@@ -942,11 +996,9 @@ def merge_into(project, work):
         return f"it conflicts with {target} in {shorten(', '.join(conflicts), 200)}"
     if r.returncode or not tree:
         return f"git couldn't try the merge: {git_says(r)}"
-    # Git refuses to overwrite changed and new files, but not files that it ignores.
-    r = git(project, "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=A", ours, tree)
-    there = [name for name in r.stdout.split("\0") if name and is_taken(folder, name)]
-    if r.returncode or there:
-        return f"files in {folder} are in the way: {', '.join(there[:5])}" if there else f"git couldn't compare the merge: {git_says(r)}"
+    why = files_in_the_way(project, folder, ours, tree)
+    if why:
+        return why
 
     tip, merged, why = git_sha(project, theirs), False, None
     try:
@@ -1048,7 +1100,7 @@ def clean_up(project, work):
 
 
 def accept_card(board, card, mode=None, by="you", why=None):
-    """Review -> Done, by the user's Accept. merge_first() has merged and pushed what it could.
+    """Review -> Done, by the user's Accept. merge_first() has fetched, merged and pushed what it could.
 
     A card whose work is merged and pushed, with nothing left but caches, has its branch and worktree
     removed and goes to Done; of one whose branch stays (kept_branch()), or that is committed straight on
