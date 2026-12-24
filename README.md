@@ -8,7 +8,7 @@ My [Herdr](https://herdr.dev) mods, shared by every machine I run Herdr on.
 |---|---|
 | `mods/<name>/` | one mod: its code, `mod.json`, `README.md`, `RECIPE.md`, `LICENSE` |
 | `services/<name>/` | a background service or a helper a mod needs, with its installer and tests (also `session-bar`'s Claude plugin, `move-tab`'s script, `kanban`'s command, herdr-nvim's app source) |
-| `services/herdr-nvim/upstream/`, `services/git/upstream/` | the whole upstream project each of those mods comes from, untouched, with the local changes as `local-changes.patch` beside them; herdr-nvim's installer builds from the first, the git mod's source is the second |
+| `services/herdr-nvim/upstream/`, `services/git/upstream/` | the whole upstream project each of those mods comes from, untouched, with the local changes as `local-changes.patch` beside them; `services/herdr-nvim/install.sh` installs the first with the patch applied, the git mod's source is the second |
 | `upstream/` | an untouched copy of an upstream project, with `update.sh` to bring in a newer one |
 | `.claude-plugin/marketplace.json` | lets Claude Code install `session-bar`'s plugin from this repo |
 | `tests/<name>/` | the tests of a mod (Node `node:test` or Python `unittest`) |
@@ -64,6 +64,7 @@ Tests that need something this machine may not have skip themselves:
   (`npm pack material-icon-theme@5.40.0`, then extract it).
 - `tests/herdr-nvim/app-install.test.cjs` needs the release build of herdr-nvim
   (`cargo build --release` in `services/herdr-nvim/upstream`).
+- `tests/herdr-nvim/fs.test.cjs` needs `nvim`.
 - `tests/git/vendor.test.cjs` runs bun's checks when bun and the dependencies are installed
   (`bun install` in `services/git/upstream`).
 

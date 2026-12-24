@@ -600,3 +600,18 @@ diff -ruN a/mods/herdr-nvim-header/main.js b/mods/herdr-nvim-header/main.js
          let file = null;
          try { file = (text && JSON.parse(text).file) || null; } catch {}
          if (file !== this.file) { this.file = file; cx.notify(); }
+diff -ruN a/lua/herdr-nvim/fs.lua b/lua/herdr-nvim/fs.lua
+--- a/lua/herdr-nvim/fs.lua
++++ b/lua/herdr-nvim/fs.lua
+@@ -15,8 +15,10 @@
+   return ok and type(s) == "table" and s.rename and s or nil
+ end
+ 
++-- expand_env off (local patch): a `$NAME` in a file name is part of the name,
++-- and expanding it would act on another file.
+ local function norm(path)
+-  return vim.fs.normalize(vim.fn.fnamemodify(path, ":p")):gsub("/$", "")
++  return vim.fs.normalize(vim.fn.fnamemodify(path, ":p"), { expand_env = false }):gsub("/$", "")
+ end
+ 
+ local function exists(path)

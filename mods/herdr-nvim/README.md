@@ -26,15 +26,20 @@ in the system's app) is for this computer's files; and a preview reads at most 1
   installs it (Homebrew, or Neovim's release into the user's data folder); the card in the mod offers
   to run it.
 - herdr-nvim's app and wrapper, built and written per machine by its install command,
-  `services/herdr-nvim/upstream/herdr-app/install.sh` (it needs cargo, or a prebuilt `--binary`, and
-  the Herdr app open). `services/herdr-nvim/app/` is a copy of the app's Lua, plugin and Neovim
-  installer; the install takes them from `upstream/`. `sync-mods.sh` never copies the wrapper or the
-  build.
+  `services/herdr-nvim/install.sh` (it needs cargo, or a prebuilt `--binary`, and the Herdr app
+  open). It installs `upstream/` with `services/herdr-nvim/local-changes.patch` applied: the patch
+  goes into a temporary copy, and the copy's `herdr-app/install.sh` runs with the same arguments.
+  `upstream/herdr-app/install.sh` run by itself installs without the patch, and then a file name
+  with `$NAME` in it can make the tree change or delete another file. `sync-mods.sh` never copies
+  the wrapper or the build.
+- `services/herdr-nvim/app/` is a copy of the app's Lua, plugin and Neovim installer, the Lua with
+  the patch applied. The install doesn't read it.
 
-**The order matters: install first, then `sync-mods.sh`.** The install writes upstream's own mods,
-without our changes for remote spaces, so sync again after every reinstall. On a machine that was
+**The order matters: install first, then `sync-mods.sh`.** The install writes the mods without this
+repo's added files (README, licences), so sync again after every reinstall. On a machine that was
 synced first, it stops, because the folders aren't ones it wrote: move `herdr-nvim` and
-`herdr-nvim-header` out of Herdr's mods folder, install, then sync.
+`herdr-nvim-header` out of Herdr's mods folder, install, then sync. A tab's nvim that is already
+running keeps the old Lua until its pair is opened again (with unsaved work, until it is closed).
 
 ## Files
 
@@ -52,9 +57,10 @@ synced first, it stops, because the folders aren't ones it wrote: move `herdr-nv
 
 `tests/herdr-nvim/pure.test.cjs` checks the sync rule (what happens on first look, a tab switch,
 Files opened or closed, nvim closed) and the machine-prefix helpers. `remote.test.cjs` checks that the
-mod is upstream's plus `services/herdr-nvim/local-changes.patch`, and what remote spaces do.
-`app.test.cjs`, `app-install.test.cjs` and `install-nvim.test.cjs` check the app part and its
-installers.
+mod and `app/lua` are upstream's plus `services/herdr-nvim/local-changes.patch`, and what remote
+spaces do. `fs.test.cjs` runs the tree's file operations in headless nvim on file names with `$NAME`.
+`local-install.test.cjs` checks `services/herdr-nvim/install.sh`. `app.test.cjs`,
+`app-install.test.cjs` and `install-nvim.test.cjs` check the app part and upstream's installers.
 
 ## License
 
