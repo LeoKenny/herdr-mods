@@ -108,6 +108,12 @@ What is still not verified or not done:
 per-machine herdr-nvim files alone. The mods are copied, not linked, because Herdr does not reload
 a mod it reaches through a symlink.
 
+The `settings` of an installed `mod.json` belong to the machine and are kept: a non-empty block
+replaces the repo's one whole (no merge by key), and everything else in `mod.json` comes from the
+repo. So settings that once came from the repo stay installed too: changing or removing them in the
+repo later doesn't reach that machine. Edit the installed file for that. Keeping them needs
+`python3`; without it, that mod's `mod.json` is left as it is and the sync says so.
+
 A mod that is removed or renamed in the repo stays installed and goes on running. After the sync,
 `sync-mods.sh` lists the folders of those mods (`--watch` again only when the list changes) and never
 deletes them: delete the ones you don't want. A folder in `mods/` without `mod.json` is not synced. It finds them in the repo's git history, so Herdr's own
