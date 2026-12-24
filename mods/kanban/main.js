@@ -18,6 +18,7 @@ import {
 import { BOARDS, kanban, loadBoard, change, acceptCard } from "./store.js";
 import { icon, iconButton, button, bar, field, tint, dialog } from "./ui.js";
 import { detail } from "./detail.js";
+import { secureMark } from "./secure.js";
 import { giveSession, isRepository, setupOf, quickSetup } from "./session.js";
 import { setupDialog, startDialog } from "./start.js";
 import { sessionsDialog, loadSessions, rowState, eraseTicked } from "./sessions.js";
@@ -859,11 +860,12 @@ export default class Kanban extends View {
         h_flex().gap(8).items_center().text_size(11).text_color(t.dim)
           .child(div().flex_none().font_semibold().child(`#${card.id}`))
           .when(!!card.project, (el) => el.child(div().flex_1().min_w(0).truncate().child(folderName(card.project))))
-          .when(!!card.secure, (el) => el.child(icon("shield", 12, t.ansi2)))
           .when(card.createdBy !== "you", (el) => el.child(div().flex_none().child("by an agent")))
-          .when(canQuick(card, session), (el) => el.child(div().flex_1()).child(
+          .when(!card.project, (el) => el.child(div().flex_1()))
+          .children(secureMark(this, t, card))
+          .when(canQuick(card, session), (el) => el.child(
             iconButton(t, { id: `kb-quick-${card.id}`, name: "bolt", size: 13, tip: "Just do it: Claude looks into it and does it, up to Review", run: (cx) => this.justDo(card.id, cx) })))
-          .when(card.column === "ideas" && !session, (el) => el.when(!canQuick(card, session), (el) => el.child(div().flex_1())).child(
+          .when(card.column === "ideas" && !session, (el) => el.child(
             iconButton(t, { id: `kb-plan-${card.id}`, name: "chat", size: 13, tip: `Plan with Claude (${setupText(setupOf("plan"))})`, run: (cx) => this.give(card.id, { kind: "new" }, cx) }))),
       )
       .child(div().whitespace_normal().child(card.title))

@@ -427,6 +427,11 @@ export const quickPending = (card) => !!card.quick && !card.quick.started;
 export const quickSetups = (quick, work) => ({ look: quick, work: { ...work, mode: quick.mode } });
 
 // Whether an idea offers the button on its tile: not while a session is at it, or once it was sent back.
+// Whether the user can switch a card between secure and not. Work that began on copies stays there, and work that began
+// outside goes on there; a secure card in Stuck can be one that couldn't start.
+export const canSecure = (card) => (card.secure && card.copies && workedBefore(card) ? false
+  : ["ideas", "tasks"].includes(card.column) || (!!card.secure && card.column === "stuck"));
+
 export const canQuick = (card, state) => card.column === "ideas" && !card.unsure && (!state || state === "closed");
 
 // What a session of the card is said to do now, for its tile. A card that came back to Ideas waits for the

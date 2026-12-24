@@ -102,7 +102,7 @@ Kanban agent and all other sessions have everything.
 
 ## Secure cards
 
-**Secure** in the open card protects your files from a mistake of an agent. The card's sessions run in a Docker
+**Secure**, the shield on each card in Ideas and Tasks and a button in the open card, protects your files from a mistake of an agent. The card's sessions run in a Docker
 container, on copies of its folders. Your own files change only when you accept the card in Review. It is no
 protection against hostile code: the agent has the internet, and Accept brings back what it made.
 

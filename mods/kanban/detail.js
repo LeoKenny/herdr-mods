@@ -5,7 +5,7 @@ import { v_flex, h_flex, Input, Textarea, TextView } from "gpui-base";
 import { terminals, panes } from "herdr";
 import { COLUMNS, STATES, SETUP, BY_TASK, setupText, stateOn, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, fromLine, hasSessions, canDeleteSessions, helperTree } from "./board.js";
 import { needsPart } from "./needs.js";
-import { securePart } from "./secure.js";
+import { securePart, secureButton } from "./secure.js";
 import { setupChip, runningList } from "./start.js";
 import { setupOf } from "./session.js";
 import { icon, iconButton, button, bar, field, tint } from "./ui.js";
@@ -39,6 +39,7 @@ export function detail(view, t, card, width) {
       v_flex().id("kb-detail-body").flex_1().min_h(0).overflow_y_scroll().p(16).gap(16)
         .child(title(view, t, card))
         .child(moves(view, t, card))
+        .children(secureButton(view, t, card).map((b) => h_flex().flex_none().child(b)))
         .children(sessions(view, t, card))
         .when(canDeleteSessions(card, view.board.cards), (el) => el.child(button(t, { id: `kb-sessions-${card.id}`, label: "Delete sessions", name: "trash",
           run: (cx) => view.openSessions(card, false, cx) })))

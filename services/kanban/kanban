@@ -649,7 +649,7 @@ def change_secure(space, card, args, user):
     if wanted is not None:
         if wanted and not sys.platform.startswith("linux"):
             raise Refused("not-here", "secure cards work on Linux and WSL only")
-        if wanted and card["column"] in ("executing", "review", "done") and not card.get("secure"):
+        if wanted and card["column"] not in ("ideas", "tasks") and not card.get("secure"):
             raise Refused("wrong-column", f"card #{card['id']} is in {card['column'].capitalize()}, and its session works outside a container. Move it to Tasks first")
         card["secure"] = wanted
 
