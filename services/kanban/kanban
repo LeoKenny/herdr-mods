@@ -21,6 +21,7 @@ For the agent working on a card:
   kanban needs add N... [--review]   this card waits until card N is Done, or with --review already in Review
   kanban needs rm N...          it doesn't wait for card N; `kanban needs` alone lists the open cards
   kanban edit [--model M] [--effort E] [--why REASON]      what the session that does the work starts with
+  kanban edit [--folder DIR] [--no-folder DIR]    a secure card, before its work starts: what is copied besides the project
   kanban edit --full|--lean     the card's sessions start with or without built-in skills, connectors, artifacts and Chrome
   kanban idea TITLE [DESC] [--project DIR] [--session ID]
                                 file other work you found, in Ideas
@@ -36,6 +37,8 @@ Where the hook isn't installed, an agent moves its card itself:
   kanban start                  -> Executing, before you start or go back to the work
   kanban stuck REASON           Executing -> Stuck
   kanban review RESULT          Executing -> Review: what you did and where to look
+The user's own command for secure cards, whose sessions run in Docker on copies:
+  kanban secure-login           asks for the two tokens that those sessions use
 Only the user accepts a card into Done, sends it back, or deletes it, on the board or by asking the
 Kanban agent.
 
@@ -177,6 +180,49 @@ Put independent commands in one call, and keep noisy output short, as with `2>&1
 COMMANDS = """\
 These are all the commands you need: don't run `kanban --help`, nor `kanban` again. Put several in one call:
 kanban step done 1 && kanban step done 2"""
+
+
+class Here:
+    """This program, for the parts of it that are in other files."""
+
+    def __getattr__(self, name):
+        try:
+            return globals()[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+
+loaded = {}
+
+
+def secure():
+    """What secure cards need: secure/secure.py, beside this file or where install.sh puts it. Read only when a
+    board has such a card, as the hook runs so often."""
+    if "secure" not in loaded:
+        import importlib.util
+
+        places = [os.path.join(os.path.dirname(os.path.abspath(__file__)), "secure"),
+                  os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "herdr-kanban", "program")]
+        folder = next((p for p in places if os.path.exists(os.path.join(p, "secure.py"))), None)
+        if not folder:
+            raise Refused("not-installed", "the files for secure cards are missing; run services/kanban/install.sh again")
+        for name in ("copies", "secure"):
+            spec = importlib.util.spec_from_file_location(f"kanban_{name}", os.path.join(folder, f"{name}.py"))
+            loaded[name] = importlib.util.module_from_spec(spec)
+            keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+            try:
+                spec.loader.exec_module(loaded[name])
+            finally:
+                sys.dont_write_bytecode = keep
+            loaded[name].k = Here()
+        loaded["secure"].copies = loaded["copies"]
+    return loaded["secure"]
+
+
+def rooms():
+    """secure(), when this machine has had a secure card; else None."""
+    folder = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "herdr-kanban", "secure")
+    return secure() if os.path.isdir(folder) else None
 
 
 def on_haiku(card):
@@ -324,6 +370,7 @@ class Store:
         self.folder = folder
         self.launches = launches  # False in `kanban launch` itself, which looks again when it is done
         self.due = set()  # the spaces where a saved change lets a card start or catch up
+        self.deleted = []  # the secure cards that a saved change deleted
         self.finished = []  # the cards that a saved change took to Done: what start_close() is given
 
     def path(self, space):
@@ -344,6 +391,8 @@ class Store:
                 start_launch(self.due.pop())
             while self.finished:
                 start_close(*self.finished.pop())
+            while self.deleted:
+                start_clean(*self.deleted.pop())
 
     @contextlib.contextmanager
     def accepting(self):
@@ -397,7 +446,9 @@ class Store:
         import tempfile
 
         path = self.path(board["space"]["id"])
-        finished_now = entered_done(self.load(board["space"]["id"]), board)
+        before = self.load(board["space"]["id"])
+        finished_now = entered_done(before, board)
+        there = {c["id"] for c in board["cards"]}
         settle_needs(board)
         fd, tmp = tempfile.mkstemp(prefix=".tmp-", dir=self.folder)
         try:
@@ -411,6 +462,7 @@ class Store:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp)
             raise
+        self.deleted += [(board["space"]["id"], c["id"]) for c in before["cards"] if c.get("secure") and c["id"] not in there]
         self.finished += [(board["space"]["id"], *card) for card in finished_now]
         if self.launches and is_due(board):
             self.due.add(board["space"]["id"])
@@ -514,6 +566,10 @@ def add_card(board, by, title, description="", column="ideas", project=None, fro
         "needs": [],      # what it depends on: see "Cards that wait for others"
         "choice": None,   # { model, effort, why }: what the session that does the work starts with
         "full": False,    # its sessions start with everything, and not LEAN
+        "secure": False,  # its sessions run in Docker, on copies: see secure/secure.py
+        "folders": [],    # what a secure card copies besides its project
+        "copies": None,   # where its copies are, until Accept has brought the work back
+        "redo": None,     # why an accepted secure card is back in Executing
         "quick": None,    # "Just do it": see "Just do it" below
         "unsure": None,   # why "Just do it" put the card back in Ideas
         "queued": None,   # { at, setup, now, starting }: in Executing, but its work hasn't started
@@ -555,6 +611,13 @@ def edit_card(card, args):
         card["choice"] = choice if choice["model"] or choice["effort"] else None
     if args.full is not None:
         card["full"] = args.full
+    for folder in map(folder_arg, args.folder or []):
+        if folder and folder not in card.setdefault("folders", []):
+            card["folders"].append(folder)
+    for folder in map(folder_arg, args.no_folder or []):
+        if folder not in (card.get("folders") or []):
+            raise Refused("no-folder", f"{folder} isn't one of the card's folders")
+        card["folders"].remove(folder)
     if any(v is not None for v in (args.branch, args.target, args.worktree)):
         work = dict(card.get("work") or {})
         if args.branch is not None:
@@ -569,6 +632,26 @@ def edit_card(card, args):
             if tip:
                 work["tip"] = tip
         card["work"] = {k: work.get(k) for k in ("branch", "target", "worktree", "tip")} if any(work.values()) else None
+
+
+def change_secure(space, card, args, user):
+    """The switch, which is the user's, and what can't change once the work on the copies has begun."""
+    wanted = getattr(args, "secure", None)
+    if wanted is not None and not user:
+        raise Refused("not-yours", "only the user makes a card secure or not, on the board")
+    fixed = [name for name, value in (("its project", args.project), ("its folders", args.folder or args.no_folder), ("the switch", wanted)) if value]
+    if wanted is False and card.get("secure"):
+        fixed.append("the switch")
+    if card.get("secure") and fixed and secure().begun(space, card):
+        raise Refused("begun", f"the work on card #{card['id']} has begun on copies, so {fixed[0]} can't change. Accept the card, or delete it")
+    if card.get("secure") and any(v is not None for v in (args.branch, args.worktree)):
+        raise Refused("secure", "a secure card has a branch of its own, in its copy; only --target can be chosen")
+    if wanted is not None:
+        if wanted and not sys.platform.startswith("linux"):
+            raise Refused("not-here", "secure cards work on Linux and WSL only")
+        if wanted and card["column"] not in ("ideas", "tasks") and not card.get("secure"):
+            raise Refused("wrong-column", f"card #{card['id']} is in {card['column'].capitalize()}, and its session works outside a container. Move it to Tasks first")
+        card["secure"] = wanted
 
 
 def move_card(board, card, column, by, note=None, before=None, top=False, undo=False, queue=None, build=True, setup=None, quick=None, hold=False):
@@ -607,6 +690,8 @@ def move_card(board, card, column, by, note=None, before=None, top=False, undo=F
     card["history"].append({"at": at, "by": by, "from": origin, "to": column, "note": note, **({"undo": True} if undo else {})})
     card["stuck"] = note if column == "stuck" else None
     card["queued"] = card["unsure"] = None
+    if column in ("review", "done"):  # not in Tasks: only this says where the work before the fresh copies is
+        card["redo"] = None
     if quick:
         card["quick"] = {"phase": "look", **quick, "started": False, "now": False, "session": None, "looked": None}
     elif card.get("quick") and (column in ("ideas", "done") or (quick_pending(card) and (column in ("tasks", "review") or not build))):
@@ -692,7 +777,7 @@ MERGE_TIMEOUT = 60  # seconds, for a merge and for a push, with the project's ow
 CLAUDE_LOCK = "claude session "  # how the reason of Claude Code's own lock starts (2.1.355)
 
 
-def git(folder, *args, timeout=GIT_TIMEOUT):
+def git(folder, *args, timeout=GIT_TIMEOUT, env=None):
     """Runs git in a folder. A git that fails or doesn't answer comes back as a failed run.
 
     It can't ask for a password: it has no input and, in a session of its own, no terminal. When it takes
@@ -707,7 +792,7 @@ def git(folder, *args, timeout=GIT_TIMEOUT):
 
     try:
         run = subprocess.Popen(["git", "-C", folder, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                               text=True, errors="replace", start_new_session=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+                               text=True, errors="replace", start_new_session=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", **(env or {})})
     except OSError as e:
         return subprocess.CompletedProcess(args, 1, "", str(e))
     with run:
@@ -822,12 +907,12 @@ def under_way(path):
     return next((what for name, what in UNDER_WAY.items() if folder and os.path.exists(os.path.join(folder, name))), None)
 
 
-def tree_state(path):
+def tree_state(path, timeout=GIT_TIMEOUT):
     """What is left in a worktree: changed or new files, files git doesn't track, and caches."""
     left = {"dirty": [], "leftover": [], "caches": []}
     if not os.path.isdir(path):
         return left
-    r = git(path, "status", "--porcelain=v1", "-z", "--ignored=traditional", "--untracked-files=normal")
+    r = git(path, "status", "--porcelain=v1", "-z", "--ignored=traditional", "--untracked-files=normal", timeout=timeout)
     if r.returncode:
         left["dirty"].append("git can't read this folder")
         return left
@@ -1288,7 +1373,7 @@ def same_repo(a, b):
 def base_branch(board, card, other):
     """The branch of a card that another one's work can start from: unmerged, and in the same repository."""
     branch = (other.get("work") or {}).get("branch")
-    if other["column"] == "done" or not branch:
+    if other["column"] == "done" or not branch or card.get("secure") or other.get("secure"):  # a copy has its own repository
         return None
     folder = folder_of(board, card)
     there = same_repo(folder, folder_of(board, other)) and git_sha(folder, f"refs/heads/{branch}")
@@ -1554,11 +1639,22 @@ def match(link, terminal, session_id):
     return 1 if here else 0  # same terminal, new conversation (after /clear)
 
 
+def may_see(board, card):
+    """From the container of a secure card the command knows that card only."""
+    only = os.environ.get("KANBAN_CARD")
+    return not only or only == f"{board['space']['id']}:{card['id']}"
+
+
+def same_place(card):
+    """Whether the main session was started as the card wants it now: in a container, or not."""
+    return bool(card.get("secure")) == bool((card.get("session") or {}).get("secure"))
+
+
 def own_card(boards, terminal, session_id):
     """This session's card, as (board, card, link)."""
     best, found = None, None
     for board in boards:
-        for card in board["cards"]:
+        for card in filter(lambda c: may_see(board, c), board["cards"]):
             for link in links(card):
                 sure = match(link, terminal, session_id)
                 if sure:
@@ -1614,7 +1710,7 @@ def remember_session(boards, link, terminal, session_id):
 # they can be found and erased later. Old boards have no `sessions`: their `session` is the only one known.
 # A helper has a `parent` when it was linked by itself: the terminal of the linked session it comes from.
 
-SESSION_FIELDS = ("id", "terminal", "cwd", "setup", "worktree", "linked", "parent")
+SESSION_FIELDS = ("id", "terminal", "cwd", "setup", "worktree", "linked", "parent", "secure")
 
 
 def role_of(card):
@@ -1691,19 +1787,19 @@ def running_pid(sid):
             continue
         if isinstance(data, dict) and data.get("sessionId") == sid and alive(data.get("pid")):
             return data["pid"]
-    return None
+    return next((r["pid"] for r in rooms().runs() if r["session"] == sid), None) if rooms() else None
 
 
 def session_files(sid):
     """What Claude keeps of one conversation: the file and its folder in each project, and the folders
     in file-history, session-env and its temporary folder. Not the project's memory or the history."""
-    base = claude_home()
-    projects = os.path.join(base, "projects")
     tmp = os.path.join(os.environ.get("TMPDIR") or "/tmp", f"claude-{os.getuid()}")
     found = []
-    for folder in names(projects):
-        found += [os.path.join(projects, folder, sid + ".jsonl"), os.path.join(projects, folder, sid)]
-    found += [os.path.join(base, "file-history", sid), os.path.join(base, "session-env", sid)]
+    for base in [claude_home(), *(rooms().claude_homes() if rooms() else [])]:
+        projects = os.path.join(base, "projects")
+        for folder in names(projects):
+            found += [os.path.join(projects, folder, sid + ".jsonl"), os.path.join(projects, folder, sid)]
+        found += [os.path.join(base, "file-history", sid), os.path.join(base, "session-env", sid)]
     found += [os.path.join(tmp, folder, sid) for folder in names(tmp)]
     return [p for p in found if os.path.lexists(p)]
 
@@ -1851,6 +1947,8 @@ def link_card(store, space, card_id, args):
         boards = [board] + [b for b in store.load_all() if b["space"]["id"] != space]
         if agent_of(boards, terminal, session_id):
             raise Refused("linked", "that session is a board's Kanban agent, which has no card")
+        if card.get("secure") and not args.secure:
+            raise Refused("secure", f"card #{card_id} is a secure card: only sessions that the board starts in its container work on it")
         changed = [board]
         for b in boards:
             for other in b["cards"]:
@@ -1876,6 +1974,7 @@ def link_card(store, space, card_id, args):
             "worktree": args.worktree,
             "linked": now(),
             "started": bool(getattr(args, "started", False)),
+            "secure": bool(args.secure),
         }
         card["unlinked"] = [u for u in card.get("unlinked") or [] if not same_session(u, terminal, session_id)]
         if args.helper:
@@ -1966,7 +2065,7 @@ def session_in(terminal):
         with open(os.path.join(claude_home(), "sessions", f"{pid}.json"), encoding="utf-8") as f:
             sid = json.load(f).get("sessionId")
     except (OSError, ValueError, AttributeError):
-        return {}
+        sid = next((r["session"] for r in rooms().runs() if r["pid"] == pid), None) if rooms() else None
     return {"id": sid, "name": name_of(info), "cwd": info.get("cwd")} if sid else {}
 
 
@@ -2006,7 +2105,7 @@ def link_child(store, terminal, session, parent_of):
                 if card["column"] != "done" and any(same_session(x, terminal, session["id"]) for x in links(card)):
                     return None
         found = linked_above(boards, terminal, parent_of)
-        if found and any(u.get("id") == session["id"] for u in found[1].get("unlinked") or []):
+        if found and (found[1].get("secure") or any(u.get("id") == session["id"] for u in found[1].get("unlinked") or [])):
             return None
         return found
 
@@ -2154,6 +2253,7 @@ You are the Kanban agent of this board: do with it what the user asks you in thi
   kanban board move N tasks --note WHY    sends a card in Review back: what is missing
   kanban board rm N                       deletes it; a card in Done with the sessions the board started for it
   kanban board sessions N                 the sessions it has had
+  kanban board changes N [--diff]         of a secure card: what its session changed in its copies, and where they are
 plan, start, just-do, resume, accept and deleting a card in Done need Herdr open, and can take a minute. When there
 is something to choose they change nothing and name the choices: ask the user which one.
 Each command: kanban board COMMAND --help. Add --json for data.
@@ -2166,7 +2266,7 @@ clear which card or what they mean, ask first. Every question goes in the AskUse
   those. A dialog has 4 questions of 4 options at most: with more changes, group them.
 - Review ("review 4", "is 4 good?"). Check the work itself, not what the card says about it: `kanban board show N`,
   then the diff of its branch (`git -C PROJECT diff TARGET...BRANCH`) and the code around it, and run the project's
-  tests in the card's worktree. If the branch is in no folder, or nothing can be tested, say so. Then say for each step whether
+  tests in the card's worktree; for a secure card use `changes N --diff` and the folder it names. If the branch is in no folder, or nothing can be tested, say so. Then say for each step whether
   it is done, what is wrong (file and line), and whether you would accept it. Change no files, and don't accept or
   send the card back unless the user asks for it.
 - Plan or do a card ("plan 4", "do 4"): `kanban board plan N` or `start N`. That card's own session does it, not you.
@@ -2287,6 +2387,10 @@ def render(card, board=None):
         lines.append(f"Model and effort: {setup_text(clean_setup(card['choice']))}{f' ({why})' if why else ''}")
     if card.get("full"):
         lines.append("Full setup: its sessions start with the built-in skills, connectors, artifacts and Chrome")
+    if card.get("secure"):
+        lines.append("Secure: its sessions run in Docker, on copies" + (f" in {card['copies']}/copies" if card.get("copies") and not os.environ.get("KANBAN_CARD") else ""))
+    if card.get("folders"):
+        lines.append(f"Also copied: {', '.join(card['folders'])}")
     work = card.get("work")
     if work:
         lines.append(f"Git: branch {work.get('branch') or '-'} into {work.get('target') or '-'}, "
@@ -2309,11 +2413,18 @@ def render(card, board=None):
         lines += ["", f"Stuck: {card['stuck']}"]
     if card.get("merging"):
         lines += ["", f"Merging: {card['merging']}"]
+    if card.get("redo"):
+        lines += ["", f"Accepted, but not brought back yet: {card['redo']}"]
     if card["feedback"]:
         lines += ["", f"The user sent it back: {card['feedback']}"]
     if card["result"]:
         lines += ["", f"Result: {card['result']}"]
     return "\n".join(lines)
+
+
+def secure_text(board, card):
+    """What the session of a secure card is told besides."""
+    return secure().work_text(board["space"]["id"], card) if card.get("secure") and card["column"] != "done" else ""
 
 
 def render_board(board):
@@ -2347,7 +2458,7 @@ def agent_command(store, args):
     if command == "show":
         with my_card(store, change=False) as (board, card, helper):
             built = built_text(board, card) if card["column"] == "executing" and not card.get("queued") else ""
-            return card, "\n\n".join(filter(None, [render(card, board), built, next_text(card, helper), COMMANDS]))
+            return card, "\n\n".join(filter(None, [render(card, board), built, next_text(card, helper), secure_text(board, card), COMMANDS]))
     if command == "idea":
         new = file_idea(store, args)
         return new, f"Filed #{new['id']} in Ideas: {new['title']}"
@@ -2361,6 +2472,7 @@ def agent_command(store, args):
     with my_card(store) as (board, card, helper):
         helpers_may(helper, args)
         if command == "edit":
+            change_secure(board["space"]["id"], card, args, user=False)
             edit_card(card, args)
             message = f"Saved card #{card['id']}."
         elif command == "step":
@@ -2780,7 +2892,7 @@ def hook_card(boards, terminal, session_id):
     """
     found = None
     for board in boards:
-        for card in board["cards"]:
+        for card in filter(lambda c: may_see(board, c), board["cards"]):
             for link in links(card) if card["column"] != "done" else []:
                 if link.get("id") == session_id or (not link.get("id") and terminal and link.get("terminal") == terminal):
                     if is_main(card, link):
@@ -3052,7 +3164,7 @@ def start_queued(store, space, card_id, claim):
                                     **({"look": True} if looking(card) else {})})
             if link:
                 keep_session(card)
-                card["session"] = {"terminal": None, "started": True, "setup": setup_text(setup), "linked": now(), **link,
+                card["session"] = {"terminal": None, "started": True, "setup": setup_text(setup), "linked": now(), "secure": bool(card.get("secure")), **link,
                                    **({"look": True} if looking(card) else {})}  # it can't edit files: it won't do the work
                 own_project(card, link.get("worktree"), link.get("cwd"))
                 keep_session(card)
@@ -3065,11 +3177,13 @@ def start_queued(store, space, card_id, claim):
         if not card:
             return
         old, setup, look = card.get("session"), for_card(card["queued"]["setup"], card), looking(card)
+        if card.get("secure"):
+            secure().ready(board, card)
         if not look:
             meet_needs(board, card)  # on this copy: it is saved once the work begins
         task, sid = look_task(card) if look else work_task(card), (old or {}).get("id")
         # A first session that ended before anything was said in it, at the question about trust, can't go on.
-        if sid and (sid == card["quick"].get("session") and can_go_on(old) if look else worked_before(card) and not old.get("look")):
+        if sid and (sid == card["quick"].get("session") and can_go_on(old) if look else worked_before(card) and not old.get("look")) and same_place(card):
             if begin():
                 go_on(store, space, card_id, task, setup, look=look)
             return
@@ -3149,7 +3263,7 @@ def prepare_worktree(board, card):
     worktree here, since Claude can't be told where to branch from.
     """
     folder = folder_of(board, card)
-    if not can_branch(folder):
+    if card.get("secure") or not can_branch(folder):  # a secure card works on a copy
         return None
     name = worktree_name(board["space"]["id"], card["id"])
     bases = [base_branch(board, card, card_of(board, n["id"])) for n in card.get("needs") or [] if n.get("base")]
@@ -3200,6 +3314,11 @@ def open_session(store, space, card_id, session, folder, setup, task, resume=Fal
               *[f"{flag}={setup[k]}" for k, flag in SETUP_FLAGS.items() if setup.get(k)],
               *([] if full else LEAN), *(["--disallowedTools=Edit,Write,NotebookEdit"] if look else []),
               *([f"--worktree={worktree}"] if worktree and not resume else []), task]
+    board = store.load(space)
+    card = card_of(board, card_id) or {}
+    if card.get("secure"):  # never outside its container
+        secure().ready(board, card)
+        claude = [*secure().argv(space, card_id), *claude]
     made = hc_do("run", "--json", "--bg", "--keep", "--no-parent", "--cwd", folder, "--label", f"herdr.space={space}",
                  "--label", f"herdr.tab=tb{new_id().replace('-', '')}", "--", shell, "-ic", '"$@"; exec "$0" -i', shell, *claude)
     terminal = made.get("address")
@@ -3247,6 +3366,8 @@ def go_on(store, space, card_id, text, setup, look=False):
     board = store.load(space)
     card = find(board, card_id)
     link = card.get("session") or {}
+    if not same_place(card):
+        raise Refused("no-session", "its session was started before the user made the card secure or not. Start a new one")
     info = hc("get", link["terminal"]) if link.get("terminal") else {}
     if not terminal_state(info):
         if not link.get("id"):
@@ -3305,7 +3426,22 @@ def entered_done(before, board):
     """The cards that are in Done now and weren't, as (id, moved), if a session of theirs may be open."""
     was = {c["id"]: c["column"] for c in before["cards"]}
     return [(c["id"], c["moved"]) for c in board["cards"]
-            if c["column"] == "done" and was.get(c["id"], "done") != "done" and any(s.get("terminal") for s in card_sessions(c))]
+            if c["column"] == "done" and was.get(c["id"], "done") != "done" and (c.get("secure") or any(s.get("terminal") for s in card_sessions(c)))]
+
+
+def start_clean(space, card_id):
+    import subprocess
+
+    subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "secure-clean", space, str(card_id)],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True, cwd="/")
+
+
+def run_clean(space, card_id):
+    try:
+        secure().clean(space, int(card_id))
+    except Exception as e:
+        report(e)
 
 
 def start_close(space, card_id, moved):
@@ -3318,7 +3454,10 @@ def start_close(space, card_id, moved):
 
 def run_close(space, card_id, moved):
     try:
-        Closing(Store(boards_folder()), space, int(card_id), moved).run()
+        store = Store(boards_folder())
+        Closing(store, space, int(card_id), moved).run()
+        if rooms():
+            rooms().finished(space, int(card_id))
     except Exception as e:
         report(e)
 
@@ -3483,7 +3622,7 @@ def board_command(store, args):
 
 # What the Kanban agent uses; the rest of `kanban board` is for the user and for Herdr.
 AGENT_ACTIONS = ("ls", "show", "sessions", "add", "edit", "step", "move", "plan", "start", "just-do", "resume", "accept",
-                 "needs", "unlink", "main", "rm")
+                 "needs", "unlink", "main", "rm", "changes")
 
 
 def kanban_agent_command(store, args, space):
@@ -3550,6 +3689,24 @@ def on_board(store, args, space, by):
         result = erase_sessions(store, space, args.id, args.session)
         return result, render_erased(result)
 
+    if action == "secure":
+        board = store.load(space)
+        card = find(board, args.id)
+        if not card.get("secure"):
+            raise Refused("not-secure", f"card #{args.id} isn't a secure card")
+        secure().ready(board, card)
+        return {"argv": secure().argv(space, args.id)}, f"Card #{args.id} can start in a container."
+    if action == "changes":
+        found = secure().changes(space, args.id)
+        if args.page:
+            return page(secure().changes_text(space, args.id, full=True))
+        return found, secure().changes_text(space, args.id, full=args.diff)
+    if action == "accept":
+        card = find(store.load(space), args.id)
+        if card["column"] == "review" and card.get("secure") and secure().begun(space, card):
+            with store.accepting():
+                hold_accept(store.load(space), card)
+                return (card := secure().accept(store, space, args.id, by)), render(card)
     why = merge_first(store, space, args.id, args.mode) if action == "accept" else None
     with store.edit(space) as board:
         for key, value in (("name", args.name), ("folder", args.folder)):
@@ -3560,6 +3717,7 @@ def on_board(store, args, space, by):
             return card, f"Added #{card['id']} to {card['column'].capitalize()}: {card['title']}"
         card = find(board, args.id)
         if action == "edit":
+            change_secure(space, card, args, user=by == "you")
             edit_card(card, args)
         elif action == "move":
             note = text_arg(args.note) or None
@@ -3582,6 +3740,18 @@ def on_board(store, args, space, by):
             board["cards"].remove(card)
             return card, f"Deleted #{card['id']}: {card['title']}"
         return card, render(card, board)
+
+
+def page(text):
+    """Shows a long text in a tab, until the user presses q."""
+    import subprocess
+
+    colors = {"+": "32", "-": "31", "@": "36"}
+    lines = [f"\x1b[{colors[x[0]]}m{x}\x1b[0m" if x[:1] in colors else x for x in text.splitlines()]
+    if not shutil.which("less"):
+        return {}, "\n".join(lines)
+    subprocess.run(["less", "-R"], input="\n".join(lines).encode())
+    return {}, ""
 
 
 def render_sessions(rows):
@@ -3621,6 +3791,8 @@ def add_edit_options(p):
     p.add_argument("--model", choices=("", *MODELS), help='the model of the session that does the work ("" clears it)')
     p.add_argument("--effort", choices=("", *EFFORTS), help="its effort")
     p.add_argument("--why", metavar="REASON", help="why this model and effort, in a few words")
+    p.add_argument("--folder", metavar="DIR", action="append", help="a secure card copies this folder, too, besides its project")
+    p.add_argument("--no-folder", metavar="DIR", action="append", help="it doesn't copy this one any more")
     start = p.add_mutually_exclusive_group()
     start.add_argument("--full", action="store_true", default=None, help="its sessions start with the built-in skills, connectors, artifacts and Chrome")
     start.add_argument("--lean", dest="full", action="store_false", default=None, help="they start without them (the default)")
@@ -3714,7 +3886,15 @@ def parser():
         return p
 
     on_card("show", "one card")
-    add_edit_options(on_card("edit", "change a card"))
+    p = on_card("edit", "change a card")
+    add_edit_options(p)
+    safe = p.add_mutually_exclusive_group()
+    safe.add_argument("--secure", action="store_true", default=None, help="its sessions run in Docker, on copies; for the user only")
+    safe.add_argument("--no-secure", dest="secure", action="store_false", default=None, help="they run as any other session (the default)")
+    p = on_card("changes", "what the session of a secure card changed in its copies")
+    p.add_argument("--diff", action="store_true", help="with every line")
+    p.add_argument("--page", action="store_true", help="the same, to read in a terminal")
+    on_card("secure", "for Herdr: what starts a session of a secure card, or why it can't start")
     p = on_card("accept", "Review -> Done: merges, pushes and cleans up its work; back to Executing when a session has to do that")
     where = p.add_mutually_exclusive_group()
     where.add_argument("--check", dest="mode", action="store_const", const="check",
@@ -3750,6 +3930,7 @@ def parser():
     p.add_argument("--take", action="store_true", help="even if the session has another unfinished card")
     p.add_argument("--started", action="store_true", help="the board started this session")
     p.add_argument("--helper", action="store_true", help="beside the main session, not in its place")
+    p.add_argument("--secure", action="store_true", help="for Herdr: the session runs in the container of a secure card")
     p = on_card("unlink", "take a session off a card, for good")
     p.add_argument("--session", metavar="S", help="its id or terminal (default: the main session)")
     p = on_card("main", "make a helper the main session, which moves the card")
@@ -3801,6 +3982,15 @@ def main():
         return run_launch(sys.argv[2])
     if sys.argv[1:2] == ["close"] and len(sys.argv) == 5:  # the same
         return run_close(*sys.argv[2:])
+    if sys.argv[1:2] == ["secure-clean"] and len(sys.argv) == 4:
+        return run_clean(*sys.argv[2:])
+    try:
+        if sys.argv[1:2] == ["secure-run"] and len(sys.argv) > 4:  # in the tab of a secure card's session
+            sys.exit(secure().run(Store(boards_folder()), sys.argv[2], int(sys.argv[3]), sys.argv[4:]))
+        if sys.argv[1:] == ["secure-login"]:
+            return print(secure().login())
+    except Refused as e:
+        sys.exit(f"kanban: {e}")
     args = parser().parse_args()
     # A text that is "-" is on standard input. Read here, before a board is locked: it can take long to come.
     if any(v == "-" or isinstance(v, list) and "-" in v for v in vars(args).values()):

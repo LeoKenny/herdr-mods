@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""The `kanban` command inside the container of a secure card.
+
+It does nothing itself: it hands what it was asked to the kanban command outside, over a socket, and prints the
+answer. That one works on this card only. `kanban hold` is the container's first process: it stays connected for
+as long as the session outside runs, and the container ends with it.
+"""
+
+import json
+import os
+import socket
+import sys
+
+SOCKET = "/kanban/io/s"
+
+
+def ask(request):
+    with socket.socket(socket.AF_UNIX) as s:
+        s.connect(SOCKET)
+        s.sendall(json.dumps(request).encode() + b"\n")
+        s.shutdown(socket.SHUT_WR)
+        with s.makefile("rb") as f:
+            return json.loads(f.read())
+
+
+def main():
+    args = sys.argv[1:]
+    if args == ["hold"]:
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect(SOCKET)
+            s.sendall(b'{"hold": true}\n')
+            s.recv(1)
+        return 0
+    stdin = sys.stdin.read() if args == ["hook"] or "-" in args else ""
+    try:
+        answer = ask({"args": args, "stdin": stdin, "cwd": os.getcwd(), "session": os.environ.get("CLAUDE_CODE_SESSION_ID")})
+    except (OSError, ValueError) as e:
+        if args == ["hook"]:
+            return 0
+        print(f"kanban: the board can't be reached from this container: {e}", file=sys.stderr)
+        return 1
+    sys.stdout.write(answer["stdout"])
+    sys.stderr.write(answer["stderr"])
+    return answer["code"]
+
+
+if __name__ == "__main__":
+    sys.exit(main())

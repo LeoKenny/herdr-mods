@@ -100,6 +100,55 @@ Kanban agent and all other sessions have everything.
 - It counts when a session is started or resumed. For one that runs, close it and press Resume.
 - An agent that you link, or that a card's session starts by itself, keeps what it was started with.
 
+## Secure cards
+
+**Secure**, the shield on each card in Ideas and Tasks and a button in the open card, protects your files from a mistake of an agent. The card's sessions run in a Docker
+container, on copies of its folders. Your own files change only when you accept the card in Review. It is no
+protection against hostile code: the agent has the internet, and Accept brings back what it made.
+
+**Once, before the first one:** install Docker, and run `kanban secure-login` in a terminal. It asks for two tokens and
+keeps them in `~/.local/share/herdr-kanban/tokens.json`, readable for you only:
+
+- a Claude token: `claude setup-token` prints it;
+- a fine-grained GitHub token with *Contents: Read-only*, so that the agent can fetch but never push. It is only
+  needed for projects with a remote.
+
+**What is copied:** the card's project (the whole repository, when it is in one), as it is at that moment, with
+uncommitted and ignored files, but without other worktrees; and the folders that you add with **Copy another folder**.
+In the container they have the same paths. The copies are made when the work starts. Nothing else of yours is there but copies of
+your `CLAUDE.md` and your own skills. Hooks, plugins, MCP servers and passwords in the settings of git stay out.
+
+**The work** goes as on any card: steps, questions, Stuck, Review, Send back. Claude always runs in Auto mode there.
+**Show changes** lists what it did and shows every line; the text below it says where the copies are.
+
+**Accept** looks at everything first, and brings back all of it or nothing:
+
+| The folder | What Accept does |
+|---|---|
+| A git repository | The commits on the card's branch are merged into the branch that was checked out, and pushed if origin has it, as for other cards. Files that git ignores stay behind |
+| Any other folder | Files that were added, changed or deleted are written back. New caches stay behind |
+
+- **Your files changed in the same places meanwhile:** nothing is changed. The agent gets fresh copies with its own
+  work on them as far as it fits, combines the rest, and the card comes back to Review.
+- **You have uncommitted changes in a file that the work changes, too:** the card stays in Review and names the file. Commit or
+  undo your changes and accept again. Uncommitted changes that were copied never become part of the agent's commits.
+- **The agent left files uncommitted:** it is told to commit them before the card gets to Review.
+- **A merge or push that git refuses** is named, and the card stays in Review. Accept again goes on from there.
+
+**Good to know:**
+
+- The switch, the project and the folders can't change once the work has begun: accept the card or delete it.
+- Without Docker or a token the card doesn't start and says why. It never runs outside the container instead.
+- The container and the copies stay until Accept, or until you delete the card. What the agent installs goes with the
+  container. The copies need the space of the originals; a card that doesn't fit on the disk doesn't start.
+- A project that needs more tools has a `.kanban/Dockerfile` that begins with `ARG BASE` and `FROM $BASE`. What
+  is there after that is added to the shared image (git, Python, Node, a C compiler, Claude Code). Use `USER root` to install, and
+  end with `USER $BOX_UID`.
+- One session at a time works on a secure card. It has no helpers, and a running session can't be linked to it.
+- "Review is enough" works for the order of the cards, but a secure card never starts from another card's branch.
+- A card that is dragged to Done from another column than Review isn't accepted: its copies stay until you delete it.
+- Linux and WSL only.
+
 ## Just do it
 
 For a card that needs nothing from you but a look at the result. It goes to Executing; for 5 seconds you can undo.
@@ -263,6 +312,7 @@ and how to write on it. Its session takes it as far as Review. Only you accept, 
 | any of them with `--json` | get the card as data |
 | `kanban edit --branch B --target T --worktree DIR` | write its git work on the card: the branch, the branch it merges into, the folder of its worktree |
 | `kanban edit --model M --effort E --why REASON` | choose what the work runs on, at the end of the planning |
+| `kanban edit --folder DIR`, `--no-folder DIR` | choose what a secure card copies besides its project, before the work starts |
 | `kanban edit --full`, `kanban edit --lean` | have the card's sessions start with the full setup, or lean again |
 | `kanban simple`, `kanban not-simple REASON` | end the first session of "Just do it": the work can start, or the card goes back to Ideas |
 | `kanban needs add N [--review]`, `kanban needs rm N` | make its card wait for card N until it is Done, or already in Review; `kanban needs` lists the numbers |
@@ -275,7 +325,8 @@ your Claude Code settings. An agent you link while it runs asks for permission a
 
 `kanban board` is your side, for scripts: `kanban board ls` in a terminal of the space lists its board,
 `kanban board waiting` the cards in Review and Stuck of the whole machine. `kanban board sessions ID` lists
-a card's sessions and whether each can be erased; `kanban board erase ID --session S...` erases the chosen
+a card's sessions and whether each can be erased; `kanban board edit ID --secure` (or `--no-secure`) is the switch
+of a secure card, and `kanban board changes ID [--diff]` what its session changed; `kanban board erase ID --session S...` erases the chosen
 ones (their files only: the board ends them first). Agents are refused all of it, but for one:
 
 ### The Kanban agent
@@ -361,9 +412,10 @@ doesn't move, `~/.config/herdr-app/data/kanban/boards/.hook-error` has the last 
 
 - Herdr desktop app.
 - Claude Code (`claude`), to plan and do cards with it.
+- For secure cards: Docker, and git 2.40 or newer.
 - The `kanban` command (Python 3), in `services/kanban/`. Run `services/kanban/install.sh` on this
   machine, and on each other machine whose spaces should have a board; run it again on all of them after
-  an update. It also adds the hook to `~/.claude/settings.json` and the skill to `~/.claude/skills/idea`. `kanban --help` and `kanban board --help` explain it.
+  an update. It also puts what secure cards need into `~/.local/share/herdr-kanban/program`, the hook to `~/.claude/settings.json` and the skill to `~/.claude/skills/idea`. `kanban --help` and `kanban board --help` explain it.
 
 ## Not there yet
 
@@ -380,6 +432,7 @@ doesn't move, `~/.config/herdr-app/data/kanban/boards/.hook-error` has the last 
 | `tabs.js` | finds, opens and leaves the board's tab, and keeps it first |
 | `waiting.js` | the count in the sidebar and its list |
 | `needs.js` | the "Depends on" part of the open card |
+| `secure.js` | the "Secure" part of the open card |
 | `store.js` | reads the board and runs the `kanban` command |
 | `chat.js` | the Kanban agent's chat: opening, hiding, showing and resuming it |
 | `requests.js` | carries out what the Kanban agent asks for: planning, starting, resuming, accepting, deleting |
@@ -387,6 +440,10 @@ doesn't move, `~/.config/herdr-app/data/kanban/boards/.hook-error` has the last 
 | `sessions.js` | the list of a card's sessions, and ending and erasing the chosen ones |
 | `start.js` | the session settings, the start dialog and the list of running sessions |
 | `ui.js`, `icons/` | buttons, fields and icons |
+
+In `services/kanban/`: `kanban` is the command, and `secure/` has what secure cards need: `copies.py` makes the copies, compares them and
+brings the work back; `secure.py` has the container, its session and Accept; `kanban-in-box` is `kanban` inside the
+container, which asks the one outside; and the `Dockerfile` of the shared image. Copies, containers' home folders and tokens are in `~/.local/share/herdr-kanban`.
 
 Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the machine of the space.
 
@@ -396,7 +453,7 @@ Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the m
 `tests/kanban/test_accept.py` (Accept, what it merges by itself, and the hook's answer, in temporary git repositories with a bare
 folder as origin), `tests/kanban/test_sessions.py` (the sessions of a card and erasing them, in a temporary
 Claude folder, never the real one), `tests/kanban/test_helpers.py` (helpers, children and waiting for them), `tests/kanban/test_own_card.py` (parts of
-the description, steps and `--json`), `tests/kanban/test_needs.py` and `tests/kanban/needs.test.cjs` (cards that wait for others, in the command and on the board), `tests/kanban/test_quick.py` and `tests/kanban/quick.test.cjs` (model and effort by task, the full setup, and "Just do it"), `tests/kanban/test_agent.py` (the Kanban agent and its requests), `tests/kanban/test_close.py` (closing the sessions of a card in Done), `tests/kanban/tabs.test.cjs` (the board's tab),
+the description, steps and `--json`), `tests/kanban/test_needs.py` and `tests/kanban/needs.test.cjs` (cards that wait for others, in the command and on the board), `tests/kanban/test_quick.py` and `tests/kanban/quick.test.cjs` (model and effort by task, the full setup, and "Just do it"), `tests/kanban/test_agent.py` (the Kanban agent and its requests), `tests/kanban/test_secure.py` (secure cards: copies, Accept, conflicts and starting, with a stand-in for Docker), `tests/kanban/test_close.py` (closing the sessions of a card in Done), `tests/kanban/tabs.test.cjs` (the board's tab),
 `tests/kanban/requests.test.cjs` (how the mod carries them out), `tests/kanban/session.test.cjs` (which session a card gets, and its worktree), `tests/kanban/chat.test.cjs` (its chat and
 the narrow board) and `tests/kanban/install.test.cjs` (its installer).
 
