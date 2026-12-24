@@ -225,7 +225,8 @@ open card lists them all: go to one, unlink it, or make it the main one (the sta
 ## GitHub issues
 
 **GitHub** (top right) lists the repos linked to this board. Link a project folder (its `origin` says which repo) or
-type `owner/repo`; without a folder, its cards have no project until you set one, and Claude sees no code there. The board
+type `owner/repo`; without a folder, its cards have no project until you set one, and Claude sees no code there. You can give it the folder later, with
+**Choose its folder** or by linking the folder: the settings stay, and its cards in Ideas and Tasks get the folder. The board
 reads GitHub with `gh`, as whichever account logged in on this machine can access the repo; the active one stays as it is.
 
 Each link has its own settings:
@@ -264,7 +265,7 @@ uses up your limits. When a private repo becomes public, "everyone" falls back t
 - An issue that isn't simple comes back to Ideas and asks you. If chats start automatically for its author, it is planned in the issue's comments instead.
 - When someone who doesn't count changed the issue's text or title, it waits for you and says who it was.
 - What others wrote runs only as a secure card. Without Docker it waits, says why, and every check tries again. On macOS only your own issues start.
-- The link needs a project folder. With "Always" in a public repo, anyone on GitHub can have Claude work on what they write.
+- The link needs a project folder; without one, the dialog asks for it first. With "Always" in a public repo, anyone on GitHub can have Claude work on what they write.
 - The button is there for the issues of these people, too.
 
 **Plan in the issue** (in the open card) has Claude plan it with the people there. It asks its questions in the issue's

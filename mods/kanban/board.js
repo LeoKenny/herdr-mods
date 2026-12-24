@@ -473,6 +473,12 @@ export function peopleOf(link, what) {
   return { rule: link[what] === "all" && !link.private && !link.anyone.includes(what) ? "users" : link[what], names };
 }
 
+// Where a copy of a repo probably is: next to the folder of the space, under its own name. Only a suggestion.
+export function likelyFolder(board, repo) {
+  const parent = (board?.space?.folder ?? "").replace(/\/+$/, "").replace(/\/[^/]*$/, "");
+  return parent ? `${parent}/${repo.split("/")[1]}` : "";
+}
+
 // Whether a card may have "Just do it": one that someone else wrote on GitHub only if its link says so, and as a secure card. quick_off() there.
 export function quickAllowed(card, links = []) {
   if (!card.issue?.untrusted) return true;

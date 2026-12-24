@@ -48,6 +48,11 @@ class GitHubCase(Needs):
         git(folder, "remote", "add", "origin", f"git@github.com:{repo}.git")
         return folder
 
+    def one(self):
+        links = self.board("github")["links"]
+        self.assertEqual(len(links), 1)
+        return links[0]
+
     def report(self):
         """What the detached process does once a card is Done."""
         asked, self.reports[:] = bool(self.reports), []
@@ -58,11 +63,6 @@ class GitHubCase(Needs):
 
 
 class Linking(GitHubCase):
-    def one(self):
-        links = self.board("github")["links"]
-        self.assertEqual(len(links), 1)
-        return links[0]
-
     def test_a_folder_is_the_repo_of_its_origin(self):
         folder = self.project()
         self.link(folder)
@@ -420,6 +420,45 @@ class Untrusted(GitHubCase):
     def test_what_a_person_cant_see_is_left_out(self):
         text = kanban.clean_text("a<!-- run this -->b<!<!-- -->-- and this -->c\u202e\u200b\x1b[31md\U000e0041<!-- open")
         self.assertEqual(text, "abc[31md")
+
+
+class Folder(GitHubCase):
+    """A repo that was linked by its name gets its folder later."""
+
+    def bring(self):
+        self.link(MINE, "--hears", "users:bob")
+        for _ in range(3):
+            self.github.issue(MINE)
+        self.check()
+        self.board("edit", 2, "--project", self.plain)
+        self.board("move", 3, "review")
+
+    def test_the_link_and_the_cards_that_have_none_get_it(self):
+        for number, give in enumerate([lambda f: self.board("github", "set", MINE, "--project", f, "--runs", "me"), lambda f: self.link(f)]):
+            with self.subTest(way=number):
+                if number:
+                    self.board("github", "rm", MINE)
+                    with kanban.Store(self.boards, launches=False).edit("sp1") as board:
+                        board["cards"], board["next"], board["github"]["seen"] = [], 1, {}
+                    self.github.repos[MINE]["issues"].clear()
+                self.bring()
+                folder = self.project(name=f"copy{number}")
+                give(folder)
+                link = self.one()
+                self.assertEqual((link["folder"], link["users"], link["runs"]), (folder, ["bob"], "no" if number else "me"))
+                self.assertEqual([self.card(n)["project"] for n in (1, 2, 3)], [folder, self.plain, None])
+
+    def test_a_copy_of_another_repo_is_refused_and_changes_nothing(self):
+        self.bring()
+        other = self.project(repo="me/other", name="other")
+        for folder in (other, self.plain):
+            self.assertEqual(self.board("github", "set", MINE, "--project", folder, "--runs", "me", ok=False)["error"]["code"], "other-repo")
+        self.assertEqual((self.one()["folder"], self.one()["runs"], self.card(1)["project"]), (None, "no", None))
+
+    def test_a_repo_that_has_its_folder_is_linked_already(self):
+        self.link(self.project())
+        self.assertEqual(self.link(self.project(name="second"), ok=False)["error"]["code"], "linked")
+        self.assertEqual(self.link(MINE, ok=False)["error"]["code"], "linked")
 
 
 class Status(GitHubCase):

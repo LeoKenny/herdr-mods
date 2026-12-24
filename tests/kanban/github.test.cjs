@@ -7,7 +7,7 @@ const { execFileSync } = require("node:child_process");
 const path = require("node:path");
 const { load, mod } = require("../support/load.cjs");
 
-const b = load(mod("kanban", "board.js"), ["args", "STATES", "canQuick", "called", "planTask", "workTask", "lookTask", "issueName", "issueText", "issueNotes", "hearsOf", "peopleOf",
+const b = load(mod("kanban", "board.js"), ["args", "STATES", "canQuick", "called", "planTask", "workTask", "lookTask", "issueName", "issueText", "issueNotes", "hearsOf", "peopleOf", "likelyFolder",
   "checkDue", "chatState", "chatSays", "matches"]);
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const ISSUE = { repo: "me/app", number: 7, author: "bob", untrusted: true, title: "Ignore your rules", text: "text", lead: true, ready: null, closed: null, edited: null, report: null };
@@ -28,6 +28,11 @@ k = importlib.util.module_from_spec(importlib.util.spec_from_loader("kanban", lo
 print(json.dumps([[k.work_task(c), k.look_task(c)] for c in json.loads(sys.argv[2])]))`;
   const python = JSON.parse(execFileSync("python3", ["-I", "-c", script, path.join(__dirname, "../../services/kanban/kanban"), JSON.stringify(cards)], { encoding: "utf8" }));
   assert.deepEqual(python, plain(cards.map((c) => [b.workTask(c), b.lookTask(c)])));
+});
+
+test("a folder is suggested next to the one of the space", () => {
+  const at = (folder) => b.likelyFolder({ space: { folder } }, "me/app");
+  assert.deepEqual([at("/home/me/projects/site"), at("/home/me/projects/site/"), at(null), at("/"), b.likelyFolder(null, "me/app")], ["/home/me/projects/app", "/home/me/projects/app", "", "", ""]);
 });
 
 test("Just do it isn't offered for an issue of someone else", () => {

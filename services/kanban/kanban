@@ -3921,7 +3921,7 @@ def set_who(link, what, text):
     if rule not in rules or (given and rule != "users"):
         raise Refused("bad-who", f"not a choice of people: {text!r}. It is {', '.join(r for r in rules if r != 'users')}, or users:NAME,NAME")
     if what == "runs" and rule != "no" and not link["folder"]:
-        raise Refused("no-folder", f"\"Just do it\" works in a project folder, and {link['repo']} was linked without one. Remove the link, and link the folder")
+        raise Refused("no-folder", f"\"Just do it\" works in a project folder, and {link['repo']} was linked without one. Name it: kanban board github set {link['repo']} --project DIR")
     if given:
         users = [u.strip().removeprefix("@") for u in names.split(",") if u.strip()]
         wrong = [u for u in users if not re.fullmatch(LOGIN, u)]
@@ -3959,10 +3959,33 @@ def set_link(link, args):
         link["runs_from"] = now()  # the issues that are there already wait for the user
 
 
+def give_folder(board, link, folder):
+    """The project folder of a link that has none, or another one. Its cards that have none yet get it, too."""
+    repo = repo_of(folder)
+    if (repo or "").lower() != link["repo"].lower():
+        raise Refused("other-repo", f"{folder} isn't a copy of {link['repo']}: " + (f"its origin is {repo}" if repo else "it has no origin on GitHub"))
+    link["folder"] = folder
+    for card in board["cards"]:
+        if of_issue(card, link["repo"]) and card["column"] in ("ideas", "tasks") and not card.get("project"):
+            card["project"] = folder
+
+
+def linked_before(store, space, repo, folder):
+    """The link that a repo has already, if all it needs is the folder that the user names now."""
+    with store.edit(space) as board:
+        link = link_of(board, repo)
+        if link and (not folder or (link["folder"] and os.path.isdir(link["folder"]))):
+            raise Refused("linked", f"{link['repo']} is linked to this board already")
+        if link:
+            give_folder(board, link, folder)
+        return link
+
+
 def add_link(store, space, args):
     repo, folder = link_target(args.target)
-    if link_of(store.load(space), repo):
-        raise Refused("linked", f"{repo} is linked to this board already")
+    there = linked_before(store, space, repo, folder)
+    if there:
+        return there
     link = {"repo": repo, "id": None, "folder": folder, "account": None, "private": False, "own": False, "rule": "all", "label": None,
             "chat": "button", "opens": "me", "openers": [], "hears": "me", "users": [], "approve": "me", "approvers": [],
             "runs": "no", "runners": [], "runs_from": None, "anyone": [], "added": now(), "since": None, "checked": None, "error": None}
@@ -3995,7 +4018,7 @@ def github_command(store, args, space):
     what, text = args.github or "ls", None
     if what == "add":
         link = add_link(store, space, args)
-        text = f"Linked {link['repo']}. Its issues come in with the next check: kanban board github check\n{link_line(link)}"
+        text = f"Linked {link['repo']}{' with ' + link['folder'] if link['folder'] else ''}. Its issues come in with the next check: kanban board github check\n{link_line(link)}"
     elif what in ("set", "rm"):
         with store.edit(space) as board:
             link = linked(board, args.target)
@@ -4003,6 +4026,8 @@ def github_command(store, args, space):
                 board["github"]["links"].remove(link)
                 text = f"Removed the link to {link['repo']}. Its cards stay."
             else:
+                if args.dir is not None:
+                    give_folder(board, link, folder_arg(args.dir))
                 set_link(link, args)
     elif what == "check":
         found = github_check(store, space)
@@ -5617,6 +5642,8 @@ def parser():
         g.add_argument("--hears", metavar="me|users:A,B|all", help="whose comments reach Claude (default: all in a private repo, else me)")
         g.add_argument("--approve", metavar="me|users:A,B", help='whose "I agree" moves the planned cards to Tasks, whose "add more context" counts, and who answers questions of the work (default: me)')
         g.add_argument("--runs", metavar="no|me|users:A,B|all", help='whose new issues are done without planning, by "Just do it", up to Review (default: no)')
+        if name == "set":
+            g.add_argument("--project", dest="dir", metavar="DIR", help="the project folder on this computer, a copy of that repo")
     hub.add_parser("rm", help="remove a link; its cards stay").add_argument("target", metavar="DIR|OWNER/REPO")
     hub.add_parser("check", help="look for new and changed issues and comments now")
     for name, text in (("chat", "plan a card in the comments of its issue"), ("take", "the issue was edited: the card takes its new text"),

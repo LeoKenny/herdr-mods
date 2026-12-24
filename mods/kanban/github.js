@@ -4,7 +4,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, InputState, TextView } from "gpui-base";
 import { notify } from "herdr";
-import { args, ago, address, checkDue, folderName, issueName, issueText, chatSays, hearsOf, peopleOf } from "./board.js";
+import { args, ago, address, checkDue, folderName, issueName, issueText, chatSays, hearsOf, peopleOf, likelyFolder } from "./board.js";
 import { kanban, change } from "./store.js";
 import { icon, iconButton, button, dialog, field, tint } from "./ui.js";
 
@@ -78,21 +78,24 @@ function link(view, text, cx) {
   cx.notify();
 }
 
-const set = (view, l, settings, cx) => view.change(args.setRepo(l.repo, settings), cx);
+// "Just do it" needs the project's folder: a link without one asks for that first, and then sets both.
+const set = (view, l, settings, cx) => (settings.runs && settings.runs !== "no" && !l.folder
+  ? startEdit(view, l, "project", likelyFolder(view.board, l.repo), cx, settings) : view.change(args.setRepo(l.repo, settings), cx));
 
-// The label, or the people of a setting, being typed for a link.
-function startEdit(view, l, kind, value, cx) {
+// The label, the people of a setting, or the folder being typed for a link. `more`: the settings that go with it.
+function startEdit(view, l, kind, value, cx, more = {}) {
   stopEdit(view);
-  const state = InputState.new({ value, placeholder: kind === "label" ? "Name of the label" : "GitHub names, with commas" });
+  const state = InputState.new({ value, placeholder: { label: "Name of the label", project: "The project's folder on this computer" }[kind] ?? "GitHub names, with commas" });
   const save = (cx) => {
     const text = state.value().trim();
     stopEdit(view);
-    if (kind !== "label") set(view, l, { [kind]: `users:${text}` }, cx); // nobody named: only the user
+    if (kind === "project") { if (text) view.change(args.setRepo(l.repo, { project: text, ...more }), cx); }
+    else if (kind !== "label") set(view, l, { [kind]: `users:${text}` }, cx); // nobody named: only the user
     else if (text) set(view, l, { import: `label:${text}` }, cx);
     cx.notify();
   };
   state.on("submit", (_e, cx) => save(cx));
-  view.github.edit = { repo: l.repo, kind, state, save };
+  view.github.edit = { repo: l.repo, kind, state, save, more };
   state.focus();
   cx.notify();
 }
@@ -105,7 +108,7 @@ function repo(view, t, l) {
     .child(div().w(86).flex_none().pt(5).text_size(12).text_color(t.muted).child(name))
     .child(h_flex().flex_1().min_w(0).flex_wrap().gap(5).items_center().children(children.filter(Boolean)));
   const pick = (key, label, on, tip, run) => button(t, { id: `kb-gh-${id}-${key}`, label, on, tip, color: t.accent, run });
-  const typed = () => field(t).h(26).w(260).border_color(t.accent).child(Input.new(edit.state).flex_1().h_full());
+  const typed = () => field(t).h(26).w(edit.kind === "project" ? 360 : 260).border_color(t.accent).child(Input.new(edit.state).flex_1().h_full());
   const save = () => button(t, { id: `kb-gh-${id}-save`, label: "Save", solid: true, run: (cx) => edit.save(cx) });
   const label = edit?.kind === "label";
   // Whose word counts: only the user's, that of the people they name, or everyone's.
@@ -131,6 +134,10 @@ function repo(view, t, l) {
           run: (cx) => { g.removing = null; view.change(args.unlinkRepo(l.repo), cx); } })
         : iconButton(t, { id: `kb-gh-${id}-rm`, name: "trash", tip: "Remove this link", run: (cx) => { g.removing = l.repo; cx.notify(); } })))
     .when(!!l.error, (el) => el.child(small(t, l.error, t.blocked)))
+    .when(!l.folder, (el) => el.child(row("Folder",
+      edit?.kind === "project" ? typed() : pick("project", "Choose its folder", false, "Without one, Claude sees no code there", (cx) => startEdit(view, l, "project", likelyFolder(view.board, l.repo), cx)),
+      edit?.kind === "project" && save())))
+    .when(!!edit?.more.runs, (el) => el.child(small(t, "\"Just do it\" works in the project's folder, so say where it is on this computer. Save then sets both.", t.working)))
     .child(row("Comes in",
       pick("all", "All open issues", !label && l.rule === "all", null, (cx) => set(view, l, { import: "all" }, cx)),
       pick("assigned", "Assigned to me", !label && l.rule === "assigned", null, (cx) => set(view, l, { import: "assigned" }, cx)),
