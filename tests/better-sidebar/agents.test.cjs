@@ -22,6 +22,7 @@ function harness(view) {
         return (...args) => {
           if (key === "id") target.id = args[0];
           if (key === "on_click") target.handlers.click = args[0];
+          if (key === "on_hover") target.handlers.hover = args[0];
           return proxy;
         };
       },
@@ -389,6 +390,18 @@ test("a kept sub-agent shows once, under its parent", () => {
   const drawn = rows(mod.render(cx));
   assert.ok(drawn.includes("sub-t9"), "it is under its parent");
   assert.ok(!drawn.includes("ag-t9"), "it has no row of its own");
+});
+
+test("the hover stays on the next row when the last one is left afterwards", () => {
+  const { h, mod } = agents("grouped");
+  const row = (tree, address) => find(tree, `ag-${address}`).handlers.hover;
+  row(mod.render(cx), "t1")(true, cx);
+  const tree = mod.render(cx); // t1 is now drawn as hovered
+  row(tree, "t2")(true, cx);
+  row(tree, "t1")(false, cx);
+  assert.equal(mod.hovered, "t2");
+  row(mod.render(cx), "t2")(false, cx);
+  assert.equal(mod.hovered, null);
 });
 
 test("the pin button asks the core to pin the agent", () => {
