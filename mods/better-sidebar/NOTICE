@@ -19,4 +19,6 @@ Changes from upstream:
   use them. Sub-agents get the parent row's Close and Delete actions.
 - icons/archive.svg, icons/spinner.svg and icons/x.svg are adapted from Herdr
   Desktop's icon set.
+- views/agents.js: moving the pointer from one agent row to the next no longer
+  clears the hover of the new row, so its buttons stay.
 - The tests are in tests/better-sidebar/.
