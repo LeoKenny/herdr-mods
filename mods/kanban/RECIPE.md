@@ -56,6 +56,30 @@
   `accept()`s), `startHow()`, `startAs()`, the start dialog and `giveSession()` use it, and `giveSession()` gives no
   session of a card with `merging` a worktree. The new session has none, so it is the one that goes on after that.
 
+## Secure cards
+
+`services/kanban/secure/`, loaded by `secure()` in the command only when a card needs it: the hook runs too often to pay for it.
+
+- **What runs:** a tab runs `kanban secure-run SPACE CARD claude ...` where another card's runs `claude ...`. Both ways to start a
+  session ask for that prefix: `open()` in `session.js` (`kanban board secure ID`) and `open_session()` in the command. It
+  is refused with the reason when Docker or a token is missing, so no session starts outside.
+- **`secure-run`** holds the room's lock, makes the copies, writes the container's home, makes the container (`docker create`, once) and
+  runs Claude with `docker exec -it`. Herdr sees Claude's status, because the terminal is passed through.
+- **The way back to the card:** the container has no file of the host but its room. Its `kanban` sends arguments and input over a
+  socket in the room to `Broker`, which runs the real command with `KANBAN_CARD` set: `may_see()` then hides all other cards. `board`
+  is refused. Claude's hooks go the same way.
+- **The end:** `docker exec` leaves its program running when it is killed. So the container's first process, `kanban hold`, keeps a connection to
+  `Broker` open and ends with it, and the container ends too, also after a SIGKILL of `secure-run`.
+- **When copies are made:** at each start until `begun` is in the room's `meta.json`. That is set when a session does the work
+  (`at_work()`), and from then on only Accept or a conflict replaces them.
+- **A git folder** gets a whole repository, also when it was a worktree. Uncommitted changes become a first commit there, `refs/kanban/start`
+  points to it, and `replay()` leaves it out when the work is brought back. Merges are tried with `git merge-tree` in a bare repository that borrows the
+  original's objects. The merge itself is `merge_work()`, as for any card.
+- **A plain folder** is compared by size and times, and by content where these differ. `Plain.check()` finds what can't be written, and
+  `Plain.bring()` writes with a rename for each file and takes everything back when one fails.
+- **After a conflict** the mounted folders stay, and only what is in them is exchanged (`move_contents()`), so a running session goes on.
+- `misplaced()` in `board.js` and `same_place()` in the command: a session from before the switch was changed isn't used again.
+
 ## A board's file
 
 `{ version, space: { id, name, folder }, next, cards }`, `agent` (the Kanban agent) and `github` (the linked repos). `next` is the number of the next card, and the
@@ -74,6 +98,9 @@ order of `cards` is the order inside each column. A card has:
 | `sessions` | every session the card has had, the current ones included: the same fields, `parent`, and `role` (`plan` while the card was in Ideas or Tasks, else `work`). Cards from before it have none: their `session` is the only one known. A session is known by its `id`, or by its `terminal` until it has one |
 | `choice` | null, or `{ model, effort, why }`: what the session that does the work starts with |
 | `full` | true when its sessions start with the full setup and not lean; missing on older cards, which counts as false |
+| `secure`, `folders` | true when its sessions run in a container, and what is copied besides `project`. A session has `secure` when it was started that way |
+| `copies` | null, or the room of a secure card, until Accept brought its work back |
+| `redo` | why an accepted secure card is back in Executing; gone once it is in Review again |
 | `quick` | null, or `{ phase, look, work, started, now, session, looked }`: it was started with "Just do it", see there |
 | `unsure` | null, or why "Just do it" put it back in Ideas. It goes when the card leaves Ideas |
 | `needs` | what it depends on: `[{ id, when, met, base, back, due, told }]`, see "Cards that wait for others" |

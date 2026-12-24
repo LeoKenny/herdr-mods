@@ -3,7 +3,7 @@
 
 import { randomUUID } from "crypto";
 import { run, exec, home, agents, terminals, panes, shared, setShared } from "herdr";
-import { args, address, sessionState, sendCheck, hcError, awaitSend, canPlan, tabName, planTask, workTask, lookTask, looking, claudeArgv, setupFrom, withSetup, forCard, quickSetups, setupText, worktreeName, mergesElsewhere } from "./board.js";
+import { args, address, sessionState, sendCheck, hcError, awaitSend, canPlan, tabName, planTask, workTask, lookTask, looking, claudeArgv, setupFrom, withSetup, forCard, quickSetups, setupText, worktreeName, mergesElsewhere, misplaced } from "./board.js";
 import { kanban } from "./store.js";
 
 const APPEAR = 15_000; // how long a new terminal, or the agent in it, may take on a slow machine
@@ -57,7 +57,8 @@ export async function giveSession(space, card, how, cx, held = () => {}) {
   }
   const planning = canPlan(card), working = card.column === "executing", look = working && looking(card);
   // Nothing to go on in, or it sits in a worktree and can't merge.
-  if (how.kind === "own" && (!card.session || (working && mergesElsewhere(card)))) how = { ...how, kind: "new" };
+  if (how.kind === "own" && (!card.session || misplaced(card) || (working && mergesElsewhere(card)))) how = { ...how, kind: "new" };
+  if (card.secure && how.worktree) how = { ...how, worktree: false }; // it has a copy
   // The command knows whether there is a repository, and makes the worktree when it starts from another card's branch.
   const name = working && card.merging ? null
     : how.kind === "new" ? (working && !look ? (await kanban(space, args.worktree(card.id))).worktree : null)
@@ -84,8 +85,8 @@ export async function giveSession(space, card, how, cx, held = () => {}) {
 
 const localTerminal = (space, at) => (space.machine ? at.slice(space.machine.length + 1) : at);
 const known = (card) => {
-  const { terminal, id, cwd, setup, worktree } = card.session;
-  return { terminal, session: id, cwd, setup, worktree };
+  const { terminal, id, cwd, setup, worktree, secure } = card.session;
+  return { terminal, session: id, cwd, setup, worktree, secure };
 };
 
 // Opens Claude in a tab. The conversation's id is chosen here and linked first: the agent may ask for
@@ -94,21 +95,23 @@ async function open(space, card, { resume = false, folder: where, task, worktree
   const setup = setupFor(card), look = card.column === "executing" && looking(card);
   const link = resume
     ? { ...known(card), ...(where ? { cwd: where } : {}), setup: setupText(setup), ...(worktree ? { worktree } : {}) }
-    : { session: randomUUID(), cwd: folderOf(space, card), setup: setupText(setup), worktree, started: true };
+    : { session: randomUUID(), cwd: folderOf(space, card), setup: setupText(setup), worktree, started: true, secure: card.secure };
   const folder = link.cwd || folderOf(space, card);
   const old = card.session;
+  // A secure card's tab runs the command, which starts Claude in the container. Refused with the reason when it can't.
+  const container = card.secure ? (await kanban(space, args.container(card.id))).argv : [];
   if (!resume) await kanban(space, args.link(card.id, link));
   let terminal;
   try {
     const before = new Set(terminals().map((t) => t.address));
     run("tab.new", {
-      space: space.id, name: tabName(card), argv: claudeArgv({ session: link.session, resume, setup, worktree, look, full: card.full }),
+      space: space.id, name: tabName(card), argv: [...container, ...claudeArgv({ session: link.session, resume, setup, worktree, look, full: card.full })],
       focus: canPlan(card), // planning is a talk; the work goes on behind the board
       ...(folder ? { folder } : {}), ...(task ? { task } : {}),
     });
     terminal = await appeared(space, link.session, before, cx);
   } catch (e) {
-    if (!resume) await kanban(space, old ? args.link(card.id, known(card)) : args.unlink(card.id));
+    if (!resume) await kanban(space, old && !misplaced(card) ? args.link(card.id, known(card)) : args.unlink(card.id));
     throw e;
   }
   await kanban(space, args.link(card.id, { ...link, terminal }));

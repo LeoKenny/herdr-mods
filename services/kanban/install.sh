@@ -1,7 +1,7 @@
 #!/bin/sh
 # Copies the kanban command into ~/.local/bin, where agents and the kanban mod run it, and adds its
 # hook to Claude Code's settings, so that cards move by themselves. Also copies the /idea skill, which
-# files postponed ideas as cards, into ~/.claude/skills.
+# files postponed ideas as cards, into ~/.claude/skills, and what secure cards need into ~/.local/share/herdr-kanban.
 # Run it on every machine that has spaces with a board.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
@@ -19,6 +19,11 @@ fi
 mkdir -p "$bin"
 install -m 755 "$here/kanban" "$bin/kanban"
 echo "installed $bin/kanban"
+# What secure cards need: the container's image, and the part of the command that runs it.
+program=${XDG_DATA_HOME:-$HOME/.local/share}/herdr-kanban/program
+mkdir -p "$program"
+for file in Dockerfile kanban-in-box secure.py copies.py; do install -m 644 "$here/secure/$file" "$program/$file"; done
+echo "installed $program"
 mkdir -p "$skill"
 install -m 644 "$here/skills/idea/SKILL.md" "$skill/SKILL.md"
 echo "installed $skill"

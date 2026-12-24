@@ -18,6 +18,7 @@ import {
 import { BOARDS, kanban, loadBoard, change, acceptCard } from "./store.js";
 import { icon, iconButton, button, bar, field, tint, dialog } from "./ui.js";
 import { detail } from "./detail.js";
+import { secureMark } from "./secure.js";
 import { giveSession, isRepository, setupOf, quickSetup } from "./session.js";
 import { setupDialog, startDialog } from "./start.js";
 import { sessionsDialog, loadSessions, rowState, eraseTicked } from "./sessions.js";
@@ -652,6 +653,8 @@ export default class Kanban extends View {
       if (n === null) return lost();
       this.change(args.editStep(e.id, n, value), cx,
         (c) => ({ ...c, checklist: c.checklist.map((s, i) => (i === n - 1 ? { ...s, text: value } : s)) }), e.id);
+    } else if (e.key === "folder") { // one more that a secure card copies
+      this.change(args.folder(e.id, value), cx, (c) => ({ ...c, folders: [...(c.folders ?? []).filter((f) => f !== value), value] }), e.id);
     } else {
       const name = { title: "title", desc: "description", project: "project" }[e.key];
       if (!card || (card[name] ?? "").trim() !== e.from.trim()) return lost();
@@ -879,9 +882,11 @@ export default class Kanban extends View {
           .child(div().flex_none().font_semibold().child(`#${card.id}`))
           .when(!!card.project, (el) => el.child(div().flex_1().min_w(0).truncate().child(folderName(card.project))))
           .when(card.createdBy !== "you" && !card.issue, (el) => el.child(div().flex_none().child("by an agent")))
-          .when(canQuick(card, session), (el) => el.child(div().flex_1()).child(
+          .when(!card.project, (el) => el.child(div().flex_1()))
+          .children(secureMark(this, t, card))
+          .when(canQuick(card, session), (el) => el.child(
             iconButton(t, { id: `kb-quick-${card.id}`, name: "bolt", size: 13, tip: "Just do it: Claude looks into it and does it, up to Review", run: (cx) => this.justDo(card.id, cx) })))
-          .when(card.column === "ideas" && !session, (el) => el.when(!canQuick(card, session), (el) => el.child(div().flex_1())).child(
+          .when(card.column === "ideas" && !session, (el) => el.child(
             iconButton(t, { id: `kb-plan-${card.id}`, name: "chat", size: 13, tip: `Plan with Claude (${setupText(setupOf("plan"))})`, run: (cx) => this.give(card.id, { kind: "new" }, cx) }))),
       )
       .child(div().whitespace_normal().child(card.title))
@@ -939,7 +944,7 @@ export default class Kanban extends View {
 
   // The two answers to a card in Review.
   verdict(t, card, where) {
-    if (this.merging.has(`${this.space?.id} ${card.id}`)) return [div().text_size(12).text_color(t.working).child("Accepting: merging and pushing")];
+    if (this.merging.has(`${this.space?.id} ${card.id}`)) return [div().text_size(12).text_color(t.working).child(card.secure ? "Accepting: bringing the work back" : "Accepting: merging and pushing")];
     return [
       ...(acceptAfter(this.board.cards, card) ? [] : [button(t, { id: `kb-accept-${where}-${card.id}`, label: "Accept", name: "check", solid: true, run: (cx) => this.move(card.id, "done", null, cx) })]),
       button(t, { id: `kb-back-${where}-${card.id}`, label: "Send back", name: "back", run: (cx) => this.move(card.id, "tasks", null, cx) }),
