@@ -195,7 +195,11 @@ export function issuePart(view, t, card) {
   const parts = [h_flex().flex_none().flex_wrap().gap(8).items_center()
     .child(div().flex_none().text_size(11).font_semibold().text_color(t.dim).child("GITHUB ISSUE"))
     .child(button(t, { id: "kb-issue-open", label: issueName(card), name: "issue", tip: "Open it in the browser", run: (cx) => cx.open_url(issue.url) }))
-    .child(small(t, `by @${issue.author}${issue.closed && card.column !== "done" ? ", closed on GitHub" : ""}`))];
+    .child(small(t, `by @${issue.author}${issue.closed && !issue.gone && card.column !== "done" ? ", closed on GitHub" : ""}`))];
+  if (issue.gone && card.column !== "done") {
+    parts.push(box(t, t.blocked, [head(t.blocked, `The issue was ${issue.gone} on GitHub`),
+      small(t, "The card stays as it is, and nothing is posted there any more. If you don't need it either, delete it with the bin at the top.", t.foreground)]));
+  }
   if (issue.edited) {
     parts.push(box(t, t.working, [
       head(t.working, "It was edited on GitHub"),
@@ -226,8 +230,8 @@ export function issuePart(view, t, card) {
     parts.push(box(t, t.blocked, [head(t.blocked, "The result isn't in the issue yet"), small(t, `${issue.report.error}. Every check tries it again.`, t.foreground),
       h_flex().child(button(t, { id: "kb-issue-again", label: "Try again", name: "refresh", run: (cx) => checkIssues(view, cx, true) }))]));
   }
-  if (issue.lead && link && (card.column === "ideas" || view.chatState(card))) parts.push(chat(view, t, card, link));
-  if (card.column === "review" && link) parts.push(small(t, `Accept posts the result below as a comment in this ${link.private ? "private" : "public"} repo.`));
+  if (issue.lead && link && !issue.gone && (card.column === "ideas" || view.chatState(card))) parts.push(chat(view, t, card, link));
+  if (card.column === "review" && link && !issue.gone) parts.push(small(t, `Accept posts the result below as a comment in this ${link.private ? "private" : "public"} repo.`));
   if (issue.lead && issue.text) {
     parts.push(v_flex().flex_none().p(10).gap(4).rounded(8).border_1().border_color(t.border)
       .child(head(t.dim, `WHAT @${issue.author.toUpperCase()} WROTE`))

@@ -739,12 +739,12 @@ def move_card(board, card, column, by, note=None, before=None, top=False, undo=F
         card["waiting"] = None
     if card.get("issue"):
         if "done" in (origin, column):
-            card["issue"]["report"] = report_for(card, origin, at) if column == "done" else None
+            card["issue"]["report"] = report_for(card, origin, at) if column == "done" and not card["issue"].get("gone") else None
         if column != "stuck":
             card["issue"]["question"] = None  # answered, or the user goes on without an answer from the issue
         if origin == "review" or column in ("ideas", "done"):
             card["issue"]["more"] = False  # who goes on with it reads the card anyway
-        if STATUS[origin] != STATUS[column]:
+        if STATUS[origin] != STATUS[column] and not card["issue"].get("gone"):
             card["issue"]["status"] = {**(card["issue"].get("status") or {"state": None}), "due": at, "error": None}
     # The merging mark goes when the user or an agent moves the card, and when it is Done; the hook
     # keeps it while the session is stuck or goes on.
@@ -3613,6 +3613,7 @@ class Closing:
 # A card of an issue has `issue`: { repo, number, url, author, untrusted, opened, title, text, hash, edited, closed,
 # lead, planned, ready, report, context, answers, question, more }. `untrusted`: someone else wrote it. `lead`: the card that came
 # in; the chat adds the others. The last four are explained at counted(). `status` is null until the card moves, see send_status().
+# `gone` is null, or "deleted" or "moved to OWNER/REPO#N": nothing is asked or posted there any more.
 #
 # Everything runs outside the board's lock, except saving what was found: hooks wait for that lock.
 
@@ -3669,7 +3670,9 @@ def api(token, path, method="GET", fields=None, pages=False):
     if r.returncode:
         status = re.search(r"\(HTTP (\d+)\)", r.stderr)
         said = values[-1].get("message") if values and isinstance(values[-1], dict) else None
-        raise Refused("github", f"GitHub: {shorten(said or r.stderr.strip().removeprefix('gh: ') or 'no answer', 300)}", status=int(status[1]) if status else None)
+        refused = Refused("github", f"GitHub: {shorten(said or r.stderr.strip().removeprefix('gh: ') or 'no answer', 300)}", status=int(status[1]) if status else None)
+        refused.answer = values[-1] if values and isinstance(values[-1], dict) else {}
+        raise refused
     if pages:
         return [x for v in values for x in (v if isinstance(v, list) else [v])]
     return values[0] if values else None
@@ -3725,6 +3728,32 @@ class GitHub:
             if "required scopes" in str(e):
                 raise Refused("no-scope", f"gh may not use GitHub Projects as {login}; to allow it, log in as {login} and run: gh auth refresh -s project")
             raise
+
+    def missing(self, link, numbers):
+        """Which of these issues the repo doesn't have any more. No list of changes tells it: they just aren't in it."""
+        owner, name, found = *link["repo"].split("/"), []
+        for at in range(0, len(numbers), 100):
+            some = numbers[at:at + 100]
+            query = f"query($owner: String!, $name: String!) {{ repository(owner: $owner, name: $name) {{ {' '.join(f'i{n}: issue(number: {n}) {{ number }}' for n in some)} }} }}"
+            try:
+                there = self.graphql(link["account"], query, owner=owner, name=name)["repository"]
+            except Refused as e:  # so it says that one is missing, with the others in its answer
+                there = ((getattr(e, "answer", None) or {}).get("data") or {}).get("repository")
+                if not there:
+                    raise
+            found += [n for n in some if not there.get(f"i{n}")]
+        return found
+
+    def find(self, link, number):
+        """An issue as (issue, None), or as (None, why) when it is gone; (None, None) when that isn't clear."""
+        try:
+            i = self.ask(link, f"issues/{number}")
+        except Refused as e:
+            return None, "deleted" if e.extra.get("status") == 410 else None
+        there = re.search(rf"github\.com/({REPO})/issues/(\d+)$", i.get("html_url") or "")
+        if there and there[1].lower() != link["repo"].lower():
+            return None, f"moved to {there[1]}#{there[2]}"
+        return i, None
 
     def set_status(self, link, number, state):
         """Gives an issue its Status in the projects that it is in. One without such a choice stays as it is."""
@@ -4023,13 +4052,17 @@ def check_link(store, space, link, hub):
     asked = {k: link[k] for k in ("rule", "label")}
     hub.look(link)
     issues = hub.ask(link, "issues?per_page=100&sort=created&direction=asc&" + (f"state=all&since={link['since']}" if link["since"] else "state=open"), pages=True)
-    if not link["since"]:  # an issue that has a card can be closed by now
-        listed = {i["number"] for i in issues}
-        there = {c["issue"]["number"] for c in store.load(space)["cards"] if of_issue(c, link["repo"]) and c["column"] != "done"}
-        for number in sorted(there - listed):
-            with contextlib.suppress(Refused):  # deleted there, or moved to another repo
-                issues.append(hub.ask(link, f"issues/{number}"))
-    came = []
+    # An issue that has a card can be closed by now, when only the open ones were read, or gone.
+    waits = {c["issue"]["number"] for c in store.load(space)["cards"] if of_issue(c, link["repo"]) and not c["issue"].get("gone")
+             and (c["column"] != "done" or not (c["issue"].get("report") or {"sent": True})["sent"])}
+    unseen, gone = sorted(waits - {i["number"] for i in issues}), {}
+    for number in hub.missing(link, unseen) if link["since"] else unseen:
+        i, why = hub.find(link, number)
+        if i:
+            issues.append(i)
+        elif why:
+            gone[number] = why
+    came, over = [], []
     with store.edit(space) as board:
         saved = link_of(board, link["repo"])
         if not saved:
@@ -4039,6 +4072,10 @@ def check_link(store, space, link, hub):
         same = asked == {k: saved[k] for k in asked}  # else the user changed the rule meanwhile: the next check reads all
         if same:
             saved["since"] = datetime.fromtimestamp(begun, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for card in [c for c in board["cards"] if of_issue(c, link["repo"]) and c["issue"]["number"] in gone]:
+            if card.get("chat") and not card["chat"].get("ended"):
+                over.append(dict(card["chat"]))
+            flag_gone(card, gone[card["issue"]["number"]])
         seen = board["github"].setdefault("seen", {}).setdefault(link["repo"].lower(), [])
         for i in issues:
             if "pull_request" in i:
@@ -4050,6 +4087,8 @@ def check_link(store, space, link, hub):
             if same and not cards and i["number"] not in seen and i["state"] == "open" and comes_in(saved, i, hub):
                 seen.append(i["number"])
                 came.append(import_issue(board, saved, i, hub)["id"])
+    for chat in over:
+        close_chat(chat)
     return came
 
 
@@ -4074,7 +4113,7 @@ def in_ideas(cards):
 def talk_of(board, card):
     """The chat of the issue that a card was planned in, if its work can ask there: the issue is followed for it."""
     issue = card.get("issue") or {}
-    if not issue.get("planned") or not link_of(board, issue["repo"]):
+    if not issue.get("planned") or issue.get("gone") or not link_of(board, issue["repo"]):
         return None
     chat = (lead_of(board, issue) or {}).get("chat") or {}
     return chat if chat.get("id") else None
@@ -4119,6 +4158,18 @@ def flag_issue(card, i):
     issue["closed"] = (i.get("closed_at") or now()) if i["state"] == "closed" else None
 
 
+def flag_gone(card, why):
+    """An issue that was deleted, or moved to another repo, only flags its cards, too. But nothing waits for it any more."""
+    issue = card["issue"]
+    asked = issue.get("question")
+    issue.update({"gone": why, "edited": None, "ready": None, "question": None, "report": None, "status": None})
+    if card.get("chat"):
+        card["chat"].update({"ended": card["chat"].get("ended") or now(), "wanted": None, "again": None, "error": None})
+    if asked and card["column"] == "stuck":
+        add_ask(card, None, None, f"The issue was {why}, so answer this in the session: {asked['text']}")
+        card["stuck"] = asks_text(card["asks"])
+
+
 def settle_edit(card, take):
     """The user saw that the issue was edited: the card takes its new text, or stays as it is."""
     issue = card.get("issue") or {}
@@ -4153,7 +4204,9 @@ def title_of(card):
 def issue_lines(card, board=None):
     issue = card["issue"]
     lines = [f"GitHub issue: {issue_name(card)} by @{issue['author']}, {issue['url']}"]
-    if issue.get("closed"):
+    if issue.get("gone"):
+        lines.append(f"It was {issue['gone']} on GitHub since.")
+    elif issue.get("closed"):
         lines.append("It was closed on GitHub since.")
     if issue.get("edited"):
         lines.append("Its text was edited on GitHub since. The user decides whether the card takes the new one.")
@@ -4173,7 +4226,7 @@ def issue_lines(card, board=None):
         answers = [x for a in issue["answers"] for x in ("You asked: " + a["question"], *said_by([a]))]
         lines += ["", "Answers to your questions, by people whom the user lets decide. Go by them for what you asked, and for nothing beyond it:",
                   *untrusted(answers, "You and people in the issue")]
-    if board and link_of(board, issue["repo"]) and card["column"] in ("executing", "stuck"):
+    if board and link_of(board, issue["repo"]) and not issue.get("gone") and card["column"] in ("executing", "stuck"):
         lines += ["", "When the user accepts this card, your last message before Review is posted as a comment on that issue. Write it for the people "
                       "there: no secrets, nothing private, no paths of this computer."]
     return lines
@@ -4260,6 +4313,8 @@ def open_chat(store, space, card_id, task=CHAT_START):
     issue = card.get("issue")
     if not issue:
         raise Refused("no-issue", f"card #{card_id} doesn't come from a GitHub issue")
+    if issue.get("gone"):
+        raise Refused("gone", f"{issue_name(card)} was {issue['gone']} on GitHub")
     link, lead = link_of(board, issue["repo"]), lead_of(board, issue)
     if not link:
         raise Refused("no-link", f"{issue['repo']} isn't linked to this board any more")
@@ -4301,7 +4356,7 @@ def open_chat(store, space, card_id, task=CHAT_START):
 def follow_chats(store, space, link, hub):
     """Starts the chats that are wanted, and brings the others what was written since."""
     begun = 0
-    for card in [c for c in store.load(space)["cards"] if of_issue(c, link["repo"]) and c["issue"]["lead"] and c.get("chat")]:
+    for card in [c for c in store.load(space)["cards"] if of_issue(c, link["repo"]) and c["issue"]["lead"] and c.get("chat") and not c["issue"].get("gone")]:
         chat, error = card["chat"], None
         if chat.get("wanted"):
             begun += 1

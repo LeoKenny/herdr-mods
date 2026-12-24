@@ -442,6 +442,15 @@ class Planning(ChatCase):
         self.tool("post_plan", cards=[{**PLAN, "title": "One"}, {**PLAN, "title": "Three"}])
         self.assertEqual([(c["title"], c["column"]) for c in self.cards()], [("One", "ideas"), ("Two", "tasks"), ("Three", "ideas")])
 
+    def test_the_chat_of_a_deleted_issue_ends(self):
+        self.bring()
+        self.plan()
+        self.state, terminal = "idle", self.card()["chat"]["terminal"]
+        self.github.delete(MINE, 1)
+        self.check()
+        self.assertEqual((self.card()["column"], self.card()["issue"]["ready"], bool(self.card()["chat"]["ended"])), ("ideas", None, True))
+        self.assertIn((terminal,), self.sent)
+
     def test_an_edited_comment_agrees_to_nothing(self):
         self.bring()
         self.plan()
@@ -699,6 +708,20 @@ class Agreed(ChatCase):
         self.check()
         self.assertEqual(len([c for c in self.github.comments(MINE) if "Blue?" in c["body"]]), 1)
         self.assertEqual((self.card()["issue"]["question"]["error"], self.card()["issue"]["question"]["comment"]), (None, self.github.comments(MINE)[-1]["id"]))
+
+    def test_when_the_issue_is_deleted_nothing_waits_for_it(self):
+        self.ask()
+        self.hook(STOP)
+        self.github.delete(MINE, 1)
+        self.check()
+        card = self.card()
+        self.assertEqual((card["column"], card["issue"]["gone"], card["issue"]["question"]), ("stuck", "deleted", None))
+        self.assertIn("The issue was deleted, so answer this in the session: Blue or red?", card["stuck"])
+        self.assertIn(kanban.ASK, self.agent())
+        self.hook({"hook_event_name": "UserPromptSubmit"})
+        self.assertEqual(self.columns(), ["executing"])
+        self.check()
+        self.assertIsNone(self.card()["chat"]["error"])
 
     def test_the_session_is_told_to_ask_there(self):
         self.plan()

@@ -65,6 +65,8 @@ test("the notes on a tile", () => {
   const notes = (...a) => b.issueNotes(card(...a)).map((n) => n.text);
   assert.deepEqual(plain(notes()), []);
   assert.deepEqual(plain(notes({}, { closed: ago(1), edited: {}, ready: { agreed: ["bob"] } })), ["Closed on GitHub", "Edited on GitHub", "Plan ready, @bob agreed"]);
+  assert.deepEqual(plain(notes({}, { closed: ago(1), gone: "deleted" })), ["Deleted on GitHub"]);
+  assert.deepEqual(plain(notes({ column: "executing" }, { gone: "moved to me/other#7" })), ["Moved to me/other#7 on GitHub"]);
   assert.deepEqual(plain(notes({ column: "tasks" }, { ready: { agreed: [] } })), []);
   assert.deepEqual(plain(notes({ column: "done" }, { closed: ago(1), report: { error: "No" } })), ["The result isn't in the issue yet"]);
   assert.deepEqual(plain(b.issueNotes({ column: "ideas" })), []);

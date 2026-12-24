@@ -31,6 +31,11 @@ class FakeGitHub:
                           "updated_at": at, "assignees": [{"login": a} for a in assignees], "labels": [{"name": x} for x in labels], **more}
         return number
 
+    def delete(self, repo, number, to=None):
+        """The issue is deleted, or moved to another repo."""
+        self.repos[repo].setdefault("gone", {})[number] = to
+        return self.repos[repo]["issues"].pop(number)
+
     def change(self, repo, number, **more):
         self.repos[repo]["issues"][number].update({"updated_at": self.at(), **more})
 
@@ -87,6 +92,11 @@ class FakeGitHub:
             if account in self.unscoped:
                 return answer({"errors": [{}]}, 1, "gh: Your token has not been granted the required scopes to execute this query.")
             asked = json.loads(data)
+            numbers = [int(n) for n in re.findall(r"i\d+: issue\(number: (\d+)\)", asked["query"])]
+            if numbers:
+                there = {f"i{n}": {"number": n} if n in self.repos[f"{asked['variables']['owner']}/{asked['variables']['name']}"]["issues"] else None for n in numbers}
+                lost = [k for k, v in there.items() if not v]
+                return answer({"data": {"repository": there}, **({"errors": [{"type": "NOT_FOUND"}]} if lost else {})}, 1 if lost else 0, "gh: Could not resolve to an Issue" if lost else "")
             return answer({"data": self.graphql(account, asked["query"], asked["variables"])})
         url = urllib.parse.urlsplit(path)
         query = {k: v[0] for k, v in urllib.parse.parse_qs(url.query).items()}
@@ -102,6 +112,10 @@ class FakeGitHub:
             found = [i for i in repo["issues"].values() if (query["state"] == "all" or i["state"] == "open") and i["updated_at"] >= query.get("since", "")]
             return answer(json.dumps(found[:1]) + json.dumps(found[1:]))  # as pages of an older gh
         number = int(rest.split("/")[1])
+        if number in repo.get("gone", {}):
+            to = repo["gone"][number]
+            return answer({"number": 77, "html_url": f"https://github.com/{to}/issues/77", "state": "open", "title": "x", "body": ""}) if to \
+                else answer({"message": "This issue was deleted"}, 1, "gh: This issue was deleted (HTTP 410)")
         if number not in repo["issues"]:
             return answer({"message": "Not Found"}, 1, "gh: Not Found (HTTP 404)")
         if rest.endswith("/comments"):

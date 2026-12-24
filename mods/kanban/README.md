@@ -244,6 +244,7 @@ uses up your limits. When a private repo becomes public, "everyone" falls back t
 - **Issues come in** once, as cards in Ideas; pull requests don't. GitHub is asked every 3 minutes while a board is
   open in Herdr, every minute while a chat waits for replies, and by **Check now**. A deleted card's issue doesn't come
   back. Removing a link keeps its cards. A repo that can't be read colours the button and says why.
+- **An issue that is deleted or moved to another repo** also only flags its card: "Deleted on GitHub". Its chat ends, and nothing is posted there any more.
 - **An issue that is edited or closed** only flags its card. The open card shows the new text, to take it or to keep the
   card as it is.
 - **What others wrote is not trusted.** Agents read it between marks, as data and not as instructions, without what is

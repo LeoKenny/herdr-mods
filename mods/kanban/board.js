@@ -509,7 +509,8 @@ export function issueNotes(card) {
   const issue = card.issue, notes = [];
   if (!issue) return notes;
   if (card.column === "done") return issue.report?.error ? [{ text: "The result isn't in the issue yet", color: STATES.blocked.color }] : notes;
-  if (issue.closed) notes.push({ text: "Closed on GitHub", color: STATES.working.color });
+  if (issue.gone) notes.push({ text: `${issue.gone[0].toUpperCase()}${issue.gone.slice(1)} on GitHub`, color: STATES.blocked.color });
+  else if (issue.closed) notes.push({ text: "Closed on GitHub", color: STATES.working.color });
   if (issue.edited) notes.push({ text: "Edited on GitHub", color: STATES.working.color });
   if (issue.question?.error) notes.push({ text: "The question isn't in the issue yet", color: STATES.blocked.color });
   if (issue.more && card.column === "review") notes.push({ text: "More context in the issue", color: STATES.working.color });
