@@ -1,0 +1,225 @@
+// GitHub: the dialog with the repos that are linked to the board, the check for new issues, and what the panel
+// shows of a card's issue. The command does the work and has the rules ("GitHub" there); board.js says what is shown.
+
+import { div } from "gpui-kit";
+import { v_flex, h_flex, Input, InputState, TextView } from "gpui-base";
+import { notify } from "herdr";
+import { args, ago, address, checkDue, folderName, issueName, issueText, chatState, chatSays, hearsOf } from "./board.js";
+import { kanban, change } from "./store.js";
+import { icon, iconButton, button, dialog, field, tint } from "./ui.js";
+
+const CHECK_IN = 300_000; // ms a check may take: some requests for each repo, and the chats it starts
+const CHAT_IN = 180_000;  // the start of a chat: another check first, a fetch, and Claude's start
+const AGAIN = 60_000;     // ms before a check that failed is tried again
+
+const checks = new Map(); // space -> { from, next }: when a check began, null when none runs; the earliest next one
+
+const failed = (title, e) => notify({ title, body: e?.message ?? String(e), level: "error" });
+
+export const checking = (space) => { const c = checks.get(space?.id); return !!c?.from && Date.now() - c.from < CHECK_IN; };
+
+// Asks GitHub when it is time, or when the user asked for it. The board goes on meanwhile. Called by every open board, over
+// and over; the time of the last check is in the board's file, so several of them don't ask more often.
+export function checkIssues(view, cx, asked = false) {
+  const space = view.space;
+  if (!space || !view.board || checking(space)) return;
+  if (!asked && (Date.now() < (checks.get(space.id)?.next ?? 0) || !checkDue(view.board))) return;
+  const check = { from: Date.now(), next: 0 };
+  checks.set(space.id, check);
+  cx.spawn(async (cx) => {
+    try { await kanban(space, args.checkIssues(), CHECK_IN); } catch (e) {
+      if (asked && e?.code !== "checking") failed("Kanban: GitHub", e); // else it is on the links
+    }
+    Object.assign(check, { from: null, next: Date.now() + AGAIN });
+    view.load(cx);
+    cx.notify();
+  });
+  cx.notify();
+}
+
+// ------------------------------------------------------------------------------- the linked repos
+
+export function openGitHub(view, cx) {
+  view.finishEdit(cx);
+  const add = InputState.new({ placeholder: "A project folder, or owner/repo" });
+  add.on("submit", (_e, cx) => link(view, add.value(), cx));
+  view.github = { add, edit: null, busy: false, error: null, removing: null };
+  add.focus();
+  cx.notify();
+}
+
+export function closeGitHub(view, cx) {
+  stopEdit(view);
+  view.github?.add.release();
+  view.github = null;
+  view.handle.focus();
+  cx.notify();
+}
+
+function stopEdit(view) {
+  view.github?.edit?.state.release();
+  if (view.github) view.github.edit = null;
+}
+
+function link(view, text, cx) {
+  const g = view.github, space = view.space, target = text.trim();
+  if (!target || g.busy) return;
+  Object.assign(g, { busy: true, error: null });
+  cx.spawn(async (cx) => {
+    try {
+      await change(space, args.linkRepo(target), 90_000);
+      if (view.github === g) g.add.set_value("");
+      view.load(cx);
+      if (view.space?.id === space.id) checkIssues(view, cx, true);
+    } catch (e) { g.error = e?.message ?? String(e); }
+    g.busy = false;
+    cx.notify();
+  });
+  cx.notify();
+}
+
+const set = (view, l, settings, cx) => view.change(args.setRepo(l.repo, settings), cx);
+
+// The label, or the users, being typed for a link.
+function startEdit(view, l, kind, value, cx) {
+  stopEdit(view);
+  const state = InputState.new({ value, placeholder: kind === "label" ? "Name of the label" : "GitHub names, with commas" });
+  const save = (cx) => {
+    const text = state.value().trim();
+    stopEdit(view);
+    if (kind === "users" || text) set(view, l, kind === "label" ? { import: `label:${text}` } : { users: text }, cx);
+    cx.notify();
+  };
+  state.on("submit", (_e, cx) => save(cx));
+  view.github.edit = { repo: l.repo, kind, state, save };
+  state.focus();
+  cx.notify();
+}
+
+const small = (t, text, color = t.dim) => div().text_size(11).text_color(color).whitespace_normal().child(text);
+
+function repo(view, t, l) {
+  const g = view.github, id = l.repo.replace("/", "-"), edit = g.edit?.repo === l.repo ? g.edit : null;
+  const row = (name, ...children) => h_flex().gap(10).items_start()
+    .child(div().w(86).flex_none().pt(5).text_size(12).text_color(t.muted).child(name))
+    .child(h_flex().flex_1().min_w(0).flex_wrap().gap(5).items_center().children(children.filter(Boolean)));
+  const pick = (key, label, on, tip, run) => button(t, { id: `kb-gh-${id}-${key}`, label, on, tip, color: t.accent, run });
+  const typed = () => field(t).h(26).w(260).border_color(t.accent).child(Input.new(edit.state).flex_1().h_full());
+  const save = () => button(t, { id: `kb-gh-${id}-save`, label: "Save", solid: true, run: (cx) => edit.save(cx) });
+  const label = edit?.kind === "label", users = edit?.kind === "users";
+  return v_flex().id(`kb-gh-${id}`).flex_none().p(12).gap(8).rounded(9).border_1().border_color(l.error ? tint(t.blocked, "66") : t.border)
+    .child(h_flex().gap(8).items_center().child(icon("issue", 14, t.accent)).child(div().font_semibold().child(l.repo))
+      .child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim)
+        .child([l.private ? "private" : "public", l.folder ? folderName(l.folder) : "no folder", `read as ${l.account}`].join(" · ")))
+      .child(g.removing === l.repo
+        ? button(t, { id: `kb-gh-${id}-remove`, label: "Remove the link; its cards stay", name: "trash", color: t.blocked, on: true,
+          run: (cx) => { g.removing = null; view.change(args.unlinkRepo(l.repo), cx); } })
+        : iconButton(t, { id: `kb-gh-${id}-rm`, name: "trash", tip: "Remove this link", run: (cx) => { g.removing = l.repo; cx.notify(); } })))
+    .when(!!l.error, (el) => el.child(small(t, l.error, t.blocked)))
+    .child(row("Comes in",
+      pick("all", "All open issues", !label && l.rule === "all", null, (cx) => set(view, l, { import: "all" }, cx)),
+      pick("assigned", "Assigned to me", !label && l.rule === "assigned", null, (cx) => set(view, l, { import: "assigned" }, cx)),
+      label ? typed() : pick("label", l.rule === "label" ? `Label: ${l.label}` : "With a label", l.rule === "label", null, (cx) => startEdit(view, l, "label", l.label ?? "", cx)),
+      label && save()))
+    .child(row("Chat starts",
+      pick("button", "By my button", l.chat === "button", "Plan in the issue, on a card", (cx) => set(view, l, { chat: "button" }, cx)),
+      pick("auto", "By itself for new issues", l.chat === "auto", "For issues opened after you linked the repo, by people Claude hears", (cx) => set(view, l, { chat: "auto" }, cx))))
+    .child(row("Claude hears", l.private ? div().pt(5).text_size(12).child("Everyone who can comment in this private repo") : null,
+      !l.private && (users ? typed() : pick("users", hearsOf(l).replace(/^./, (c) => c.toUpperCase()), false, "The repo is public, so only you and the people you name reach Claude", (cx) => startEdit(view, l, "users", l.users.join(", "), cx))),
+      users && save()))
+    .child(row("Who agrees",
+      pick("me", "Only me", l.approve === "me", "Planned cards wait in Ideas, marked ready, until you agree here or in the issue", (cx) => set(view, l, { approve: "me" }, cx)),
+      pick("anyone", "Whoever Claude hears", l.approve === "users", "Their \"I agree\" in the issue moves the cards to Tasks", (cx) => set(view, l, { approve: "users" }, cx))));
+}
+
+export function githubDialog(view, t) {
+  const g = view.github, links = view.board?.github?.links ?? [], busy = checking(view.space);
+  const last = links.map((l) => l.checked).filter(Boolean).sort()[0];
+  const folders = view.folders().filter((f) => !links.some((l) => l.folder === f)).slice(0, 5);
+  return dialog(t, "kb-github", 640, [
+    v_flex().gap(2).child(div().text_size(15).font_semibold().child("GitHub issues"))
+      .child(small(t, "Open issues of these repos come in as cards in Ideas. What changes on GitHub later only flags the card.")),
+    ...(links.length ? [v_flex().id("kb-github-links").gap(8).max_h(400).overflow_y_scroll().children(links.map((l) => repo(view, t, l)))] : []),
+    v_flex().flex_none().gap(6)
+      .child(h_flex().gap(8).items_center()
+        .child(field(t).h(32).flex_1().child(Input.new(g.add).flex_1().h_full()))
+        .child(button(t, { id: "kb-gh-add", label: g.busy ? "Linking" : "Link a repo", name: "link", solid: true, run: (cx) => link(view, g.add.value(), cx) })))
+      .when(!!g.error, (el) => el.child(small(t, g.error, t.blocked)))
+      .when(folders.length > 0, (el) => el.child(h_flex().flex_wrap().gap(5).items_center().child(small(t, "Folders of this space:"))
+        .children(folders.map((f) => button(t, { id: `kb-gh-folder-${f}`, label: folderName(f), name: "folder", tip: view.shortPath(f), run: (cx) => link(view, f, cx) }))))),
+    h_flex().gap(8).items_center()
+      .child(div().flex_1().min_w(0).child(small(t, busy ? "Asking GitHub" : last ? `Checked ${ago(last)}, and every few minutes while a board is open` : "")))
+      .when(links.length > 0, (el) => el.child(button(t, { id: "kb-gh-check", label: "Check now", name: "refresh", run: (cx) => checkIssues(view, cx, true) })))
+      .child(button(t, { id: "kb-gh-close", label: "Close", solid: true, run: (cx) => closeGitHub(view, cx) })),
+  ]);
+}
+
+// ---------------------------------------------------------------------------- the issue of a card
+
+// Starts the chat in the issue's comments, or opens the one it had again.
+export function startChat(view, card, cx) {
+  const space = view.space, key = `${space.id} ${card.id}`;
+  if (view.chats.has(key)) return;
+  view.chats.add(key);
+  cx.spawn(async (cx) => {
+    try { await kanban(space, args.issueChat(card.id), CHAT_IN); } catch (e) { failed(`Kanban #${card.id}`, e); }
+    view.chats.delete(key);
+    view.load(cx);
+    cx.notify();
+  });
+  cx.notify();
+}
+
+const box = (t, color, children) => v_flex().flex_none().p(10).gap(6).rounded(8).border_1().border_color(tint(color, "66")).bg(tint(color, "12")).children(children);
+const head = (color, text) => div().text_size(11).font_semibold().text_color(color).child(text);
+
+export function issuePart(view, t, card) {
+  const issue = card.issue;
+  if (!issue) return [];
+  const link = (view.board.github?.links ?? []).find((l) => l.repo.toLowerCase() === issue.repo.toLowerCase());
+  const parts = [h_flex().flex_none().flex_wrap().gap(8).items_center()
+    .child(div().flex_none().text_size(11).font_semibold().text_color(t.dim).child("GITHUB ISSUE"))
+    .child(button(t, { id: "kb-issue-open", label: issueName(card), name: "issue", tip: "Open it in the browser", run: (cx) => cx.open_url(issue.url) }))
+    .child(small(t, `by @${issue.author}${issue.closed && card.column !== "done" ? ", closed on GitHub" : ""}`))];
+  if (issue.edited) {
+    parts.push(box(t, t.working, [
+      head(t.working, "It was edited on GitHub"),
+      div().whitespace_normal().font_semibold().child(issue.edited.title),
+      TextView.markdown(`kb-issue-edited-${card.id}`, issueText(issue.edited.text)).selectable(true).raw_html(false),
+      h_flex().flex_wrap().gap(6)
+        .when(issue.lead, (el) => el.child(button(t, { id: "kb-issue-take", label: "Take the new text", name: "check", run: (cx) => view.change(args.takeEdit(card.id), cx) })))
+        .child(button(t, { id: "kb-issue-dismiss", label: "Keep the card as it is", run: (cx) => view.change(args.dismissEdit(card.id), cx) })),
+    ]));
+  }
+  if (issue.ready && card.column === "ideas") {
+    const agreed = issue.ready.agreed.map((u) => `@${u}`).join(", ");
+    parts.push(box(t, t.ansi2, [head(t.ansi2, "The plan is ready"),
+      small(t, `${agreed ? `${agreed} agreed. ` : "It is posted in the issue. "}Move the card to Tasks to agree, or comment "I agree" there.`, t.foreground)]));
+  }
+  if (card.chat?.error && card.column === "ideas") parts.push(box(t, t.blocked, [head(t.blocked, "The chat in the issue"), small(t, card.chat.error, t.foreground)]));
+  if (issue.report?.error) {
+    parts.push(box(t, t.blocked, [head(t.blocked, "The result isn't in the issue yet"), small(t, `${issue.report.error}. Every check tries it again.`, t.foreground),
+      h_flex().child(button(t, { id: "kb-issue-again", label: "Try again", name: "refresh", run: (cx) => checkIssues(view, cx, true) }))]));
+  }
+  if (issue.lead && card.column === "ideas" && link) parts.push(chat(view, t, card, link));
+  if (card.column === "review" && link) parts.push(small(t, `Accept posts the result below as a comment in this ${link.private ? "private" : "public"} repo.`));
+  if (issue.lead && issue.text) {
+    parts.push(v_flex().flex_none().p(10).gap(4).rounded(8).border_1().border_color(t.border)
+      .child(head(t.dim, `WHAT @${issue.author.toUpperCase()} WROTE`))
+      .child(TextView.markdown(`kb-issue-${card.id}`, issueText(issue.text)).selectable(true).raw_html(false)));
+  }
+  return parts;
+}
+
+function chat(view, t, card, link) {
+  const state = view.chatState(card), says = chatSays(card, state), open = state && !["closed", "starting"].includes(state);
+  const start = (label, solid) => button(t, { id: "kb-issue-chat", label, name: "chat", solid, run: (cx) => startChat(view, card, cx) });
+  return v_flex().flex_none().gap(6)
+    .child(h_flex().gap(8).items_center().flex_wrap()
+      .when(!!says, (el) => el.child(icon("chat", 13, says.color(t))).child(div().text_color(says.color(t)).child(says.text)))
+      .when(!!open, (el) => el.child(button(t, { id: "kb-issue-go", label: "Go to it", run: () => view.goToSession(card.chat) })))
+      .when(!state, (el) => el.child(start("Plan in the issue", false)))
+      .when(state === "closed", (el) => el.child(start("Open it again", false))))
+    .child(small(t, state ? "A new reply reaches it by itself, also when its tab is closed."
+      : `Claude asks its questions in the issue's comments and posts the plan there. It hears ${link.private ? "everyone who can comment" : hearsOf(link)}, can read the repo's code and nothing else.`));
+}

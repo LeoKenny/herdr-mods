@@ -47,5 +47,5 @@ export const acceptCard = (space, id, mode, by = "you") =>
   kanban(space, [`--name=${space.name ?? ""}`, `--folder=${space.folder ?? ""}`, "accept", String(id), ...(by === "you" ? [] : [`--by=${by}`]), ...(mode ? [`--${mode}`] : [])], ACCEPTS_IN);
 
 // Every change also keeps the space's name and folder in its board.
-export const change = (space, args) =>
-  kanban(space, [`--name=${space.name ?? ""}`, `--folder=${space.folder ?? ""}`, ...args]);
+export const change = (space, args, timeout) =>
+  kanban(space, [`--name=${space.name ?? ""}`, `--folder=${space.folder ?? ""}`, ...args], timeout);

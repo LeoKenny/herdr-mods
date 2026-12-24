@@ -34,7 +34,7 @@ export function matches(card, query) {
   const q = query.trim().toLowerCase();
   if (!q) return true;
   if (q === `#${card.id}`) return true;
-  return [card.title, card.description, card.project, ...card.checklist.map((s) => s.text)]
+  return [card.title, card.description, card.project, issueName(card), card.issue?.text, ...card.checklist.map((s) => s.text)]
     .some((text) => text?.toLowerCase().includes(q));
 }
 
@@ -142,6 +142,13 @@ export const args = {
   main: (id, link) => ["main", String(id), `--session=${link.id || link.terminal}`],
   sessions: (id) => ["sessions", String(id)],
   agent: (link) => ["agent", ...(link ? ["terminal", "session", "cwd", "setup"].filter((k) => link[k]).map((k) => `--${k}=${link[k]}`) : ["--clear"])],
+  checkIssues: () => ["github", "check"],
+  linkRepo: (target) => ["github", "add", "--", target],
+  setRepo: (repo, settings) => ["github", "set", ...Object.entries(settings).map(([k, v]) => `--${k}=${v}`), "--", repo],
+  unlinkRepo: (repo) => ["github", "rm", "--", repo],
+  issueChat: (id) => ["github", "chat", String(id)],
+  takeEdit: (id) => ["github", "take", String(id)],
+  dismissEdit: (id) => ["github", "dismiss", String(id)],
   erase: (id, sessions) => ["erase", String(id), ...sessions.flatMap((s) => ["--session", s])],
 };
 
@@ -418,7 +425,7 @@ export const quickPending = (card) => !!card.quick && !card.quick.started;
 export const quickSetups = (quick, work) => ({ look: quick, work: { ...work, mode: quick.mode } });
 
 // Whether an idea offers the button on its tile: not while a session is at it, or once it was sent back.
-export const canQuick = (card, state) => card.column === "ideas" && !card.unsure && (!state || state === "closed");
+export const canQuick = (card, state) => card.column === "ideas" && !card.unsure && !card.issue?.untrusted && (!state || state === "closed");
 
 // What a session of the card is said to do now, for its tile. A card that came back to Ideas waits for the
 // user, whatever its session says, unless that one goes on.
@@ -426,6 +433,55 @@ export function stateOn(card, state) {
   if (card.column === "ideas" && card.unsure && !["working", "starting", "held"].includes(state)) return STATES.blocked;
   if (card.column === "executing" && looking(card) && state === "working") return { ...STATES.working, text: "Looking into it" };
   return STATES[state];
+}
+
+// ------------------------------------------------------------------------------------------ GitHub
+//
+// The command has the rules, and says what `issue` and `chat` of a card and `github` of a board are.
+
+export const issueName = (card) => (card.issue ? `${card.issue.repo}#${card.issue.number}` : "");
+
+// How a message to a session names a card: never by a title that someone else wrote on GitHub. called() there.
+export const called = (card) => (card.issue?.untrusted && card.title === card.issue.title ? `from GitHub issue ${issueName(card)}` : `"${card.title}"`);
+
+// Text from GitHub as it is drawn: a picture is only a link, so that looking at the card fetches nothing.
+export const issueText = (text) => text.replace(/!(?=\[)/g, "");
+
+// Whose comments Claude hears in a public repo.
+export const hearsOf = (link) => (link.users.length ? `you, ${link.users.map((u) => `@${u}`).join(", ")}` : "only you");
+
+// Whether GitHub is to be asked again: every few minutes, and more often while a chat waits for replies.
+const CHECK_EVERY = 180_000, TALK_EVERY = 60_000;
+export function checkDue(board, now = Date.now()) {
+  const links = board?.github?.links ?? [];
+  if (!links.length) return false;
+  const talks = board.cards.some((c) => c.column === "ideas" && c.chat && !c.chat.ended);
+  return now - Math.min(...links.map((l) => Date.parse(l.checked) || 0)) > (talks ? TALK_EVERY : CHECK_EVERY);
+}
+
+// How the chat in the issue of a card is doing: null without one, or once it is over.
+export const chatState = (card, space, agents, terminals, now) =>
+  (card.column === "ideas" && card.chat && !card.chat.ended ? (card.chat.wanted ? "starting" : linkState(card.chat, space, agents, terminals, now)) : null);
+
+// The same in words. Closed or not, it goes on when somebody replies.
+export function chatSays(card, state) {
+  if (!state) return null;
+  if (state === "working" || state === "starting") return { text: state === "working" ? "Claude works on the issue" : "The chat in the issue starts", color: STATES[state].color };
+  if (state === "blocked") return { text: "The chat in the issue needs you", color: STATES.blocked.color };
+  return { text: card.issue?.ready ? "Waits for agreement in the issue" : "Waits for replies in the issue", color: STATES.closed.color };
+}
+
+// What a card's tile says about its issue, besides its name.
+export function issueNotes(card) {
+  const issue = card.issue, notes = [];
+  if (!issue) return notes;
+  if (card.column === "done") return issue.report?.error ? [{ text: "The result isn't in the issue yet", color: STATES.blocked.color }] : notes;
+  if (issue.closed) notes.push({ text: "Closed on GitHub", color: STATES.working.color });
+  if (issue.edited) notes.push({ text: "Edited on GitHub", color: STATES.working.color });
+  if (card.column !== "ideas") return notes;
+  if (issue.ready) notes.push({ text: issue.ready.agreed.length ? `Plan ready, @${issue.ready.agreed[0]} agreed` : "Plan ready", color: (t) => t.ansi2 });
+  if (card.chat?.error) notes.push({ text: "The chat in the issue has a problem", color: STATES.blocked.color });
+  return notes;
 }
 
 // ------------------------------------------------------------------------- cards that wait for others
@@ -533,7 +589,7 @@ export function planTask(card) {
   const agreed = card.column === "ideas"
     ? "When the plan is complete, show it to me and ask with the dialog exactly \"Do you agree with this plan?\", with the options \"I agree\" and \"Not yet\". "
     : "";
-  return `Help me plan card #${card.id} of my Kanban board, "${card.title}". Run \`kanban\` to read it and to see how to write on it. `
+  return `Help me plan card #${card.id} of my Kanban board, ${called(card)}. Run \`kanban\` to read it and to see how to write on it. `
     + "Look up what you need first, then ask me questions, one at a time and the most important first, until it is clear what "
     + "should be done, why, and how we will know it is finished. " + ASK + "As we decide things, write them on the card: a clear title, "
     + "the description, the project folder and the steps, and at the end the model and the effort for the work, with a short reason. "
@@ -543,7 +599,7 @@ export function planTask(card) {
 // The message that starts the work. `worktree`: a running session has to make it itself.
 export function workTask(card, worktree) {
   const again = workedBefore(card);
-  return `${again ? "Go on with" : "Do"} card #${card.id} of my Kanban board, "${card.title}". I moved it to Executing, so start now. `
+  return `${again ? "Go on with" : "Do"} card #${card.id} of my Kanban board, ${called(card)}. I moved it to Executing, so start now. `
     + "Run `kanban` to read it: what to do, the steps, and what I said if I sent it back. "
     + (worktree ? `Another card is being worked on in the same folder, so first create a git worktree named ${worktree} and work there. ` : "")
     + "Tick each step when it is finished. " + ASK
@@ -553,7 +609,7 @@ export function workTask(card, worktree) {
 
 // The message for the first session of "Just do it". `kanban` tells it what to find out, and how to go on.
 export const lookTask = (card) =>
-  `Look into card #${card.id} of my Kanban board, "${card.title}", which I want done without planning it with you. Run \`kanban\` to read it `
+  `Look into card #${card.id} of my Kanban board, ${called(card)}, which I want done without planning it with you. Run \`kanban\` to read it `
   + "and to see what to find out. Your result is the card: write on it what you found, with the `kanban` commands it shows you, and end with "
   + "`kanban simple` or `kanban not-simple`. Don't change the project's files and don't start the work.";
 

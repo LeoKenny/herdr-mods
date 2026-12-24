@@ -12,7 +12,7 @@ import { v_flex, h_flex, Input, InputState, Textarea, TextareaState } from "gpui
 import { spaces, panes, agents, terminals, home, theme, settings, props, run, closeOverlay, notify, watchFolder, nextCommand, checking } from "herdr";
 import {
   COLUMNS, DONE_DAYS, STATES, columnCards, columnName, progress, folderName, dropBefore, place, noteFor,
-  sessionState, linkState, helpersNow, keyOf, setupText, sameFolder, placeOf, asksToStart, startHow, mergeHow, address, args, acceptsNow, workLine, noteOf, unmet, needsLine, acceptAfter, workedBefore, quickPending, canQuick, stateOn, tabName, ticksAtFirst, hasSessions, canDeleteSessions,
+  sessionState, linkState, chatState, chatSays, issueName, issueNotes, helpersNow, keyOf, setupText, sameFolder, placeOf, asksToStart, startHow, mergeHow, address, args, acceptsNow, workLine, noteOf, unmet, needsLine, acceptAfter, workedBefore, quickPending, canQuick, stateOn, tabName, ticksAtFirst, hasSessions, canDeleteSessions,
   COLUMN_MIN, GAP, fit,
 } from "./board.js";
 import { BOARDS, kanban, loadBoard, change, acceptCard } from "./store.js";
@@ -23,6 +23,7 @@ import { setupDialog, startDialog } from "./start.js";
 import { sessionsDialog, loadSessions, rowState, eraseTicked } from "./sessions.js";
 import { activeSpace, activeTab, boardPane, cameFrom, wanted, keepFirst, toggleBoard } from "./tabs.js";
 import { serveRequests, lookAgain } from "./requests.js";
+import { checkIssues, openGitHub, closeGitHub, githubDialog } from "./github.js";
 import { chatHere, toggleChat, keepWidth, endHidden } from "./chat.js";
 import { Counter, WaitingList, recount } from "./waiting.js";
 
@@ -78,6 +79,8 @@ export default class Kanban extends View {
     this.needing = false; // the open card shows the search for a card to wait for
     this.named = new Set(); // tabs that got their name here: the command can't name the ones it makes
     this.setup = false;   // the settings of sessions are shown
+    this.github = null;   // { add, edit, busy, error, removing }: the linked repos are shown
+    this.chats = new Set(); // "space card" whose chat in the issue is being started
     this.soon = [];       // { id, back, until }: cards whose session is about to be told to work
     this.drag = null;     // { id, x, y, live, at, over }: a pressed or dragged card
     this.dragged = false; // the press that just ended was a drag, not a click
@@ -152,6 +155,7 @@ export default class Kanban extends View {
       for (const s of this.soon.splice(0)) this.putBack(s, cx); // nobody would start it any more
       this.stopAdding();
       this.note = this.drag = this.ask = this.sessionsDlg = null;
+      if (this.github) closeGitHub(this, cx);
       this.space = space;
       this.board = this.error = null;
       this.load(cx);
@@ -160,10 +164,11 @@ export default class Kanban extends View {
     }
     this.space = space; // its name and tabs may have changed
     this.startDue(cx);
+    checkIssues(this, cx);
     this.nameTabs(space);
     if (this.board && wanted.has(space?.id)) this.openWanted(space, cx);
     // "Starting" ends with time, not with something Herdr would redraw for.
-    const states = shown && this.board ? this.board.cards.map((c) => [this.sessionState(c), ...(c.helpers ?? []).map((h) => this.linkState(h))]).join() + this.chat().state : this.states;
+    const states = shown && this.board ? this.board.cards.map((c) => [this.sessionState(c), this.chatState(c), ...(c.helpers ?? []).map((h) => this.linkState(h))]).join() + this.chat().state : this.states;
     if (states !== this.states) cx.notify();
     this.states = states;
     if (space?.machine && shown && (appeared || Date.now() - this.readAt > POLL_REMOTE)) this.load(cx);
@@ -171,13 +176,13 @@ export default class Kanban extends View {
 
   // A queued card is started by the command, in a tab without a name.
   nameTabs(space) {
-    for (const card of this.board?.cards ?? []) {
-      if (!card.session?.started || !card.session.terminal || this.named.has(card.session.terminal)) continue;
-      const at = address(space, card.session.terminal), pane = panes().find((p) => p.terminal === at);
+    for (const [link, name] of (this.board?.cards ?? []).flatMap((c) => [[c.session, tabName(c)], [c.chat, `#${c.id} in the issue`]])) {
+      if (!link?.started || !link.terminal || this.named.has(link.terminal)) continue;
+      const at = address(space, link.terminal), pane = panes().find((p) => p.terminal === at);
       const tab = pane && space.tabs.find((x) => x.id === pane.tab);
       if (!tab) continue;
-      this.named.add(card.session.terminal);
-      if (!tab.named && tab.panes === 1) run("tab.rename", { id: tab.id, name: tabName(card) });
+      this.named.add(link.terminal);
+      if (!tab.named && tab.panes === 1) run("tab.rename", { id: tab.id, name });
     }
   }
 
@@ -481,6 +486,11 @@ export default class Kanban extends View {
     return linkState(link, this.space, agents(), terminals());
   }
 
+  // The chat in the comments of the card's issue.
+  chatState(card) {
+    return this.chats.has(`${this.space?.id} ${card.id}`) ? "starting" : chatState(card, this.space, agents(), terminals());
+  }
+
   chat() {
     return chatHere(this.space, this.board?.agent);
   }
@@ -601,7 +611,7 @@ export default class Kanban extends View {
   // ------------------------------------------------------------------------ editing in the panel
 
   typing() {
-    return !!(this.needing || this.edit || this.adding || this.note || this.ask || this.setup || this.accepting || this.sessionsDlg);
+    return !!(this.needing || this.edit || this.adding || this.note || this.ask || this.setup || this.github || this.accepting || this.sessionsDlg);
   }
 
   editing(key) {
@@ -652,7 +662,8 @@ export default class Kanban extends View {
   // Folders to offer as a card's project: where this space's terminals are, and other cards' projects.
   folders() {
     const tabs = new Set(this.space?.tabs.map((tab) => tab.id));
-    const open = panes().filter((p) => tabs.has(p.tab)).map((p) => p.cwd);
+    const chats = new Set(this.board?.cards.map((c) => c.chat?.cwd)); // the empty folder of the chats in issues
+    const open = panes().filter((p) => tabs.has(p.tab) && !chats.has(p.cwd)).map((p) => p.cwd);
     const used = this.board?.cards.map((c) => c.project) ?? [];
     return [...new Set([...open, ...used])].filter(Boolean).slice(0, 8);
   }
@@ -702,6 +713,7 @@ export default class Kanban extends View {
       if (this.drag) this.drag = null;
       else if (this.sessionsDlg) { this.sessionsDlg = null; this.handle.focus(); }
       else if (this.setup || this.ask || this.accepting) this.closeDialog(cx);
+      else if (this.github) closeGitHub(this, cx);
       else if (this.note) this.finishNote(cx, false);
       else if (this.edit) this.cancelEdit(cx);
       else if (this.needing) this.searchNeeds(false, cx);
@@ -745,6 +757,7 @@ export default class Kanban extends View {
       .when(!!this.ask, (el) => el.child(startDialog(this, t)))
       .when(!!this.accepting, (el) => el.child(this.acceptDialog(t)))
       .when(this.setup, (el) => el.child(setupDialog(this, t)))
+      .when(!!this.github, (el) => el.child(githubDialog(this, t)))
       .when(!!this.sessionsDlg, (el) => el.child(sessionsDialog(this, t)));
   }
 
@@ -758,9 +771,17 @@ export default class Kanban extends View {
       .when(!!this.space?.machine, (el) => el.child(div().text_size(11).text_color(t.dim).child(`on ${this.space.machine}`)))
       .child(div().flex_1())
       .child(field(t).h(30).w(220).min_w(70).child(icon("search", 13, t.dim)).child(Input.new(this.search).flex_1().h_full().ml(6)))
+      .when(!!this.board, (el) => el.child(this.githubButton(t, labels)))
       .child(button(t, { id: "kb-sessions", ...text("Sessions"), name: "sliders", run: (cx) => this.openSetup(cx) }))
       .child(button(t, { id: "kb-new", ...text("New idea"), name: "plus", run: (cx) => this.startAdding("ideas", cx) }))
       .when(!!this.board, (el) => el.child(this.agentButton(t, labels)));
+  }
+
+  // The linked repos. It is coloured when one of them can't be read.
+  githubButton(t, labels) {
+    const failed = (this.board.github?.links ?? []).filter((l) => l.error);
+    return button(t, { id: "kb-github", name: "issue", label: labels ? "GitHub" : undefined, on: failed.length > 0, color: failed.length ? t.blocked : t.muted,
+      tip: failed.length ? `${failed[0].repo}: ${failed[0].error}` : "Issues of GitHub repos as cards in Ideas", run: (cx) => openGitHub(this, cx) });
   }
 
   // Shows and hides the Kanban agent. While it is out of sight the button says how it is doing.
@@ -857,13 +878,14 @@ export default class Kanban extends View {
         h_flex().gap(8).items_center().text_size(11).text_color(t.dim)
           .child(div().flex_none().font_semibold().child(`#${card.id}`))
           .when(!!card.project, (el) => el.child(div().flex_1().min_w(0).truncate().child(folderName(card.project))))
-          .when(card.createdBy !== "you", (el) => el.child(div().flex_none().child("by an agent")))
+          .when(card.createdBy !== "you" && !card.issue, (el) => el.child(div().flex_none().child("by an agent")))
           .when(canQuick(card, session), (el) => el.child(div().flex_1()).child(
             iconButton(t, { id: `kb-quick-${card.id}`, name: "bolt", size: 13, tip: "Just do it: Claude looks into it and does it, up to Review", run: (cx) => this.justDo(card.id, cx) })))
           .when(card.column === "ideas" && !session, (el) => el.when(!canQuick(card, session), (el) => el.child(div().flex_1())).child(
             iconButton(t, { id: `kb-plan-${card.id}`, name: "chat", size: 13, tip: `Plan with Claude (${setupText(setupOf("plan"))})`, run: (cx) => this.give(card.id, { kind: "new" }, cx) }))),
       )
       .child(div().whitespace_normal().child(card.title))
+      .when(!!card.issue, (el) => el.child(this.issueLine(t, card)))
       .when(!!card.work?.branch, (el) => el.child(div().text_size(11).text_color(t.dim).truncate().child(workLine(card.work))))
       .when(p.total > 0, (el) => el.child(
         h_flex().gap(8).items_center().child(bar(t, p, color)).child(div().text_size(11).text_color(t.dim).child(`${p.done}/${p.total}`))))
@@ -882,6 +904,16 @@ export default class Kanban extends View {
           id: `kb-delete-card-${card.id}`, label: "Delete card", name: "trash", color: t.blocked,
           run: (cx) => (hasSessions(card) ? this.openSessions(card, true, cx) : this.remove(card, cx)),
         }))));
+  }
+
+  // The issue a card comes from, what changed there, and how the chat in its comments is doing.
+  issueLine(t, card) {
+    const chat = chatSays(card, this.chatState(card));
+    return v_flex().gap(4).text_size(11)
+      .child(h_flex().gap(6).items_center().text_color(t.dim).child(icon("issue", 12, t.dim))
+        .child(div().flex_1().min_w(0).truncate().child(`${issueName(card).split("/")[1]} by @${card.issue.author}`)))
+      .children([...issueNotes(card).map((n) => ({ ...n, name: "issue" })), ...(chat ? [{ ...chat, name: "chat" }] : [])].map(({ name, text, color }) =>
+        h_flex().gap(6).items_center().text_color(color(t)).child(icon(name, 12, color(t))).child(div().flex_1().min_w(0).truncate().child(text))));
   }
 
   // How the card's main session is doing, and how many helpers it has; a click goes to the session. A

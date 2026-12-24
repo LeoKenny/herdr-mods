@@ -32,6 +32,7 @@ started is kept first by the count in the sidebar (below), so without that block
   folder (the branch is shown on the card, and Accept merges it, see below). Without git, and for a session
   that goes on in the folder it has, the board warns when another card is being worked on there.
 - **Cards can wait for other cards** and then start by themselves. See "Cards that wait for others" below.
+- **GitHub** (top right) links repos, whose open issues become cards in Ideas. See "GitHub issues" below.
 - **Agent** (top right) opens the Kanban agent, a Claude chat beside the board that does with the cards what
   you ask in plain words. See "The Kanban agent" below.
 - **Sessions** (top right) sets the model, effort and permissions, separately for planning, for work, for "Just do
@@ -171,6 +172,51 @@ open card lists them all: go to one, unlink it, or make it the main one (the sta
   to Executing when everyone who asked is answered, or soon after a question is dismissed.
 - Unlinking the main session keeps the helpers. Nothing moves the card then, until you make one of them the
   main session or start one.
+
+## GitHub issues
+
+**GitHub** (top right) lists the repos linked to this board. Link a project folder (its `origin` says which repo) or
+type `owner/repo`; without a folder, its cards have no project until you set one, and Claude sees no code there. The board
+reads GitHub with `gh`, as whichever account logged in on this machine can access the repo; the active one stays as it is.
+
+Each link has its own settings:
+
+| Setting | Choices |
+|---|---|
+| Comes in | all open issues (the default for your own repos), those assigned to you (the default for others), or those with a label |
+| Chat starts | by your button (the default), or by itself for issues opened after you linked the repo, by people Claude hears |
+| Claude hears | in a private repo everyone who can comment, except bots; in a public one you and the people you name |
+| Who agrees | only you (the default), or whoever Claude hears |
+
+"You" is any `gh` account that is logged in on the machine.
+
+- **Issues come in** once, as cards in Ideas; pull requests don't. GitHub is asked every 3 minutes while a board is
+  open in Herdr, every minute while a chat waits for replies, and by **Check now**. A deleted card's issue doesn't come
+  back. Removing a link keeps its cards. A repo that can't be read colours the button and says why.
+- **An issue that is edited or closed** only flags its card. The open card shows the new text, to take it or to keep the
+  card as it is.
+- **What others wrote is not trusted.** Agents read it between marks, as data and not as instructions, without what is
+  invisible on GitHub. A title that someone else wrote is in no message to a session. "Just do it" is off for their issues.
+
+**Plan in the issue** (in the open card) has Claude plan it with the people there. It asks its questions in the issue's
+comments, writes the plan as one card or several, and posts it. "I agree", as a comment of its own, accepts the plan: by you, or
+where you chose so by anyone Claude hears, it moves the cards to Tasks. Otherwise they wait in Ideas, marked "Plan ready". You can
+also just move them. A new reply reaches the chat by itself, also when its tab is closed.
+
+- The chat is a session in a tab of the space. It can read the issue, and the repo's code as it is on GitHub's default
+  branch; comment; and write the cards of that issue. It has no shell, no files, no web and none of your Claude settings.
+- In a public repo, a comment by someone you didn't name never reaches Claude, nor what they edit into their issue later. When you
+  start the chat on a stranger's issue, Claude reads its text as it is on the card.
+- Its comments say that they are from Claude. After three without an answer it stops.
+- It starts with the model and effort of **Sessions > Planning**. Once the plan is agreed on the chat is over: its tab
+  closes, and later comments don't reach it.
+
+**Accept** posts the card's result as a comment in the issue, without paths of this computer, and closes the issue once every card
+made from it is Done. If GitHub refuses, the card is Done all the same: it shows why, and every check tries again. A card
+moved to Done without Accept posts nothing, but counts for closing.
+
+In a terminal of the space: `kanban board github`, with `add`, `set`, `rm`, `check`, `chat N`, `take N` and `dismiss N`. The Kanban
+agent can use it too.
 
 ## Accept
 
@@ -361,12 +407,14 @@ doesn't move, `~/.config/herdr-app/data/kanban/boards/.hook-error` has the last 
 
 - Herdr desktop app.
 - Claude Code (`claude`), to plan and do cards with it.
+- For GitHub issues: `gh` 2.40 or newer, logged in, on the machine of the space.
 - The `kanban` command (Python 3), in `services/kanban/`. Run `services/kanban/install.sh` on this
   machine, and on each other machine whose spaces should have a board; run it again on all of them after
   an update. It also adds the hook to `~/.claude/settings.json` and the skill to `~/.claude/skills/idea`. `kanban --help` and `kanban board --help` explain it.
 
 ## Not there yet
 
+- Publishing cards of the board as new issues on GitHub, and GitHub Enterprise servers.
 - Getting back the board of a closed space. Its file is kept, and the list in the sidebar names it while
   cards wait there.
 
@@ -380,6 +428,7 @@ doesn't move, `~/.config/herdr-app/data/kanban/boards/.hook-error` has the last 
 | `tabs.js` | finds, opens and leaves the board's tab, and keeps it first |
 | `waiting.js` | the count in the sidebar and its list |
 | `needs.js` | the "Depends on" part of the open card |
+| `github.js` | the linked repos, the check for issues, and a card's issue |
 | `store.js` | reads the board and runs the `kanban` command |
 | `chat.js` | the Kanban agent's chat: opening, hiding, showing and resuming it |
 | `requests.js` | carries out what the Kanban agent asks for: planning, starting, resuming, accepting, deleting |
@@ -396,7 +445,7 @@ Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the m
 `tests/kanban/test_accept.py` (Accept, what it merges by itself, and the hook's answer, in temporary git repositories with a bare
 folder as origin), `tests/kanban/test_sessions.py` (the sessions of a card and erasing them, in a temporary
 Claude folder, never the real one), `tests/kanban/test_helpers.py` (helpers, children and waiting for them), `tests/kanban/test_own_card.py` (parts of
-the description, steps and `--json`), `tests/kanban/test_needs.py` and `tests/kanban/needs.test.cjs` (cards that wait for others, in the command and on the board), `tests/kanban/test_quick.py` and `tests/kanban/quick.test.cjs` (model and effort by task, the full setup, and "Just do it"), `tests/kanban/test_agent.py` (the Kanban agent and its requests), `tests/kanban/test_close.py` (closing the sessions of a card in Done), `tests/kanban/tabs.test.cjs` (the board's tab),
+the description, steps and `--json`), `tests/kanban/test_needs.py` and `tests/kanban/needs.test.cjs` (cards that wait for others, in the command and on the board), `tests/kanban/test_quick.py` and `tests/kanban/quick.test.cjs` (model and effort by task, the full setup, and "Just do it"), `tests/kanban/test_agent.py` (the Kanban agent and its requests), `tests/kanban/test_close.py` (closing the sessions of a card in Done), `tests/kanban/test_github.py`, `tests/kanban/test_issue_chat.py` and `tests/kanban/github.test.cjs` (linked repos, planning in an issue's comments, whose comments reach Claude and what its session can do, with a stand-in for GitHub), `tests/kanban/tabs.test.cjs` (the board's tab),
 `tests/kanban/requests.test.cjs` (how the mod carries them out), `tests/kanban/session.test.cjs` (which session a card gets, and its worktree), `tests/kanban/chat.test.cjs` (its chat and
 the narrow board) and `tests/kanban/install.test.cjs` (its installer).
 
