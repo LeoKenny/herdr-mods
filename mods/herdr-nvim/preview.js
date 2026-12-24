@@ -151,18 +151,25 @@ export class Preview {
       const ours = (changed) => !changed.length || changed.some((p) => p === this.file || p === dirname(this.file));
       const on = machineOf(this.tab);
       const stamp = async () => (await exec("stat", ["-L", "-c", "%y %s", this.file], { on }).catch(() => null))?.stdout ?? null;
+      let polled = Boolean(on);
       while (!this.closed) {
         // Taken before the file is read: a save in between shows at the next look.
-        const was = on ? await stamp() : null;
+        const was = polled ? await stamp() : null;
         this.shown = await load(this.file, on);
         cx.notify();
         // Another machine's folder can't be watched from here: its size and
         // time are looked at every 2 s, and it loads again when they change.
-        if (on) {
+        // So is a file here whose folder Herdr won't watch (more than 4096
+        // folders in it; local patch).
+        if (polled) {
           while (!this.closed && (await cx.sleep(2000), await stamp()) === was);
           continue;
         }
-        while (!this.closed && !ours(await watchFolder(dirname(this.file))));
+        try {
+          while (!this.closed && !ours(await watchFolder(dirname(this.file))));
+        } catch {
+          polled = true;
+        }
       }
     });
   }

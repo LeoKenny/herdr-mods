@@ -20,7 +20,7 @@ import { goToTree, nvimPanes, panelState } from "./panel.js";
 // with LazyVim's leader.
 const TREE_KEY = ["space", "e"];
 import { GIT_EVERY_MS, TreeModel, dirname } from "./tree-model.js";
-import { markOf } from "./tree.js";
+import { gitDir, markOf, realFolder } from "./tree.js";
 import { KeyboardHandover, TabRoots } from "./tree-parts.js";
 
 const HINT = "? keys";
@@ -31,10 +31,38 @@ const HINT = "? keys";
 // watchFolder does: the path itself means "anything may have".
 const REMOTE_LIST_MS = 3000;
 const REMOTE_STATE_MS = 700;
-async function watchOn(path, machine, cx, every = REMOTE_LIST_MS) {
-  if (!machine) return watchFolder(path);
-  await cx.sleep(every);
-  return [path];
+// The same for a folder here that Herdr won't watch: it refuses one with more
+// than 4096 folders in it (local patch). Slower, as listing and git take longer there.
+const REFUSED_LIST_MS = 5000;
+
+// One folder's changes, for one loop (local patch).
+class Watch {
+  constructor(path, machine, every = machine ? REMOTE_LIST_MS : REFUSED_LIST_MS) {
+    Object.assign(this, { path, machine, every, refused: false, pending: null });
+  }
+
+  // Waits for the next batch. A watch that is refused answers at once, and
+  // from then on the timer does; it isn't tried again.
+  async next(cx) {
+    if (!this.machine && !this.refused) {
+      try {
+        this.pending = watchFolder(this.path);
+        return await this.pending;
+      } catch {
+        this.refused = true;
+        return [this.path];
+      } finally {
+        this.pending = null;
+      }
+    }
+    await cx.sleep(this.every);
+    return [this.path];
+  }
+
+  // The loop has ended: Herdr keeps at most 64 folders waiting.
+  cancel() {
+    this.pending?.cancel?.();
+  }
 }
 
 // `/` finds once typing pauses this long, one search at a time.
@@ -93,9 +121,11 @@ export class Tree {
   // this tab; focusing another pane of the tab never moves it.
   follow(cx) {
     const next = place(this.place);
-    const moved = next.tab !== this.place?.tab || next.machine !== this.place?.machine || (!this.rootTab && next.cwd);
+    const moved = next.tab !== this.place?.tab || next.machine !== this.place?.machine || (this.noFolder && next.cwd);
     this.place = next;
     if (!moved) return;
+    // A folder the tab gets later counts as moved (local patch).
+    this.noFolder = !next.cwd;
     // Until the new tab's state file is known, none is read (the old tab's
     // would put its file and folder in this one).
     this.watching = null;
@@ -127,6 +157,14 @@ export class Tree {
   close() {
     this.rootGen = (this.rootGen ?? 0) + 1;
     this.currentGen = (this.currentGen ?? 0) + 1;
+    this.endWatches();
+    this.currentWatch?.cancel();
+  }
+
+  // The root's watches stop waiting, so none pile up (local patch).
+  endWatches() {
+    for (const watch of this.watches ?? []) watch.cancel();
+    this.watches = [];
   }
 
   // The tab, with its folder as the tree knows it: what operations get.
@@ -143,6 +181,7 @@ export class Tree {
     const machine = this.place?.machine ?? null;
     if (root && root === this.model.root && machine === this.model.machine && !this.error) return;
     const gen = (this.rootGen = (this.rootGen ?? 0) + 1);
+    this.endWatches();
     const keep = { hidden: this.model.showHidden, ignored: this.model.showIgnored };
     this.model.reset(root, machine);
     Object.assign(this.model, { showHidden: keep.hidden, showIgnored: keep.ignored });
@@ -151,12 +190,16 @@ export class Tree {
     this.filter = null;
     this.error = null;
     if (!root) return;
+    const watch = new Watch(root, machine);
+    this.watches.push(watch);
+    if (!machine) this.watchGit(root, gen, watch, cx);
     cx.spawn(async (cx) => {
       try {
         await this.model.reload();
         cx.notify();
+        let there = false; // after a refusal: the root is still a folder
         while (this.rootGen === gen) {
-          const changed = await watchOn(root, machine, cx);
+          const changed = await watch.next(cx);
           if (this.rootGen !== gen) return;
           // Hidden (Files closed): no listing or git status for every change
           // (a build makes many); it catches up once when shown (`render`).
@@ -164,19 +207,18 @@ export class Tree {
             this.stale = true;
             continue;
           }
+          // Refused because it is gone, or because it is too big (local patch)?
+          // Gone ends the loop, with the error.
+          if (watch.refused && !there) {
+            await this.model.load(root);
+            there = true;
+            if (this.rootGen !== gen) return;
+          }
           const { marks } = await this.model.reloadChanged(changed);
+          if (this.rootGen !== gen) return;
           if (marks === "none") continue; // nothing the tree shows changed
           cx.notify();
-          if (marks === "later" && !this.marksDue) {
-            this.marksDue = true;
-            cx.spawn(async (cx) => {
-              await cx.sleep(GIT_EVERY_MS);
-              this.marksDue = false;
-              if (this.rootGen !== gen) return;
-              await this.model.refreshMarks();
-              cx.notify();
-            });
-          }
+          if (marks === "later") this.marksLater(gen, cx);
         }
       } catch (e) {
         if (this.rootGen === gen) { this.error = String(e); cx.notify(); }
@@ -194,11 +236,86 @@ export class Tree {
     }
   }
 
+  // The marks once GIT_EVERY_MS is up, one time for all who ask meanwhile
+  // (local patch: the root's loop and the git folder's share it).
+  marksLater(gen, cx) {
+    if (this.marksDue === gen) return;
+    this.marksDue = gen;
+    cx.spawn(async (cx) => {
+      await cx.sleep(GIT_EVERY_MS);
+      if (this.marksDue === gen) this.marksDue = null;
+      if (this.rootGen !== gen) return;
+      await this.model.refreshMarks();
+      cx.notify();
+    });
+  }
+
+  // Git marks after a `git add` or a commit (local patch): those change only
+  // the git folder, which the root's loop skips, and which is outside the root
+  // in a worktree or in a subfolder of a repo. Ended as the root's loop is.
+  watchGit(root, gen, rootWatch, cx) {
+    cx.spawn(async (cx) => {
+      const dir = await gitDir(root);
+      if (!dir || this.rootGen !== gen) return;
+      const watch = new Watch(dir, null);
+      this.watches.push(watch);
+      const ours = new Set([dir, `${dir}/index`, `${dir}/HEAD`, `${dir}/logs/HEAD`]);
+      while (this.rootGen === gen) {
+        const changed = await watch.next(cx);
+        if (this.rootGen !== gen) return;
+        // Both on a timer: the root's brings the marks too.
+        if (watch.refused && rootWatch.refused) return;
+        if (changed.length && !changed.some((path) => ours.has(path))) continue;
+        if (!panelState(layout())?.files) {
+          this.stale = true;
+          continue;
+        }
+        const { marks } = await this.model.marksChanged();
+        if (this.rootGen !== gen) return;
+        if (marks === "later") this.marksLater(gen, cx);
+        else cx.notify();
+      }
+    });
+  }
+
+  // While a linked folder is open, the open folders behind the link are listed
+  // every REMOTE_LIST_MS: the root's watch doesn't see changes there (local
+  // patch). One loop per root, started by `render`; it ends when none is open.
+  // Another machine's timer lists them already.
+  watchLinks(cx) {
+    if (!this.model.root || this.model.machine || this.linksGen === this.rootGen || !this.model.linkedOpen().length) return;
+    const gen = (this.linksGen = this.rootGen);
+    cx.spawn(async (cx) => {
+      for (;;) {
+        await cx.sleep(REMOTE_LIST_MS);
+        if (this.rootGen !== gen) return;
+        const folders = this.model.linkedOpen();
+        if (!folders.length) break;
+        if (!panelState(layout())?.files) continue;
+        if ((await this.model.loadAll(folders)) && this.rootGen === gen) cx.notify();
+      }
+      this.linksGen = null;
+    });
+  }
+
+  // `.` on a folder. Behind a link it is the real folder that becomes the
+  // root, so that its watch, its git marks and nvim's file work (local patch).
+  async rootAt(folder, cx) {
+    if (this.model.root && this.model.linked(folder)) {
+      const gen = this.rootGen;
+      folder = await realFolder(folder, this.model.machine);
+      if (this.rootGen !== gen) return;
+    }
+    this.setRoot(folder, cx);
+    cx.notify();
+  }
+
   // The file the tab's nvim shows: selected (and its folders opened) whenever
   // it changes, without taking the keyboard. One loop at a time: the next
   // call ends this one (`currentGen`).
   watchCurrent(where, cx, known = null) {
     const gen = (this.currentGen = (this.currentGen ?? 0) + 1);
+    this.currentWatch?.cancel();
     cx.spawn(async (cx) => {
       // `known`: what `follow` just asked for this tab (no second process).
       const { file, watch } = known ?? (await current(where));
@@ -213,11 +330,13 @@ export class Tree {
       // (a batch naming the folder itself may be anything), and it redraws
       // only for a new file or a new FocusGained.
       let seen = await this.nvimState();
+      if (this.currentGen !== gen) return;
+      const folder = (this.currentWatch = new Watch(dirname(watch), where.machine, REMOTE_STATE_MS));
       while (this.currentGen === gen) {
-        const changed = await watchOn(dirname(watch), where.machine, cx, REMOTE_STATE_MS);
+        const changed = await folder.next(cx);
         if (this.currentGen !== gen) return;
-        // Files closed: another machine isn't asked again and again for a tree no one sees.
-        if (where.machine && !panelState(layout())?.files) continue;
+        // Files closed: on a timer, no one is asked again and again for a tree no one sees.
+        if ((where.machine || folder.refused) && !panelState(layout())?.files) continue;
         // Its own file, or the temp file nvim renames over it.
         if (changed.length && !changed.some((p) => p.startsWith(watch) || p === dirname(watch))) continue;
         const now = await this.nvimState();
@@ -308,10 +427,13 @@ export class Tree {
     // nvim can't show an image: the preview takes nvim's place instead (the
     // controller swaps them, sync.js `startSwap`).
     const where = tabOf(this.where());
+    // `open` takes up to two numbers off the end (line, column), so a name that
+    // itself ends in one ("log-12:30") gets both (local patch).
+    const target = /:\+?\d+$/.test(row.abs) ? `${row.abs}:1:1` : row.abs;
     if (previewKind(row.abs) === "image") run(`herdr-nvim.swap:${where.tab}:${encodeURIComponent(row.abs)}`);
     else {
       // The mod gives nvim the keyboard: no app round trips in herdr-nvim.
-      const out = await nvim("open", ["--no-focus", row.abs], where);
+      const out = await nvim("open", ["--no-focus", target], where);
       let terminal = null;
       try { terminal = out && JSON.parse(out).terminal; } catch {}
       if (terminal) run("pane.focus", { terminal });
@@ -469,7 +591,7 @@ export class Tree {
       ignored: () => { this.model.showIgnored = !this.model.showIgnored; },
       collapse: () => this.model.collapseAll(),
       reload: (_row, _rows, cx) => cx.spawn(async (cx) => { await this.model.reload(); cx.notify(); }),
-      rootHere: (row, _rows, cx) => { if (row) this.setRoot(this.dirOf(row), cx); },
+      rootHere: (row, _rows, cx) => { if (row) cx.spawn(async (cx) => this.rootAt(this.dirOf(row), cx)); },
       rootUp: (_row, _rows, cx) => { if (this.model.root !== "/") this.setRoot(dirname(this.model.root), cx); },
       rootHome: (_row, _rows, cx) => { if (this.tabRoot) this.setRoot(this.tabRoot, cx); },
       help: () => { this.overlayOpen = true; openKeyHelp(this.treeKey ?? TREE_KEY); },
@@ -597,6 +719,7 @@ export class Tree {
 
   render(cx) {
     this.follow(cx);
+    this.watchLinks(cx);
     if (this.stale) {
       this.stale = false;
       const gen = this.rootGen;

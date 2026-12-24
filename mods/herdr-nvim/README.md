@@ -19,6 +19,19 @@ app, so it has to be open; the tree key inside a remote nvim acts on that machin
 in the system's app) is for this computer's files; and a preview reads at most 1 MiB of Markdown or
 5.5 MiB of an image.
 
+What the tree refreshes, and when:
+
+- A folder changes when something in it does. Herdr refuses to watch a folder with more than 4096
+  folders in it (those git ignores don't count); the tree then looks again every 5 s, and a preview
+  every 2 s.
+- Git marks follow the files, and `git add` and commits, also in a worktree and in a subfolder of a
+  repo.
+- A link to a folder opens like a folder. What is behind it is listed every 3 s while it is open.
+  Files there get no git marks, and the tree doesn't move to nvim's file there: nvim gives the real
+  path. `.` on such a folder makes the real folder the root, and there both work. Deleting or
+  renaming the link leaves the folder it points to alone.
+- A file whose name itself ends in a number after a colon (`log-12:30`) always opens at line 1.
+
 ## Requirements
 
 - Herdr desktop app.
@@ -58,7 +71,9 @@ running keeps the old Lua until its pair is opened again (with unsaved work, unt
 `tests/herdr-nvim/pure.test.cjs` checks the sync rule (what happens on first look, a tab switch,
 Files opened or closed, nvim closed) and the machine-prefix helpers. `remote.test.cjs` checks that the
 mod and `app/lua` are upstream's plus `services/herdr-nvim/local-changes.patch`, and what remote
-spaces do. `fs.test.cjs` runs the tree's file operations in headless nvim on file names with `$NAME`.
+spaces do. `tree.test.cjs` runs the tree with stand-ins for the app, on real folders and git repos:
+refused watches, git marks, a folder the tab gets later, linked folders, names that end in a number.
+`fs.test.cjs` runs the tree's file operations in headless nvim on file names with `$NAME` and on links.
 `local-install.test.cjs` checks `services/herdr-nvim/install.sh`. `app.test.cjs`,
 `app-install.test.cjs` and `install-nvim.test.cjs` check the app part and upstream's installers.
 

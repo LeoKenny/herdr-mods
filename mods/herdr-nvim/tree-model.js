@@ -40,7 +40,8 @@ export class TreeModel {
     this.root = root;
     this.machine = machine;
     this.marksAt = 0;
-    this.entries = new Map(); // folder -> [{name, dir}]
+    this.entries = new Map(); // folder -> [{name, dir, link}]
+    this.links = new Map(); // folder -> Set of names that are links to folders (local patch)
     this.loads = new Map(); // folder -> the latest listing's number
     this.ignored = new Map(); // folder -> Set of ignored names
     this.open = new Set();
@@ -55,11 +56,12 @@ export class TreeModel {
     this.loads.set(folder, seq);
     const { entries, ignored } = await listFolder(folder, this.machine);
     if (this.gen !== gen || this.loads.get(folder) !== seq) return false;
-    const same = (a, b) => a && a.length === b.length && a.every((e, i) => e.name === b[i].name && e.dir === b[i].dir);
+    const same = (a, b) => a && a.length === b.length && a.every((e, i) => e.name === b[i].name && e.dir === b[i].dir && e.link === b[i].link);
     const was = this.ignored.get(folder);
     if (same(this.entries.get(folder), entries) && was && was.size === ignored.size && [...ignored].every((n) => was.has(n))) return false;
     this.entries.set(folder, entries);
     this.ignored.set(folder, ignored);
+    this.links.set(folder, new Set(entries.filter((e) => e.link).map((e) => e.name)));
     this.version++;
     return true;
   }
@@ -70,10 +72,41 @@ export class TreeModel {
   }
 
   async refreshMarks() {
-    const gen = this.gen;
+    // Two loops ask (local patch): an answer older than the one shown is dropped.
+    const gen = this.gen, seq = (this.marksSeq = (this.marksSeq ?? 0) + 1);
     this.marksAt = Date.now();
     const marks = await gitMarks(this.root, this.machine);
-    if (this.gen === gen) this.marks = marks;
+    if (this.gen !== gen || seq < (this.marksShown ?? 0)) return;
+    this.marksShown = seq;
+    this.marks = marks;
+  }
+
+  // The marks again, unless they ran less than GIT_EVERY_MS ago: "later" then
+  // (local patch: its own function, the git folder's watch asks too).
+  async marksChanged() {
+    if (Date.now() - this.marksAt < GIT_EVERY_MS) return { marks: "later" };
+    await this.refreshMarks();
+    return { marks: "done" };
+  }
+
+  // The open folders that are links to folders, or inside one: a folder watch
+  // doesn't see what changes there (local patch).
+  linkedOpen() {
+    return [...this.open].filter((folder) => this.linked(folder));
+  }
+
+  linked(folder) {
+    for (let at = folder; at.length > this.root.length; at = dirname(at)) {
+      if (this.links.get(dirname(at))?.has(at.slice(at.lastIndexOf("/") + 1))) return true;
+    }
+    return false;
+  }
+
+  // Lists `folders` again; whether that changed any row (local patch).
+  async loadAll(folders) {
+    let any = false;
+    await each(folders, async (folder) => { if (await this.load(folder).catch(() => false)) any = true; });
+    return any;
   }
 
   // After a watch batch (absolute paths; one that holds the root means
@@ -105,9 +138,7 @@ export class TreeModel {
     const touched = new Set();
     for (const path of seen) for (const folder of [dirname(path), path]) if (listed.has(folder)) touched.add(folder);
     await each(touched, (folder) => this.load(folder).catch(() => {}));
-    if (Date.now() - this.marksAt < GIT_EVERY_MS) return { marks: "later" };
-    await this.refreshMarks();
-    return { marks: "done" };
+    return this.marksChanged();
   }
 
   shown(folder, entry) {
