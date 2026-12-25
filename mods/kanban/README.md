@@ -87,7 +87,7 @@ boards on the phone, without a fork:
   in Review and Stuck;
 - Plan, Just do it, Start, Resume, Accept, Send back, moving, steps, what a card waits for, and deleting;
 - a card's model, effort, full setup, secure switch, texts, project and branches; the Sessions settings of this
-  computer; the GitHub links of a board.
+  computer; the GitHub links of a board. What is chosen has a check mark.
 
 Install it on the computer where Collie runs (in a crew, the lead):
 
@@ -97,13 +97,15 @@ collie tricks on && collie trick on kanban
 collie asks on      # text is typed as an answer in Asks; this also adds Collie's walky-talky skill to Claude and Codex
 ```
 
-Then open **Kanban** under Tricks on the phone. To update, copy the folder again and run `collie trick on kanban`.
+Then open **Kanban** in the bar at the bottom of Collie. Text is typed in **Asks**, beside it: the question appears
+there after a few seconds. To update, copy the folder again and run `collie trick on kanban`; or an agent runs
+`collie trick propose mods/kanban/collie/kanban` and you approve it on the phone, which works up to 38 KB of code.
 
 - What starts a session (Plan, Start, Resume, a merge that needs one) and the Sessions settings are carried out by
   this mod, so herdr-app has to be open, with this version of the mod.
 - Anyone with a paired phone can accept (merge and push) and start work, as you can.
 - Accept runs without your SSH agent: a push that needs it fails, and a session finishes the merge.
-- Not there: drag and drop (use To top), linking a running session, helpers, a secure card's changes and extra
+- Not there: drag and drop (use To the top), linking a running session, helpers, a secure card's changes and extra
   folders, deleting a card's conversations, and the Kanban agent (open its terminal instead).
 
 ## Model and effort by task

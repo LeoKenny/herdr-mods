@@ -13,20 +13,27 @@ import time
 import uuid
 
 HOME = os.path.expanduser("~")
+HC = f"{HOME}/.local/bin/hc"
 APP = os.environ.get("HERDR_APP_HOME") or f"{HOME}/.config/herdr-app"
 COLUMNS = ["ideas", "tasks", "executing", "stuck", "review", "done"]
 TONES = {"stuck": "warn", "review": "accent", "done": "ok"}
 PAGE = 8
 SETUP = {"model": ["", "fable", "opus", "sonnet", "haiku"],
-         "effort": ["", "low", "medium", "high", "xhigh", "max"],
-         "mode": ["", "manual", "acceptEdits", "auto"]}
-KINDS = {"plan": "Planning", "work": "Work", "quick": "Just do it", "agent": "Kanban agent"}
-# A GitHub link: setting of the command, key in its answer, name, what a tap cycles through.
-LINK = [("chat", "chat", "Chat starts", ["button", "auto"]),
-        ("opens", "opens", "Auto chat for", ["me", "all"]),
-        ("hears", "hears", "Claude hears", ["me", "all"]),
-        ("runs", "runs", "Just do it", ["no", "me", "all"]),
-        ("import", "rule", "Comes in", ["all", "assigned"])]
+        "effort": ["", "low", "medium", "high", "xhigh", "max"],
+        "mode": ["", "manual", "acceptEdits", "auto"]}
+KINDS = {"plan": ("Planning", "Plan, on cards in Ideas and Tasks."),
+        "work": ("Work", "Moving a card to Executing. By task: the model and effort written on the card."),
+        "quick": ("Just do it", "The first session, which looks into the idea. The work itself starts as set for Work, "
+        "with the permissions chosen here."),
+        "agent": ("Kanban agent", "The chat beside the board, on the computer.")}
+NAMES = {"": "Default", "task": "By task", "xhigh": "Extra high", "manual": "Ask", "acceptEdits": "Accept edits"}
+# What a GitHub link can be set to: option of the command, key in its answer, name, choices, key of the named people.
+LINK = [("import", "rule", "Which issues come in", [("all", "All open issues"), ("assigned", "Assigned to me"), ("label", "With a label")], None),
+        ("chat", "chat", "Planning chat in an issue starts", [("button", "By my button"), ("auto", "Automatically")], None),
+        ("opens", "opens", "It starts for new issues by", [("me", "Me"), ("users", "Selected people"), ("all", "Everyone")], "openers"),
+        ("hears", "hears", "Claude hears comments of", [("me", "Only me"), ("users", "Selected people"), ("all", "Everyone")], "users"),
+        ("approve", "approve", "Who can agree to a plan", [("me", "Only me"), ("users", "Selected people")], "approvers"),
+        ("runs", "runs", "Just do it, for new issues by", [("no", "Nobody"), ("me", "Me"), ("users", "Selected people"), ("all", "Everyone")], "runners")]
 
 # Text asked for in Asks: kind -> (question, what it does)
 TEXTS = {
@@ -45,6 +52,8 @@ TEXTS = {
     "again": ("What is missing?", "Sends the card back and starts work on it now."),
     "repo": ("Which repo should be linked?", "A project folder, or owner/repo."),
     "label": ("Which label should bring issues in?", "Only open issues with it become cards."),
+    "people": ("Which people on GitHub?", "Their GitHub names, with commas between them."),
+    "folder": ("Which folder has this repo?", "A full path on the board's machine: Claude reads the code there."),
 }
 
 
@@ -53,23 +62,21 @@ def clip(text, n):
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
-# --- the boards -------------------------------------------------------------------------------------
+# --- the boards
 
 def kanban(machine, args, timeout=8):
     """`kanban board ...` here or on another machine. Returns its JSON; raises with what to read."""
     run = 'unset CLAUDECODE; exec "$HOME/.local/bin/kanban" board --json "$@"'
     command = ["sh", "-c", run, "kanban", *args]
     if machine:
-        command = [f"{HOME}/.local/bin/hc", "exec", "--on", machine, "--timeout", str(timeout), "--", *command]
+        command = [HC, "exec", "--on", machine, "--timeout", str(timeout), "--", *command]
     r = subprocess.run(command, capture_output=True, text=True, timeout=timeout + 1)
     try:
         answer = json.loads(r.stdout)
     except ValueError:
         raise RuntimeError(clip((r.stderr.strip() or "kanban failed").splitlines()[-1], 300))
     if isinstance(answer, dict) and answer.get("error"):
-        error = RuntimeError(answer["error"].get("message"))
-        error.code = answer["error"].get("code")
-        raise error
+        raise RuntimeError(answer["error"].get("message"))
     return answer
 
 
@@ -95,16 +102,16 @@ def all_boards(state):
     def read(machine):
         command = ["python3", "-c", LIST]
         if machine:
-            command = [f"{HOME}/.local/bin/hc", "exec", "--on", machine, "--timeout", "3", "--", *command]
+            command = [HC, "exec", "--on", machine, "--timeout", "3", "--", *command]
         r = subprocess.run(command, capture_output=True, text=True, timeout=4)
         return json.loads(r.stdout)
 
     found = [(None, b) for b in read(None)]
     cache = state.data.get("remote")
-    if not cache or time.time() - cache["at"] > 60:
+    if not cache or time.time() - cache["at"] > (600 if state.tapped else 60):  # a tap doesn't wait for other machines
         boards = []
         try:
-            r = subprocess.run([f"{HOME}/.local/bin/hc", "machine", "ls", "--json"], capture_output=True, text=True, timeout=2)
+            r = subprocess.run([HC, "machine", "ls", "--json"], capture_output=True, text=True, timeout=2)
             names = [m["name"] for m in json.loads(r.stdout)["machines"] if m.get("state") == "connected"]
         except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
             names = []
@@ -138,11 +145,11 @@ def setup_of(kind):
     return {k: (setup or {}).get(k, "") for k in SETUP}
 
 
-# --- state, and what runs beside a run --------------------------------------------------------------
+# --- state, and what runs beside a run
 
 class State:
     def __init__(self, folder):
-        self.folder, self.path = folder, f"{folder}/state.json"
+        self.folder, self.path, self.tapped = folder, f"{folder}/state.json", False
         try:
             with open(self.path, encoding="utf-8") as f:
                 self.data = json.load(f)
@@ -167,7 +174,7 @@ def background(state, label, job):
     with open(path, "w", encoding="utf-8") as f:
         json.dump({**job, "label": label, "at": time.time()}, f)
     subprocess.Popen([sys.executable, os.path.abspath(__file__), "--job", path], start_new_session=True,
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def run_job(path):
@@ -185,13 +192,15 @@ def run_job(path):
                 try:
                     text = kanban(machine, [f"--space={space}", "start", job["args"][1]], 600).get("text")
                 except RuntimeError as e:
-                    why = answer.get("merging") or answer.get("redo")
-                    raise RuntimeError(f"Accepted and back in Executing ({why}), but no session was started for it. {e}")
+                    raise RuntimeError(f"Accepted, but no session was started to merge it. {e}")
         job.update(ok=True, text=text or "Done.")
     except Exception as e:  # everything ends up on the Page
-        job.update(ok=False, text=str(e), code=getattr(e, "code", None))
+        job.update(ok=False, text=str(e))
     with open(path, "w", encoding="utf-8") as f:
         json.dump({**job, "ended": time.time()}, f)
+    # trick.toml watches this file, so the Page shows the end at once.
+    with open(f"{os.path.dirname(os.path.dirname(path))}/ended", "w", encoding="utf-8") as f:
+        f.write(job["label"])
 
 
 def ask_herdr_to_save(space, kind, setup):
@@ -201,7 +210,7 @@ def ask_herdr_to_save(space, kind, setup):
     new, done = f"{folder}/{name}.new", f"{folder}/{name}.done"
     with open(f"{new}.tmp", "w", encoding="utf-8") as f:
         json.dump({"id": name, "space": space, "card": 0, "action": "setup",
-                   "options": {"kind": kind, "setup": setup}}, f)
+                "options": {"kind": kind, "setup": setup}}, f)
     os.replace(f"{new}.tmp", new)
     for _ in range(300):
         if os.path.exists(done):
@@ -229,16 +238,24 @@ def jobs(state):
         if time.time() - job.get("ended", job["at"]) > 600:
             os.unlink(path)
         else:
-            out.append(job)
+            out.append({**job, "id": os.path.basename(path)[:-5]})
     return sorted(out, key=lambda j: -j["at"])
 
 
-# --- taps ---------------------------------------------------------------------------------------------
+# --- taps
 
 def ask_text(state, kind, **extra):
     state.data["pending"] = {"key": f"t-{uuid.uuid4().hex[:12]}", "kind": kind, **extra,
-                             "view": dict(state.data.get("view") or {})}
-    state.say("Type your answer in Asks.", "accent")
+            "view": dict(state.data.get("view") or {})}
+
+
+def text_now(view, kind):
+    """The text of the card that an ask is about to replace."""
+    if kind not in ("title", "desc", "project", "branch", "target"):
+        return None
+    card = next((c for c in kanban(view.get("m"), [f"--space={view['s']}", "ls"])["cards"] if c["id"] == view["c"]), {})
+    return {"title": card.get("title"), "desc": card.get("description"), "project": card.get("project")}.get(
+        kind, (card.get("work") or {}).get(kind))
 
 
 def tap(state, intent, value):
@@ -252,21 +269,24 @@ def tap(state, intent, value):
     if intent == "cancel":
         state.data.pop("pending", None)
         return
+    if intent == "seen":  # an id that is not a job's names no file
+        path = next((p for p in glob.glob(f"{state.folder}/jobs/*.json") if os.path.basename(p) == f"{v['id']}.json"), None)
+        return os.unlink(path) if path else None
     if intent == "text":
         kind = v.pop("kind")
-        return ask_text(state, kind, **v)
+        return ask_text(state, kind, now=text_now(view, kind), **v)
     machine, space, card = view.get("m"), view.get("s"), str(view.get("c"))
     here = {"machine": machine, "space": space}
     if intent == "slow":
         background(state, v["label"], {**here, "do": "kanban", "args": v["args"]})
     elif intent == "setup":
         local = v.pop("space")
-        background(state, f"{KINDS[v['kind']]} settings", {"do": "setup", "machine": None, "space": local, **v})
+        background(state, f"{KINDS[v['kind']][0]} sessions", {"do": "setup", "machine": None, "space": local, **v})
     elif intent == "do":
         kanban(machine, [f"--space={space}", *v["args"]])
         if v["args"][0] == "rm":
             view.pop("c", None)
-        state.data.pop("remote", None)
+            view.pop("conf", None)
     else:
         state.say(f"Unknown tap {intent} on card {card}", "warn")
 
@@ -292,6 +312,8 @@ def answer(state, pending, text):
         "again": ["start", card, f"--note={text}"],
         "repo": ["github", "add", "--", title],
         "label": ["github", "set", f"--import=label:{title}", "--", pending.get("repo", "")],
+        "people": ["github", "set", f"--{pending.get('flag')}=users:{title.replace('@', '').replace(' ', '')}", "--", pending.get("repo", "")],
+        "folder": ["github", "set", f"--project={title}", "--", pending.get("repo", "")],
     }[kind]
     if kind in ("again", "repo"):
         background(state, TEXTS[kind][0], {"do": "kanban", "machine": machine, "space": space, "args": args})
@@ -300,12 +322,12 @@ def answer(state, pending, text):
         state.say("Saved.", "ok")
 
 
-# --- the Page -----------------------------------------------------------------------------------------
+# --- the Page
 
 def node(kind, text=None, kids=None, **attrs):
     out = {"kind": kind}
     if text is not None:
-        out["text"] = text
+        out["text"] = " ".join(text.split())
     attrs = {k: v for k, v in attrs.items() if v is not None}
     if attrs:
         out["attrs"] = attrs
@@ -316,10 +338,10 @@ def node(kind, text=None, kids=None, **attrs):
 
 def button(label, intent, value=None, **attrs):
     return node("button", label=label, intent=intent,
-                value=None if value is None else json.dumps(value, separators=(",", ":")), **attrs)
+            value=None if value is None else json.dumps(value, separators=(",", ":")), **attrs)
 
 
-def bars(buttons, n=4):
+def bars(buttons, n=2):
     return [node("bar", kids=buttons[i:i + n]) for i in range(0, len(buttons), n)]
 
 
@@ -329,12 +351,37 @@ def act(label, *args, slow=False, **attrs):
     return button(label, "do", {"args": list(args)}, **attrs)
 
 
-def words(label, kind, _tone=None, **extra):
-    return button(label, "text", {"kind": kind, **extra}, tone=_tone)
+def words(label, kind, _tone=None, _icon=None, **extra):
+    return button(label, "text", {"kind": kind, **extra}, tone=_tone, icon=_icon)
 
 
 def group(label, kids, fold="open"):
     return node("group", label=clip(label, 60), fold=fold, kids=kids[:24])
+
+
+def heading(text):
+    return node("para", clip(text, 300), role="heading")
+
+
+def quiet(text):
+    return node("para", kids=[node("run", clip(text, 1900), style="dim")])
+
+
+def named(value):
+    return NAMES.get(value) or value.capitalize()
+
+
+def picked(on):
+    """Collie draws a pressed button like any other, so the choice gets a check mark."""
+    return {"pressed": "true", "icon": "check", "tone": "accent"} if on else {"pressed": "false"}
+
+
+def choice(name, options, n=3):
+    return [node("para", kids=[node("run", name, style="bold")]), *bars(options, n)]
+
+
+def nav(*buttons):
+    return node("bar", kids=list(buttons))
 
 
 def session_of(card, facts, machine):
@@ -349,209 +396,310 @@ def session_of(card, facts, machine):
 def boards_view(state):
     rows = []
     for machine, b in all_boards(state):
-        waits = f"{b['review']} review · {b['stuck']} stuck" if b["review"] or b["stuck"] else f"{b['cards']} cards"
-        rows.append(node("row", clip(f"{b['name'] or b['id']}" + (f" ({machine})" if machine else ""), 100), end=waits[:24],
-                         tone="warn" if b["stuck"] else "accent" if b["review"] else None,
-                         kids=[button("Open", "go", {"m": machine, "s": b["id"]})]))
+        waits = [f"{b[k]} {name}" for k, name in (("review", "to review"), ("stuck", "stuck")) if b[k]]
+        rows.append(node("row", clip(b["name"] or b["id"], 100), tone="warn" if b["stuck"] else "accent" if b["review"] else None,
+                kids=[node("para", " · ".join([*([f"on {machine}"] if machine else []), f"{b['cards']} cards", *waits])),
+                button("Open", "go", {"m": machine, "s": b["id"]})]))
     if not rows:
         return [node("para", "No board yet. Open the Kanban board in herdr-app once.")]
-    return [node("list", kids=rows[:24])]
+    return [heading("Boards"), node("list", kids=rows[:24])]
+
+
+def card_end(card, session):
+    """The word at the end of a card on the board."""
+    steps = card.get("checklist") or []
+    if session:
+        return session["status"]
+    if card.get("queued"):
+        return "waits"
+    return f"{sum(x['done'] for x in steps)}/{len(steps)}" if steps and card["column"] != "done" else None
 
 
 def board_view(state, view, board, facts):
     at = {"m": view.get("m"), "s": view["s"]}
     column = view.get("col") or next((c for c in ("review", "stuck", "executing", "tasks", "ideas")
-                                      if any(x["column"] == c for x in board["cards"])), "ideas")
+            if any(x["column"] == c for x in board["cards"])), "ideas")
     cards = [c for c in board["cards"] if c["column"] == column]
     if column == "done":
         cards.reverse()
     page = min(view.get("p", 0), max(len(cards) - 1, 0) // PAGE)
     count = {c: sum(x["column"] == c for x in board["cards"]) for c in COLUMNS}
-    out = bars([button(f"{c.title()} {count[c]}", "go", {**at, "col": c}, pressed="true" if c == column else "false")
-                for c in COLUMNS], 3)
+    out = [nav(button("Boards", "go", {}, icon="back"), button("Settings", "go", {**at, "col": column, "set": True}, icon="settings"))]
+    out += bars([button(f"{c.title()} {count[c]}", "go", {**at, "col": c},
+            **(picked(True) if c == column else {"pressed": "false", "tone": None if count[c] else "muted"}))
+            for c in COLUMNS], 3)
     rows = []
     for c in cards[page * PAGE:(page + 1) * PAGE]:
-        s = session_of(c, facts, view.get("m"))
-        steps = c.get("checklist") or []
-        end = s["status"] if s else f"{sum(x['done'] for x in steps)}/{len(steps)}" if steps else None
-        rows.append(node("row", clip(f"#{c['id']} {c['title']}", 120), end=end, tone=TONES.get(column),
-                         kids=[button("Open", "go", {**at, "col": column, "p": page, "c": c["id"]})]))
-    out.append(node("list", kids=rows) if rows else node("para", "No cards here."))
-    nav = [button("Newer" if column == "done" else "Previous", "go", {**at, "col": column, "p": page - 1})] if page else []
+        rows.append(node("row", clip(f"#{c['id']} {c['title']}", 120), tone=TONES.get(column),
+                end=card_end(c, session_of(c, facts, view.get("m"))),
+                kids=[button("Open", "go", {**at, "col": column, "p": page, "c": c["id"]})]))
+    out.append(node("list", kids=rows) if rows else quiet(f"No cards in {column.title()}."))
+    turn = [button("Newer" if column == "done" else "Previous", "go", {**at, "col": column, "p": page - 1})] if page else []
     if (page + 1) * PAGE < len(cards):
-        nav.append(button("More", "go", {**at, "col": column, "p": page + 1}))
-    out += bars(nav) if nav else []
-    out += bars([words("New idea", "idea", "accent"), button("Board settings", "go", {**at, "set": True}),
-                 button("All boards", "go", {}, icon="back")])
-    return out
+        left = len(cards) - (page + 1) * PAGE
+        turn.append(button(f"{'Older' if column == 'done' else 'More'} ({left})", "go", {**at, "col": column, "p": page + 1}))
+    out += bars(turn) if turn else []
+    return out + [nav(words("New idea", "idea", "accent", "plus"))]
 
 
-def card_view(view, card, facts):
+def moves(card):
+    i, column = str(card["id"]), card["column"]
+    move = lambda label, to, *more, **a: act(label, "move", i, to, *more, **a)
+    if column == "ideas":
+        return [[act("Plan with Claude", "plan", i, slow=True, tone="accent"),
+                act("Just do it", "just-do", i, slow=True, confirm="Start now?")],
+                [move("To Tasks", "tasks"), move("To the top", column, "--top")]]
+    if column == "tasks":
+        return [[act("Start the work", "start", i, slow=True, tone="accent", icon="play", confirm="Start now?"),
+                act("Plan with Claude", "plan", i, slow=True)],
+                [move("I do it myself", "executing", "--no-start"), move("To the top", column, "--top")], [move("Back to Ideas", "ideas")]]
+    if column in ("executing", "stuck"):
+        first = [act("Start without waiting", "now", i, slow=True, tone="accent", confirm="Start now?")] if card.get("queued") else \
+                [act("Resume its session", "resume", i, slow=True, tone="accent")]
+        return [first, [words("Mark as stuck", "stuck") if column == "executing" else move("Not stuck", "executing", "--no-start"),
+                move("Back to Tasks", "tasks")]]
+    if column == "review":
+        merges = (card.get("work") or {}).get("branch")
+        rows = [[act("Accept", "accept", i, slow=True, tone="ok", icon="check", confirm="Merge and push?" if merges else "Accept it?")]]
+        if not merges and card.get("project"):
+            rows.append([act("Let Claude check", "accept", i, "--check", slow=True),
+                    act("Accept, no merge", "accept", i, "--just", slow=True, confirm="Accept it?")])
+        return rows + [[words("Send back", "back", "warn"), words("Send back and start", "again", "warn")]]
+    return [[move("Back to Tasks", "tasks")]]
+
+
+def card_view(view, card, facts, busy=False):
+    """`busy`: something was just started for it. Collie remembers what is folded by its place, so the groups keep theirs."""
     i, column = str(card["id"]), card["column"]
     at = {k: view[k] for k in ("m", "s", "col", "p") if k in view}
-    s = session_of(card, facts, view.get("m"))
-    out = bars([button("Board", "go", at, icon="back"), button("Refresh", "go", view, icon="refresh")])
-    out.append(node("para", clip(f"#{i} {card['title']}", 300), role="heading"))
-    out.append(node("para", " · ".join(filter(None, [column.title(), card.get("project"),
-                                        "queued" if card.get("queued") else None,
-                                        "secure" if card.get("secure") else None]))[:500]))
+    s, chosen = session_of(card, facts, view.get("m")), card.get("choice") or {}
+    bar = nav(button("Board", "go", at, icon="back"), button("Card settings", "go", {**view, "conf": True}, icon="settings"))
+    folder = os.path.basename((card.get("project") or "").rstrip("/"))
+    model = " · ".join(named(chosen[k]) for k in ("model", "effort") if chosen.get(k))
+    top = [heading(f"#{i} {card['title']}"),
+           node("bar", kids=[node("chip", column.title(), tone=TONES.get(column, "accent")), *(node("chip", clip(x, 40)) for x in (
+            folder, model, "Waits to start" if card.get("queued") else "", "Secure" if card.get("secure") else "") if x)])]
     if s:
-        out.append(node("list", kids=[node("row", "Open its session", end=s["status"], href=s["id"], icon="chat")]))
-    for label, key in (("Stuck", "stuck"), ("Result", "result"), ("Sent back", "feedback"), ("Merging", "merging")):
-        if card.get(key):
-            out.append(group(label, [node("para", clip(card[key], 2000))]))
+        top.append(nav(node("link", f"Open its session ({s['status']})", href=s["id"])))
+    for row in moves(card):
+        for b in row if busy else []:
+            b["attrs"]["disabled"] = "Wait until it is done"
+        top.append(nav(*row))
+    for label, key in (("Why it is stuck", "stuck"), ("Result", "result"), ("You sent it back", "feedback"),
+            ("Accepted, not merged yet", "merging")):
+        if card.get(key) and len(top) < 17:  # a block holds 24
+            top += [node("para", kids=[node("run", label, style="bold")]), *paragraphs(card[key], 7)]
 
-    move = lambda label, to, *more, **a: act(label, "move", i, to, *more, **a)
-    do = []
-    if column in ("ideas", "tasks"):
-        do += [act("Plan", "plan", i, slow=True, tone="accent")]
-        if column == "ideas":
-            do += [act("Just do it", "just-do", i, slow=True, confirm="Start now"), move("To Tasks", "tasks")]
-        else:
-            do += [act("Start", "start", i, slow=True, tone="accent", confirm="Start work"),
-                   move("I'll do it", "executing", "--no-start"), move("To Ideas", "ideas")]
-        do += [move("To top", column, "--top")]
-    elif column in ("executing", "stuck"):
-        do += [act("Resume session", "resume", i, slow=True), move("To Tasks", "tasks"),
-               words("Stuck", "stuck") if column == "executing" else move("To Executing", "executing", "--no-start")]
-        if card.get("queued"):
-            do += [act("Start now", "now", i, slow=True, confirm="Don't wait")]
-    elif column == "review":
-        branch = (card.get("work") or {}).get("branch")
-        do += [act("Accept", "accept", i, slow=True, tone="ok", confirm="Merge and push")]
-        if not branch and card.get("project"):
-            do += [act("Let Claude check", "accept", i, "--check", slow=True),
-                   act("Just accept", "accept", i, "--just", slow=True, confirm="No merge")]
-        do += [words("Send back", "back", "warn"), words("Back and start", "again")]
-    else:
-        do += [move("To Tasks", "tasks")]
-    out += bars(do, 3)
-
-    text_at = len(out)  # the description goes here, as long as there is room
-    steps = card.get("checklist") or []
-    rows = [node("row", clip(x["text"], 80), icon="check" if x["done"] else "minus", tone="ok" if x["done"] else None,
-                 kids=[act("Undo" if x["done"] else "Done", "step", i, "undo" if x["done"] else "done", str(n))])
-            for n, x in enumerate(steps, 1)]
-    out.append(group(f"Steps {sum(x['done'] for x in steps)}/{len(steps)}",
-                     ([node("list", kids=rows[:24])] if rows else []) + bars([words("Add step", "step"),
-                      button("Change steps", "go", {**view, "steps": True})]), "open" if rows else "closed"))
-    needs = [node("bar", kids=[node("chip", f"waits for #{x['id']}"), act("Remove", "needs", i, "rm", str(x["id"]))])
-             for x in card.get("needs") or []]
-    out.append(group("Depends on", needs + bars([words("Add", "need")]), "closed"))
-
-    choice = card.get("choice") or {}
-    conf = []
-    for key in ("model", "effort"):
-        values = [v for v in SETUP[key] if v]
-        conf.append(node("para", f"{key.title()} of the work: {choice.get(key) or 'Claude’s settings'}"))
-        conf += bars([act(v or "Default", "edit", i, f"--{key}={v}", pressed="true" if choice.get(key, "") == v else "false")
-                      for v in ["", *values]], 4)
-    conf += bars([act("Full setup", "edit", i, "--lean" if card.get("full") else "--full", pressed="true" if card.get("full") else "false"),
-                  act("Secure", "edit", i, "--no-secure" if card.get("secure") else "--secure",
-                      pressed="true" if card.get("secure") else "false", confirm="Change it")])
-    conf += bars([words("Title", "title"), words("Description", "desc"), words("Add to text", "append"),
-                  words("Project folder", "project"), words("Branch", "branch"), words("Target", "target")], 3)
-    out.append(group("Card settings", conf, "closed"))
-    out += bars([act("Delete card", "rm", i, tone="danger", confirm="Delete for good")])
+    steps, needs = card.get("checklist") or [], card.get("needs") or []
+    rows = [node("row", clip(x["text"], 90), icon="check" if x["done"] else "minus", tone="ok" if x["done"] else None,
+            kids=[act("Undo" if x["done"] else "Done", "step", i, "undo" if x["done"] else "done", str(n))])
+            for n, x in enumerate(steps[:20], 1)]
+    out = [bar, node("card", tone=TONES.get(column), kids=top),
+           group(f"Steps: {sum(x['done'] for x in steps)} of {len(steps)} done" if steps else "Steps",
+            rows + [nav(words("Add a step", "step", None, "plus"),
+            *([button("Change steps", "go", {**view, "steps": True}, icon="edit")] if steps else []))]),
+           group(f"Waits for {len(needs)} card{'s' * (len(needs) != 1)}" if needs else "Waits for no card",
+            [node("row", clip(f"#{x['id']} {x.get('title') or ''}", 90), kids=[act("Remove", "needs", i, "rm", str(x["id"]))])
+            for x in needs] + [nav(words("Add a card to wait for", "need", None, "plus"))], "closed")]
     description = card.get("description") or ""
     room = 14500 - len(json.dumps(out))  # a part holds 16 KiB
-    if description and room > 200:
-        shown = description[:min(room, 7600)]
-        while len(json.dumps(shown)) > room:
-            shown = shown[: len(shown) * 3 // 4]
-        more = [node("para", "… (cut; see the board for the rest)")] if len(shown) < len(description) else []
-        out.insert(text_at, group("Description", [node("para", shown[x:x + 1900]) for x in range(0, len(shown), 1900)] + more))
+    shown = description[:max(0, min(room, 7600))]
+    while len(json.dumps(shown)) > max(room, 2):
+        shown = shown[: len(shown) * 3 // 4]
+    more = [] if shown == description else [quiet("… (cut; see the board for the rest)")]
+    out.insert(2, group("Description", paragraphs(shown) + more or [quiet("Nothing written yet.")]))
     return out
+
+
+def paragraphs(text, most=22):
+    """A text of several lines as nodes: Collie leaves out one that holds a line break."""
+    parts = [line[x:x + 1900] for line in str(text).replace("**", "").split("\n") if line.strip() for x in range(0, len(line), 1900)]
+    if len(parts) > most:
+        parts[most - 1:] = [clip(" ".join(parts[most - 1:]), 2000)]
+    return [node("para", p.strip()[2:], bullet="•") if p.strip()[:2] in ("- ", "* ") and p.strip()[2:].strip()
+            else node("para", p.strip().lstrip("#").strip() or "-") for p in parts]
+
+
+def card_settings_view(view, card):
+    i, chosen = str(card["id"]), card.get("choice") or {}
+    back = {k: v for k, v in view.items() if k != "conf"}
+    out = [nav(button("Card", "go", back, icon="back")), heading(f"Settings of #{i} {card['title']}")]
+    for key, name in (("model", "Model for the work"), ("effort", "Effort")):
+        out += choice(name, [act(named(v), "edit", i, f"--{key}={v}", **picked(chosen.get(key, "") == v)) for v in SETUP[key]])
+    for key, name, on, off in (("full", "Built-in skills, connectors and Chrome", "--full", "--lean"),
+            ("secure", "Runs in Docker, on copies (secure)", "--secure", "--no-secure")):
+        out += choice(name, [act("Off", "edit", i, off, **picked(not card.get(key))), act("On", "edit", i, on, **picked(card.get(key)))])
+    work = card.get("work") or {}
+    rows = [node("row", name, kids=[node("para", clip(now or "Not set", 300)), words("Change", kind)]) for name, kind, now in (
+        ("Title", "title", card["title"]), ("Description", "desc", clip(card.get("description"), 80)),
+        ("Project folder", "project", card.get("project")), ("Branch", "branch", work.get("branch")),
+        ("Merges into", "target", work.get("target")))]
+    out.append(node("list", kids=rows))
+    return out + [nav(words("Add to the description", "append", None, "plus")),
+            nav(act("Delete card", "rm", i, tone="danger", icon="delete", confirm="Delete for good?"))]
 
 
 def steps_view(view, card):
     i = str(card["id"])
-    back = {k: v for k, v in view.items() if k != "steps"}
-    out = bars([button("Card", "go", back, icon="back")])
+    back = {k: v for k, v in view.items() if k not in ("steps", "sp")}
+    out = [nav(button("Card", "go", back, icon="back"))]
     steps, page = card.get("checklist") or [], view.get("sp", 0)
     for n, x in list(enumerate(steps, 1))[page * 8:(page + 1) * 8]:
         out.append(node("card", kids=[node("para", clip(f"{n}. {x['text']}", 300)),
-                                      node("bar", kids=[words("Reword", "editstep", n=n),
-                                        act("Remove", "step", i, "rm", str(n), confirm="Remove it")])]))
-    nav = [button("Previous", "go", {**view, "sp": page - 1})] if page else []
+                node("bar", kids=[words("Reword", "editstep", n=n),
+                act("Remove", "step", i, "rm", str(n), confirm="Remove it?")])]))
+    turn = [button("Previous", "go", {**view, "sp": page - 1})] if page else []
     if (page + 1) * 8 < len(steps):
-        nav.append(button("More", "go", {**view, "sp": page + 1}))
-    return out + (bars(nav) if nav else [])
+        turn.append(button("More", "go", {**view, "sp": page + 1}))
+    return out + (bars(turn) if turn else [])
 
 
-def sessions_view(state, back, kind):
+def sessions_view(state, view, back):
     # Herdr takes the request for a space it has open: this one, when it is of this computer.
-    local = back["s"] if not back["m"] else next((b["id"] for m, b in all_boards(state) if not m), None)
-    out = bars([button("Settings", "go", back, icon="back")])
-    out.append(node("para", f"Sessions: {KINDS[kind]}", role="heading"))
+    kind = view["kind"]
+    local = view["s"] if not view.get("m") else next((b["id"] for m, b in all_boards(state) if not m), None)
+    out = [nav(button("Settings", "go", back, icon="back")), heading(f"{KINDS[kind][0]} sessions"), quiet(KINDS[kind][1])]
     now = setup_of(kind)
+    for job in jobs(state):  # what was tapped a moment ago shows at once, while herdr-app saves it
+        if job["do"] == "setup" and job["kind"] == kind and "ended" not in job:
+            now = {**now, **job["setup"]}
+            break
     for key, values in SETUP.items():
         if kind == "work" and key != "mode":
             values = ["task", *values]
-        out.append(node("para", {"model": "Model", "effort": "Effort", "mode": "Permissions"}[key]))
-        out += bars([button({"": "Default", "task": "By task", "manual": "Ask", "acceptEdits": "Accept edits"}.get(v, v), "setup",
-                            {"space": local, "kind": kind, "setup": {**now, key: v}},
-                            pressed="true" if now[key] == v else "false",
-                            disabled=None if local else "No board on this machine") for v in values], 4)
-    return out
+        out += choice({"model": "Model", "effort": "Effort", "mode": "Permissions"}[key], [
+            button(named(v), "setup", {"space": local, "kind": kind, "setup": {**now, key: v}},
+                disabled=None if local else "No board on this machine", **picked(now[key] == v)) for v in values])
+    return out + [quiet("For sessions that start or resume from now on. Default is what your Claude settings say.")]
 
 
-def settings_view(state, view, board):
-    """The board's GitHub links, and the way to the Sessions settings. One kind at a time: a part holds 16 KiB."""
-    at = {"m": view.get("m"), "s": view["s"]}
-    kind = view.get("kind")
-    if kind:
-        return sessions_view(state, {**at, "set": True}, kind)
-    out = bars([button("Board", "go", at, icon="back")])
-    out.append(node("para", "Sessions of this computer", role="heading"))
-    out += bars([button(name, "go", {**at, "set": True, "kind": k}) for k, name in KINDS.items()], 2)
+def people(link, key, who):
+    """As peopleOf() in the mod's board.js: a list with nobody on it is only the user."""
+    rule, names = link.get(key), (link.get(who) or []) if who else []
+    return ("me" if rule == "users" and not names else rule), names
+
+
+def link_now(link, setting):
+    flag, key, _, options, who = setting
+    rule, names = people(link, key, who)
+    if rule == "users":
+        return ", ".join(f"@{n}" for n in names)
+    return f"Label: {link.get('label')}" if rule == "label" else dict(options).get(rule, str(rule))
+
+
+def link_view(view, back, link):
+    repo = link["repo"]
+    out = [nav(button("Settings", "go", back, icon="back")), heading(repo),
+           quiet(" · ".join(["private" if link.get("private") else "public", link.get("folder") or "no folder"]))]
+    if link.get("error"):
+        out.append(node("card", tone="danger", kids=[node("para", clip(link["error"], 600))]))
+    for setting in LINK:
+        flag, key, name, options, who = setting
+        if flag == "opens" and link.get("chat") != "auto":
+            continue
+        rule, _ = people(link, key, who)
+        buttons = []
+        for value, label in options:
+            on = picked(rule == value)
+            if value == "label":
+                buttons.append(button(clip(link_now(link, setting), 24) if rule == value else label, "text", {"kind": "label", "repo": repo}, **on))
+            elif value == "users":
+                buttons.append(button(clip(link_now(link, setting), 24) if rule == value else label, "text",
+                        {"kind": "people", "flag": flag, "repo": repo}, **on))
+            else:
+                buttons.append(act(label, "github", "set", f"--{flag}={value}", "--", repo, **on))
+        out += [*choice(name, buttons[:2] if len(buttons) > 3 else buttons, 2), *(bars(buttons[2:]) if len(buttons) > 3 else [])]
+    runs, hears, opens = (people(link, k, w)[0] for k, w in (("runs", "runners"), ("hears", "users"), ("opens", "openers")))
+    if not link.get("private") and "all" in (runs, hears, opens if link.get("chat") == "auto" else ""):
+        out.append(node("card", tone="warn", kids=[node("para", "This repo is public: anyone on GitHub can have Claude work on what they "
+                "write, which uses up your limits.")]))
+    return out + [nav(words("Change its folder" if link.get("folder") else "Choose its folder", "folder", None, "folder", repo=repo)),
+            nav(act("Unlink this repo", "github", "rm", "--", repo, tone="danger", icon="delete", confirm="Unlink? Cards stay"))]
+
+
+def settings_view(state, view):
+    at = {k: view[k] for k in ("m", "s", "col") if k in view}
+    here = {**at, "set": True}
+    if view.get("kind"):
+        return sessions_view(state, view, here)
     links = kanban(view.get("m"), [f"--space={view['s']}", "github", "ls"]).get("links", [])
-    for link in links[:4]:
-        repo, kids = link["repo"], []
-        for flag, key, name, values in LINK:
-            now = link.get(key)
-            following = values[(values.index(now) + 1) % len(values)] if now in values else values[0]
-            kids.append(node("bar", kids=[node("chip", clip(f"{name}: {now}", 60)),
-                                        act(f"Set {following}", "github", "set", f"--{flag}={following}", "--", repo, confirm="Change")]))
-        kids += bars([words("By label", "label", repo=repo),
-                      act("Unlink repo", "github", "rm", "--", repo, tone="danger", confirm="Unlink")])
-        out.append(group(f"GitHub: {repo}", kids, "closed"))
-    out += bars([words("Link a repo", "repo"), act("Check issues now", "github", "check", slow=True)])
+    if view.get("repo"):
+        link = next((x for x in links if x["repo"] == view["repo"]), None)
+        if link:
+            return link_view(view, here, link)
+    out = [nav(button("Board", "go", at, icon="back")), heading("Claude sessions"),
+           quiet("Model · effort · permissions, for every board of this computer.")]
+    rows = []
+    for kind, (name, _) in KINDS.items():
+        now = setup_of(kind)
+        rows.append(node("row", name, kids=[node("para", " · ".join(named(now[k]) for k in SETUP)), button("Change", "go", {**here, "kind": kind})]))
+    out += [node("list", kids=rows), heading("GitHub issues")]
+    if links:
+        out.append(node("list", kids=[node("row", clip(x["repo"], 100), tone="danger" if x.get("error") else None, kids=[
+            node("para", f"{link_now(x, LINK[0])}. Just do it: {link_now(x, LINK[5]).lower()}"),
+            button("Change", "go", {**here, "repo": x["repo"]})]) for x in links[:24]]))
+    else:
+        out.append(quiet("No repo is linked. Open issues of a linked repo come in as cards in Ideas."))
+    return out + [nav(words("Link a repo", "repo", None, "plus"),
+            *([act("Check issues now", "github", "check", slow=True, icon="refresh")] if links else []))]
+
+
+def notices(state):
+    out, pending, message = [], state.data.get("pending"), state.data.get("message")
+    if pending:
+        out.append(("accent", [
+            node("para", f"{TEXTS[pending['kind']][0]} Tap Asks at the bottom to type it (it takes a few seconds to appear), then Kanban to come back."),
+            nav(button("Cancel", "cancel"))]))
+    if message and time.time() - message["at"] < 60:
+        out.append((message["tone"], [node("para", message["text"])]))
+    for job in jobs(state):
+        done, age = "ended" in job, time.time() - job.get("ended", job["at"])
+        if len(out) > 3 or (done and job["ok"] and age > 60) or (job["do"] == "setup" and (job["ok"] if done else age < 5)):
+            continue  # a saved setting shows by its check mark
+        kids = [node("para", clip(f"{job['label']}: {job['text'] if done else 'working…'}", 600))]
+        if done:
+            kids.append(nav(button("OK", "seen", {"id": job["id"]})))
+        out.append((("ok" if job["ok"] else "danger") if done else "accent", kids))
     return out
 
 
 def page(state, facts):
+    view = screen(state, facts)
+    said = notices(state)
+    if said:
+        # In one block with the first node, so that nothing moves down.
+        tone = next((t for t in ("danger", "warn", "accent") if any(t == x for x, _ in said)), said[0][0])
+        kids = [k for _, nodes in said for k in nodes]
+        view[0] = node("card", tone=tone, kids=[*kids, view[0]] if view[0]["kind"] in ("bar", "para") else kids)
+    return view
+
+
+def screen(state, facts):
     view = state.data.get("view") or {}
-    out = []
-    pending = state.data.get("pending")
-    if pending:
-        out.append(node("card", tone="accent", kids=[node("para", f"Waiting in Asks: {TEXTS[pending['kind']][0]}"),
-                                        node("bar", kids=[button("Cancel", "cancel")])]))
-    message = state.data.get("message")
-    if message and time.time() - message["at"] < 60:
-        out.append(node("card", tone=message["tone"], kids=[node("para", message["text"])]))
-    for job in jobs(state)[:3]:
-        done = "ended" in job
-        kids = [node("para", clip(f"{job['label']}: {job['text'] if done else 'working…'}", 600))]
-        out.append(node("card", tone=("ok" if job["ok"] else "danger") if done else "accent", kids=kids))
     if not view.get("s"):
-        return out + boards_view(state)
+        return boards_view(state)
     board = kanban(view.get("m"), [f"--space={view['s']}", "ls"])
     if view.get("set"):
-        return out + settings_view(state, view, board)
-    if view.get("c"):
-        card = next((c for c in board["cards"] if c["id"] == view["c"]), None)
-        if card:
-            return out + (steps_view(view, card) if view.get("steps") else card_view(view, card, facts))
-    return out + board_view(state, view, board, facts)
+        return settings_view(state, view)
+    card = next((c for c in board["cards"] if c["id"] == view.get("c")), None)
+    if not card:
+        return board_view(state, view, board, facts)
+    if view.get("steps"):
+        return steps_view(view, card)
+    if view.get("conf"):
+        return card_settings_view(view, card)
+    busy = any("ended" not in j and j["do"] == "kanban" and (j["machine"], j["space"]) == (view.get("m"), view["s"])
+            and j["args"][1:2] == [str(card["id"])] for j in jobs(state))
+    return card_view(view, card, facts, busy)
 
 
 def main():
     facts = json.load(sys.stdin)
     state = State(facts["trick"]["state"])
     trigger = facts.get("trigger") or {}
+    state.tapped = trigger.get("kind") == "tap"
     try:
-        if trigger.get("kind") == "tap":
+        if state.tapped:
             pending = state.data.get("pending")
             if (trigger.get("node") or "").startswith("asks/"):
                 if pending and trigger["node"] == f"asks/{pending['key']}":
@@ -559,7 +707,11 @@ def main():
                     text = (trigger.get("value") or {}).get("text")
                     if trigger.get("intent") != "dismiss" and text:
                         state.data["view"] = pending["view"]
+                        if pending["kind"] == "idea":  # where the new card is
+                            state.data["view"].update(col="ideas", p=0)
                         answer(state, pending, text)
+                else:
+                    state.say("That question was replaced by a newer one, so its answer changed nothing.", "warn")
             else:
                 tap(state, trigger.get("intent"), trigger.get("value"))
     except Exception as e:
@@ -574,11 +726,16 @@ def main():
     pending = state.data.get("pending")
     if pending:
         title, summary = TEXTS[pending["kind"]]
-        asks = [{"key": pending["key"], "title": title, "summary": summary, "text": "required"}]
+        now = pending.get("now") or ""
+        if now and len(now) <= 180 and "\n" not in now:
+            summary = f"{summary} Now: {now}"
+        asks = [{"key": pending["key"], "title": title, "summary": summary, "text": "required",
+                **({"body": clip(f"Now:\n{now}", 4000)} if now and "Now:" not in summary else {})}]
     state.save()
     print(json.dumps({"v": 1, "asks": asks, "parts": [
         {"at": "session", "id": "main", "name": "Kanban", "icon": "flag", "badge": {"count": waiting},
          "subtitle": f"{waiting} waiting for you", "view": view[:24]},
+        {"at": "tabbar", "id": "tab", "item": {"label": "Kanban", "icon": "flag", "badge": waiting}},
         {"at": "dashboard", "id": "kanban", "item": {"label": "Kanban", "icon": "flag", "badge": waiting}},
     ]}))
 
