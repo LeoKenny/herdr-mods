@@ -1,7 +1,6 @@
-"""The Kanban boards of herdr-app as a ColliePWA trick: one Page, redrawn after each tap.
+"""The Kanban boards of herdr-app as a Collie trick: one Page, redrawn after each tap.
 
-Everything is changed through `kanban board`, here or on a machine added to hc. Text comes in as the answer
-to an ask. What takes long (accept, start, plan) runs in a process of its own, which outlives the run.
+All changes go through `kanban board`, here or on a machine of hc. What takes long runs in a process of its own.
 """
 
 import glob
@@ -27,13 +26,14 @@ KINDS = {"plan": ("Planning", "Plan, on cards in Ideas and Tasks."),
     "with the permissions chosen here."),
     "agent": ("Kanban agent", "The chat beside the board, on the computer.")}
 NAMES = {"": "Default", "task": "By task", "xhigh": "Extra high", "manual": "Ask", "acceptEdits": "Accept edits"}
-# What a GitHub link can be set to: option of the command, key in its answer, name, choices, key of the named people.
+SOME = [("users", "Selected people"), ("all", "Everyone")]
+# What a GitHub link can be set to: option, key in the answer, name, choices, key of the named people.
 LINK = [("import", "rule", "Which issues come in", [("all", "All open issues"), ("assigned", "Assigned to me"), ("label", "With a label")], None),
     ("chat", "chat", "Planning chat in an issue starts", [("button", "By my button"), ("auto", "Automatically")], None),
-    ("opens", "opens", "It starts for new issues by", [("me", "Me"), ("users", "Selected people"), ("all", "Everyone")], "openers"),
-    ("hears", "hears", "Claude hears comments of", [("me", "Only me"), ("users", "Selected people"), ("all", "Everyone")], "users"),
-    ("approve", "approve", "Who can agree to a plan", [("me", "Only me"), ("users", "Selected people")], "approvers"),
-    ("runs", "runs", "Just do it, for new issues by", [("no", "Nobody"), ("me", "Me"), ("users", "Selected people"), ("all", "Everyone")], "runners")]
+    ("opens", "opens", "It starts for new issues by", [("me", "Me"), *SOME], "openers"),
+    ("hears", "hears", "Claude hears comments of", [("me", "Only me"), *SOME], "users"),
+    ("approve", "approve", "Who can agree to a plan", [("me", "Only me"), SOME[0]], "approvers"),
+    ("runs", "runs", "Just do it, for new issues by", [("no", "Nobody"), ("me", "Me"), *SOME], "runners")]
 
 # Text asked for in Asks: kind -> (question, what it does)
 TEXTS = {
@@ -57,6 +57,10 @@ TEXTS = {
 }
 
 
+def sh(command, timeout):
+    return subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+
+
 def clip(text, n):
     text = str(text or "")
     return text if len(text) <= n else text[: n - 1] + "…"
@@ -70,7 +74,7 @@ def kanban(machine, args, timeout=8):
     command = ["sh", "-c", run, "kanban", *args]
     if machine:
         command = [HC, "exec", "--on", machine, "--timeout", str(timeout), "--", *command]
-    r = subprocess.run(command, capture_output=True, text=True, timeout=timeout + 1)
+    r = sh(command, timeout + 1)
     try:
         answer = json.loads(r.stdout)
     except ValueError:
@@ -78,6 +82,10 @@ def kanban(machine, args, timeout=8):
     if isinstance(answer, dict) and answer.get("error"):
         raise RuntimeError(answer["error"].get("message"))
     return answer
+
+
+def of_board(view, args):
+    return kanban(view.get("m"), [f"--space={view['s']}", *args])
 
 
 # Prints the head of every board on a machine; run there as it is.
@@ -101,7 +109,7 @@ def all_boards(state):
     """(machine, board head) of this machine and, kept for a minute, of the others."""
     def read(machine):
         command = [HC, "exec", "--on", machine, "--timeout", "3", "--"] if machine else []
-        r = subprocess.run([*command, "python3", "-c", LIST], capture_output=True, text=True, timeout=4)
+        r = sh([*command, "python3", "-c", LIST], 4)
         return json.loads(r.stdout)
 
     found = [(None, b) for b in read(None)]
@@ -109,7 +117,7 @@ def all_boards(state):
     if not cache or time.time() - cache["at"] > (600 if state.tapped else 60):  # a tap doesn't wait for other machines
         boards = []
         try:
-            r = subprocess.run([HC, "machine", "ls", "--json"], capture_output=True, text=True, timeout=2)
+            r = sh([HC, "machine", "ls", "--json"], 2)
             names = [m["name"] for m in json.loads(r.stdout)["machines"] if m.get("state") == "connected"]
         except (OSError, ValueError, KeyError, subprocess.TimeoutExpired):
             names = []
@@ -184,14 +192,13 @@ def run_job(path):
         else:
             answer = kanban(machine, [f"--space={space}", *job["args"]], 600)
             text = answer.get("text") if isinstance(answer, dict) else None
-            # Accepted, but a session has to merge: as the board does it.
             if job["args"][0] == "accept" and answer.get("column") == "executing":
                 try:
                     text = kanban(machine, [f"--space={space}", "start", job["args"][1]], 600).get("text")
                 except RuntimeError as e:
                     raise RuntimeError(f"Accepted, but no session was started to merge it. {e}")
         job.update(ok=True, text=text or "Done.")
-    except Exception as e:  # everything ends up on the Page
+    except Exception as e:
         job.update(ok=False, text=str(e))
     with open(path, "w") as f:
         json.dump({**job, "ended": time.time()}, f)
@@ -248,7 +255,7 @@ def ask_text(state, kind, **extra):
 def text_now(view, kind):
     if kind not in ("title", "desc", "project", "branch", "target"):
         return None
-    card = next((c for c in kanban(view.get("m"), [f"--space={view['s']}", "ls"])["cards"] if c["id"] == view["c"]), {})
+    card = next((c for c in of_board(view, ["ls"])["cards"] if c["id"] == view["c"]), {})
     return {"title": card.get("title"), "desc": card.get("description"), "project": card.get("project")}.get(
         kind, (card.get("work") or {}).get(kind))
 
@@ -339,11 +346,17 @@ def button(label, intent, value=None, **attrs):
         value=None if value is None else json.dumps(value, separators=(",", ":")), **attrs)
 
 
+def up(label, view):
+    return button(label, "go", view, icon="back")
+
+
 def bars(buttons, n=2):
     return [node("bar", kids=buttons[i:i + n]) for i in range(0, len(buttons), n)]
 
 
-def act(label, *args, slow=False, **attrs):
+def act(label, *args, slow=False, again=None, **attrs):
+    if again:
+        attrs["confirm"] = f"Tap again {again}"
     if slow:
         return button(label, "slow", {"label": f"{label} #{args[1]}" if len(args) > 1 else label, "args": list(args)}, **attrs)
     return button(label, "do", {"args": list(args)}, **attrs)
@@ -370,7 +383,7 @@ def named(value):
 
 
 def picked(on):
-    """Collie draws a pressed button like any other, so the choice gets a check mark."""
+    # Collie draws a pressed button like any other
     return {"pressed": "true", "icon": "check", "tone": "accent"} if on else {"pressed": "false"}
 
 
@@ -418,11 +431,10 @@ def card_rows(cards, at, facts):
 
 
 def board_view(state, view, board, facts, most=PAGE):
-    """The columns as lists that fold, in the board's order. `most`: the cards shown of each; the rest is on a screen of its own.
-    Collie's own groups forget what was folded when another screen is drawn, so the folds are kept in the state."""
+    """The columns as lists that fold, with `most` cards each. Collie's own groups forget what was folded, so the state keeps it."""
     at = {"m": view.get("m"), "s": view["s"]}
     folds = state.data.get("folds", {}).get(view["s"], {})
-    out = [nav(button("Boards", "go", {}, icon="back"), words("New idea", "idea", "accent", "plus"),
+    out = [nav(up("Boards", {}), words("New idea", "idea", "accent", "plus"),
         button("Settings", "go", {**at, "set": True}, icon="settings"))]
     for column in COLUMNS:
         cards = in_column(board, column)
@@ -440,14 +452,14 @@ def board_view(state, view, board, facts, most=PAGE):
 
 def in_column(board, column):
     cards = [c for c in board["cards"] if c["column"] == column]
-    return cards[::-1] if column == "done" else cards  # what was done last comes first
+    return cards[::-1] if column == "done" else cards
 
 
 def column_view(view, board, facts):
     column, cards = view["col"], in_column(board, view["col"])
     page = min(view.get("p", 0), max(len(cards) - 1, 0) // PAGE)
     at = {"m": view.get("m"), "s": view["s"], "col": column}
-    out = [nav(button("Board", "go", {"m": at["m"], "s": at["s"]}, icon="back")), heading(f"{column.title()} ({len(cards)})")]
+    out = [nav(up("Board", {"m": at["m"], "s": at["s"]})), heading(f"{column.title()} ({len(cards)})")]
     rows = card_rows(cards[page * PAGE:(page + 1) * PAGE], {**at, "p": page}, facts)
     out.append(node("list", kids=rows) if rows else quiet("No cards."))
     turn = [button("Previous", "go", {**at, "p": page - 1})] if page else []
@@ -457,7 +469,6 @@ def column_view(view, board, facts):
 
 
 def sure_part(view, card):
-    """The question before Accept."""
     work, how = card.get("work") or {}, view["sure"]
     merges = how == "yes" and work.get("branch")
     return [node("para", f"Merge {work['branch']} into {work.get('target') or 'its target'}, push it and move the card to Done?" if merges
@@ -472,17 +483,17 @@ def moves(card, view):
     move = lambda label, to, *more, **a: act(label, "move", i, to, *more, **a)
     if column == "ideas":
         return [[act("Plan with Claude", "plan", i, slow=True, tone="accent"),
-            act("Just do it", "just-do", i, slow=True, confirm="Tap again to start")],
-            [move("To Tasks", "tasks"), move("To the top", column, "--top")], [move("To Done", "done", confirm="Tap again: Done")]]
+            act("Just do it", "just-do", i, slow=True, again="to start")],
+            [move("To Tasks", "tasks"), move("To the top", column, "--top")], [move("To Done", "done", again="for Done")]]
     if column == "tasks":
-        return [[act("Start the work", "start", i, slow=True, tone="accent", icon="play", confirm="Tap again to start"),
+        return [[act("Start the work", "start", i, slow=True, tone="accent", icon="play", again="to start"),
             act("Plan with Claude", "plan", i, slow=True)],
-            [move("I do it myself", "executing", "--no-start"), move("To the top", column, "--top")], [move("Back to Ideas", "ideas"), move("To Done", "done", confirm="Tap again: Done")]]
+            [move("I do it myself", "executing", "--no-start"), move("To the top", column, "--top")], [move("Back to Ideas", "ideas"), move("To Done", "done", again="for Done")]]
     if column in ("executing", "stuck"):
-        first = [act("Start without waiting", "now", i, slow=True, tone="accent", confirm="Tap again to start")] if card.get("queued") else \
+        first = [act("Start without waiting", "now", i, slow=True, tone="accent", again="to start")] if card.get("queued") else \
             [act("Resume its session", "resume", i, slow=True, tone="accent")]
         return [first, [words("Mark as stuck", "stuck") if column == "executing" else move("Not stuck", "executing", "--no-start"),
-            move("Back to Tasks", "tasks")], [move("To Done, no merge", "done", confirm="Tap again: Done")]]
+            move("Back to Tasks", "tasks")], [move("To Done, no merge", "done", again="for Done")]]
     if column == "review":  # no `confirm`: its second tap counts for 4 seconds only, and says nothing after that
         unsure = card.get("project") and not (card.get("work") or {}).get("branch")  # no branch to merge
         rows = [[button("Accept, move to Done", "go", {**view, "sure": "just" if unsure else "yes"}, tone="ok", icon="check")]]
@@ -497,7 +508,7 @@ def card_view(view, card, facts, busy=False):
     i, column = str(card["id"]), card["column"]
     at = {k: view[k] for k in ("m", "s", "col", "p") if k in view}
     s, chosen = session_of(card, facts, view.get("m")), card.get("choice") or {}
-    bar = nav(button(at["col"].title() if "col" in at else "Board", "go", at, icon="back"), button("Card settings", "go", {**view, "conf": True}, icon="settings"))
+    bar = nav(up(at["col"].title() if "col" in at else "Board", at), button("Card settings", "go", {**view, "conf": True}, icon="settings"))
     folder = os.path.basename((card.get("project") or "").rstrip("/"))
     model = " · ".join(named(chosen[k]) for k in ("model", "effort") if chosen.get(k))
     top = [heading(f"#{i} {card['title']}"),
@@ -549,7 +560,7 @@ def paragraphs(text, most=22):
 def card_settings_view(view, card):
     i, chosen = str(card["id"]), card.get("choice") or {}
     back = {k: v for k, v in view.items() if k != "conf"}
-    out = [nav(button("Card", "go", back, icon="back")), heading(f"Settings of #{i} {card['title']}")]
+    out = [nav(up("Card", back)), heading(f"Settings of #{i} {card['title']}")]
     for key, name in (("model", "Model for the work"), ("effort", "Effort")):
         out += choice(name, [act(named(v), "edit", i, f"--{key}={v}", **picked(chosen.get(key, "") == v)) for v in SETUP[key]])
     for key, name, on, off in (("full", "Built-in skills, connectors and Chrome", "--full", "--lean"),
@@ -562,18 +573,18 @@ def card_settings_view(view, card):
         ("Merges into", "target", work.get("target")))]
     out.append(node("list", kids=rows))
     return out + [nav(words("Add to the description", "append", None, "plus")),
-        nav(act("Delete card", "rm", i, tone="danger", icon="delete", confirm="Tap again to delete"))]
+        nav(act("Delete card", "rm", i, tone="danger", icon="delete", again="to delete"))]
 
 
 def steps_view(view, card):
     i = str(card["id"])
     back = {k: v for k, v in view.items() if k not in ("steps", "sp")}
-    out = [nav(button("Card", "go", back, icon="back"))]
+    out = [nav(up("Card", back))]
     steps, page = card.get("checklist") or [], view.get("sp", 0)
     for n, x in list(enumerate(steps, 1))[page * 8:(page + 1) * 8]:
         out.append(node("card", kids=[node("para", clip(f"{n}. {x['text']}", 300)),
             node("bar", kids=[words("Reword", "editstep", n=n),
-            act("Remove", "step", i, "rm", str(n), confirm="Tap again to remove")])]))
+            act("Remove", "step", i, "rm", str(n), again="to remove")])]))
     turn = [button("Previous", "go", {**view, "sp": page - 1})] if page else []
     if (page + 1) * 8 < len(steps):
         turn.append(button("More", "go", {**view, "sp": page + 1}))
@@ -584,7 +595,7 @@ def sessions_view(state, view, back):
     # Herdr takes the request for a space it has open: this one, when it is of this computer.
     kind = view["kind"]
     local = view["s"] if not view.get("m") else next((b["id"] for m, b in all_boards(state) if not m), None)
-    out = [nav(button("Settings", "go", back, icon="back")), heading(f"{KINDS[kind][0]} sessions"), quiet(KINDS[kind][1])]
+    out = [nav(up("Settings", back)), heading(f"{KINDS[kind][0]} sessions"), quiet(KINDS[kind][1])]
     now = setup_of(kind)
     for job in jobs(state):  # what was tapped a moment ago shows at once, while herdr-app saves it
         if job["do"] == "setup" and job["kind"] == kind and "ended" not in job:
@@ -615,7 +626,7 @@ def link_now(link, setting):
 
 def link_view(view, back, link):
     repo = link["repo"]
-    out = [nav(button("Settings", "go", back, icon="back")), heading(repo),
+    out = [nav(up("Settings", back)), heading(repo),
         quiet(" · ".join(["private" if link.get("private") else "public", link.get("folder") or "no folder"]))]
     if link.get("error"):
         out.append(node("card", tone="danger", kids=[node("para", clip(link["error"], 600))]))
@@ -640,7 +651,7 @@ def link_view(view, back, link):
         out.append(node("card", tone="warn", kids=[node("para", "This repo is public: anyone on GitHub can have Claude work on what they "
             "write, which uses up your limits.")]))
     return out + [nav(words("Change its folder" if link.get("folder") else "Choose its folder", "folder", None, "folder", repo=repo)),
-        nav(act("Unlink this repo", "github", "rm", "--", repo, tone="danger", icon="delete", confirm="Tap again to unlink"))]
+        nav(act("Unlink this repo", "github", "rm", "--", repo, tone="danger", icon="delete", again="to unlink"))]
 
 
 def settings_view(state, view):
@@ -648,12 +659,12 @@ def settings_view(state, view):
     here = {**at, "set": True}
     if view.get("kind"):
         return sessions_view(state, view, here)
-    links = kanban(view.get("m"), [f"--space={view['s']}", "github", "ls"]).get("links", [])
+    links = of_board(view, ["github", "ls"]).get("links", [])
     if view.get("repo"):
         link = next((x for x in links if x["repo"] == view["repo"]), None)
         if link:
             return link_view(view, here, link)
-    out = [nav(button("Board", "go", at, icon="back")), heading("Claude sessions"),
+    out = [nav(up("Board", at)), heading("Claude sessions"),
         quiet("Model · effort · permissions, for every board of this computer.")]
     rows = []
     for kind, (name, _) in KINDS.items():
@@ -681,7 +692,7 @@ def notices(state):
     for job in jobs(state):
         done, age = "ended" in job, time.time() - job.get("ended", job["at"])
         if len(out) > 3 or (done and job["ok"] and age > 60) or (job["do"] == "setup" and (job["ok"] if done else age < 5)):
-            continue  # a saved setting shows by its check mark
+            continue
         kids = [node("para", clip(f"{job['label']}: {job['text'] if done else 'working…'}", 600))]
         if done:
             kids.append(nav(button("OK", "seen", {"id": job["id"]})))
@@ -704,7 +715,7 @@ def screen(state, facts):
     view = state.data.get("view") or {}
     if not view.get("s"):
         return boards_view(state)
-    board = kanban(view.get("m"), [f"--space={view['s']}", "ls"])
+    board = of_board(view, ["ls"])
     if view.get("set"):
         return settings_view(state, view)
     card = next((c for c in board["cards"] if c["id"] == view.get("c")), None)
