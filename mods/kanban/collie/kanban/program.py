@@ -245,6 +245,12 @@ def jobs(state):
     return sorted(out, key=lambda j: -j["at"])
 
 
+def drop_job(state, name):
+    for path in glob.glob(f"{state.folder}/jobs/*.json"):
+        if os.path.basename(path) == f"{name}.json":
+            os.unlink(path)
+
+
 # --- taps
 
 def ask_text(state, kind, **extra):
@@ -265,6 +271,8 @@ def tap(state, intent, value):
     v = json.loads(value) if value else {}
     view = state.data.setdefault("view", {})
     state.data.pop("message", None)
+    for name in state.data.pop("shown", []):
+        drop_job(state, name)
     if intent == "go":
         state.data["view"] = v
         return
@@ -275,8 +283,7 @@ def tap(state, intent, value):
         state.data.pop("pending", None)
         return
     if intent == "seen":
-        path = next((p for p in glob.glob(f"{state.folder}/jobs/*.json") if os.path.basename(p) == f"{v['id']}.json"), None)
-        return os.unlink(path) if path else None
+        return drop_job(state, v["id"])
     if intent == "text":
         kind = v.pop("kind")
         return ask_text(state, kind, now=text_now(view, kind), **v)
@@ -684,20 +691,23 @@ def settings_view(state, view):
 
 
 def notices(state):
+    """What was said last. It stays until the next tap, as what is under it moves up when it goes; a failure stays until its OK."""
     out, pending, message = [], state.data.get("pending"), state.data.get("message")
+    shown = state.data["shown"] = []
     if pending:
         out.append(("accent", [
             node("para", f"{TEXTS[pending['kind']][0]} Tap Asks at the bottom to type it (it takes a few seconds to appear), then Kanban to come back."),
             nav(button("Cancel", "cancel"))]))
-    if message and time.time() - message["at"] < 60:
+    if message and time.time() - message["at"] < 600:
         out.append((message["tone"], [node("para", message["text"])]))
     for job in jobs(state):
         done, age = "ended" in job, time.time() - job.get("ended", job["at"])
-        if len(out) > 3 or (done and job["ok"] and age > 60) or (job["do"] == "setup" and (job["ok"] if done else age < 5)):
+        if len(out) > 3 or (job["do"] == "setup" and (job["ok"] if done else age < 5)):
             continue
-        kids = [node("para", clip(f"{job['label']}: {job['text'] if done else 'working…'}", 600))]
-        if done:
-            kids.append(nav(button("OK", "seen", {"id": job["id"]})))
+        if done and job["ok"]:
+            shown.append(job["id"])
+        kids = [node("para", clip(f"{job['label']}: {job['text'] if done else 'working…'}", 600)),
+            nav(button("OK", "seen", {"id": job["id"]}, disabled=None if done else "Wait until it is done"))]
         out.append((("ok" if job["ok"] else "danger") if done else "accent", kids))
     return out
 
