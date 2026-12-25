@@ -8,4 +8,4 @@ contract = 1
 watch = ["~/.local/state/collie/tricks/kanban/ended"]
 version = "1.1.0"
 description = "Your Herdr Kanban boards: see, add, start, accept and set up cards."
-about = "Shows the boards of this machine and of the machines added to hc. It changes them with the `kanban` command: Accept merges and pushes, and Start opens Claude sessions, which needs herdr-app to be open. Text is typed as an answer in Asks, so switch Asks on."
+about = "Changes boards with the `kanban` command: Accept merges and pushes, and Start opens Claude sessions, which needs herdr-app to be open. Text is typed as an answer in Asks, so switch Asks on."

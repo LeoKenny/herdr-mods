@@ -98,8 +98,9 @@ collie asks on      # text is typed as an answer in Asks; this also adds Collie'
 ```
 
 Then open **Kanban** in the bar at the bottom of Collie. Text is typed in **Asks**, beside it: the question appears
-there after a few seconds. To update, copy the folder again and run `collie trick on kanban`; or an agent runs
-`collie trick propose mods/kanban/collie/kanban` and you approve it on the phone, which works up to 38 KB of code.
+there after a few seconds. To update, copy the folder again and run `collie trick on kanban`. An agent can also
+propose it with `collie trick propose mods/kanban/collie/kanban`, for you to approve on the phone; Collie refuses that for
+more than 42 KB, and counts the removed lines of an update, too.
 
 - What starts a session (Plan, Start, Resume, a merge that needs one) and the Sessions settings are carried out by
   this mod, so herdr-app has to be open, with this version of the mod.
