@@ -84,7 +84,8 @@ which is a mod. `collie/kanban` is a Collie *trick* (experimental in Collie, tes
 boards on the phone, without a fork:
 
 - the boards of this computer and of the machines added to `hc`, their columns and cards, and the count of those
-  in Review and Stuck;
+  in Review and Stuck. The columns are lists under each other: a tap on a name folds or opens one, and each board keeps
+  its folds;
 - Plan, Just do it, Start, Resume, Accept, Send back, moving, steps, what a card waits for, and deleting;
 - a card's model, effort, full setup, secure switch, texts, project and branches; the Sessions settings of this
   computer; the GitHub links of a board. What is chosen has a check mark.

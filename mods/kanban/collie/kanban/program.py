@@ -100,10 +100,8 @@ print(json.dumps(out))
 def all_boards(state):
     """(machine, board head) of this machine and, kept for a minute, of the others."""
     def read(machine):
-        command = ["python3", "-c", LIST]
-        if machine:
-            command = [HC, "exec", "--on", machine, "--timeout", "3", "--", *command]
-        r = subprocess.run(command, capture_output=True, text=True, timeout=4)
+        command = [HC, "exec", "--on", machine, "--timeout", "3", "--"] if machine else []
+        r = subprocess.run([*command, "python3", "-c", LIST], capture_output=True, text=True, timeout=4)
         return json.loads(r.stdout)
 
     found = [(None, b) for b in read(None)]
@@ -263,6 +261,9 @@ def tap(state, intent, value):
     if intent == "go":
         state.data["view"] = v
         return
+    if intent == "fold":
+        state.data.setdefault("folds", {}).setdefault(view["s"], {})[v["col"]] = v["open"]
+        return
     if intent == "cancel":
         state.data.pop("pending", None)
         return
@@ -394,7 +395,7 @@ def boards_view(state):
     for machine, b in all_boards(state):
         waits = [f"{b[k]} {name}" for k, name in (("review", "to review"), ("stuck", "stuck")) if b[k]]
         rows.append(node("row", clip(b["name"] or b["id"], 100), tone="warn" if b["stuck"] else "accent" if b["review"] else None,
-            kids=[node("para", " · ".join([*([f"on {machine}"] if machine else []), f"{b['cards']} cards", *waits])),
+            kids=[node("para", " · ".join([*([f"on {machine}"] if machine else []), f"{b['cards']} card{'s' * (b['cards'] != 1)}", *waits])),
             button("Open", "go", {"m": machine, "s": b["id"]})]))
     if not rows:
         return [node("para", "No board yet. Open the Kanban board in herdr-app once.")]
@@ -410,31 +411,48 @@ def card_end(card, session):
     return f"{sum(x['done'] for x in steps)}/{len(steps)}" if steps and card["column"] != "done" else None
 
 
-def board_view(state, view, board, facts):
+def card_rows(cards, at, facts):
+    return [node("row", clip(f"#{c['id']} {c['title']}", 120), tone=TONES.get(c["column"]), end=card_end(c, session_of(c, facts, at["m"])),
+        kids=[button("Open", "go", {**at, "c": c["id"]})]) for c in cards]
+
+
+def board_view(state, view, board, facts, most=PAGE):
+    """The columns as lists that fold, in the board's order. `most`: the cards shown of each; the rest is on a screen of its own.
+    Collie's own groups forget what was folded when another screen is drawn, so the folds are kept in the state."""
     at = {"m": view.get("m"), "s": view["s"]}
-    column = view.get("col") or next((c for c in ("review", "stuck", "executing", "tasks", "ideas")
-        if any(x["column"] == c for x in board["cards"])), "ideas")
+    folds = state.data.get("folds", {}).get(view["s"], {})
+    out = [nav(button("Boards", "go", {}, icon="back"), words("New idea", "idea", "accent", "plus"),
+        button("Settings", "go", {**at, "set": True}, icon="settings"))]
+    for column in COLUMNS:
+        cards = in_column(board, column)
+        shown = folds.get(column, bool(cards) and column != "done")
+        out.append(nav(button(f"{column.title()} {len(cards)}", "fold", {"col": column, "open": not shown},
+            icon="down" if shown else "next", tone=TONES.get(column) if cards else "muted")))
+        if shown:
+            rows = card_rows(cards[:most], at, facts)
+            if len(cards) > most:
+                rows.append(node("row", f"{len(cards) - most} more", kids=[button("Show all", "go", {**at, "col": column})]))
+            out.append(node("list", kids=rows) if rows else quiet("No cards."))
+    # a part holds 16 KiB
+    return out if most == 1 or len(json.dumps(out)) < 14500 else board_view(state, view, board, facts, most - 1)
+
+
+def in_column(board, column):
     cards = [c for c in board["cards"] if c["column"] == column]
-    if column == "done":
-        cards.reverse()
+    return cards[::-1] if column == "done" else cards  # what was done last comes first
+
+
+def column_view(view, board, facts):
+    column, cards = view["col"], in_column(board, view["col"])
     page = min(view.get("p", 0), max(len(cards) - 1, 0) // PAGE)
-    count = {c: sum(x["column"] == c for x in board["cards"]) for c in COLUMNS}
-    out = [nav(button("Boards", "go", {}, icon="back"), button("Settings", "go", {**at, "col": column, "set": True}, icon="settings"))]
-    out += bars([button(f"{c.title()} {count[c]}", "go", {**at, "col": c},
-        **(picked(True) if c == column else {"pressed": "false", "tone": None if count[c] else "muted"}))
-        for c in COLUMNS], 3)
-    rows = []
-    for c in cards[page * PAGE:(page + 1) * PAGE]:
-        rows.append(node("row", clip(f"#{c['id']} {c['title']}", 120), tone=TONES.get(column),
-            end=card_end(c, session_of(c, facts, view.get("m"))),
-            kids=[button("Open", "go", {**at, "col": column, "p": page, "c": c["id"]})]))
-    out.append(node("list", kids=rows) if rows else quiet(f"No cards in {column.title()}."))
-    turn = [button("Newer" if column == "done" else "Previous", "go", {**at, "col": column, "p": page - 1})] if page else []
+    at = {"m": view.get("m"), "s": view["s"], "col": column}
+    out = [nav(button("Board", "go", {"m": at["m"], "s": at["s"]}, icon="back")), heading(f"{column.title()} ({len(cards)})")]
+    rows = card_rows(cards[page * PAGE:(page + 1) * PAGE], {**at, "p": page}, facts)
+    out.append(node("list", kids=rows) if rows else quiet("No cards."))
+    turn = [button("Previous", "go", {**at, "p": page - 1})] if page else []
     if (page + 1) * PAGE < len(cards):
-        left = len(cards) - (page + 1) * PAGE
-        turn.append(button(f"{'Older' if column == 'done' else 'More'} ({left})", "go", {**at, "col": column, "p": page + 1}))
-    out += bars(turn) if turn else []
-    return out + [nav(words("New idea", "idea", "accent", "plus"))]
+        turn.append(button(f"More ({len(cards) - (page + 1) * PAGE})", "go", {**at, "p": page + 1}))
+    return out + bars(turn)
 
 
 def moves(card):
@@ -468,7 +486,7 @@ def card_view(view, card, facts, busy=False):
     i, column = str(card["id"]), card["column"]
     at = {k: view[k] for k in ("m", "s", "col", "p") if k in view}
     s, chosen = session_of(card, facts, view.get("m")), card.get("choice") or {}
-    bar = nav(button("Board", "go", at, icon="back"), button("Card settings", "go", {**view, "conf": True}, icon="settings"))
+    bar = nav(button(at["col"].title() if "col" in at else "Board", "go", at, icon="back"), button("Card settings", "go", {**view, "conf": True}, icon="settings"))
     folder = os.path.basename((card.get("project") or "").rstrip("/"))
     model = " · ".join(named(chosen[k]) for k in ("model", "effort") if chosen.get(k))
     top = [heading(f"#{i} {card['title']}"),
@@ -613,7 +631,7 @@ def link_view(view, back, link):
 
 
 def settings_view(state, view):
-    at = {k: view[k] for k in ("m", "s", "col") if k in view}
+    at = {k: view[k] for k in ("m", "s") if k in view}
     here = {**at, "set": True}
     if view.get("kind"):
         return sessions_view(state, view, here)
@@ -678,7 +696,7 @@ def screen(state, facts):
         return settings_view(state, view)
     card = next((c for c in board["cards"] if c["id"] == view.get("c")), None)
     if not card:
-        return board_view(state, view, board, facts)
+        return column_view(view, board, facts) if view.get("col") else board_view(state, view, board, facts)
     if view.get("steps"):
         return steps_view(view, card)
     if view.get("conf"):
@@ -702,8 +720,6 @@ def main():
                     text = (trigger.get("value") or {}).get("text")
                     if trigger.get("intent") != "dismiss" and text:
                         state.data["view"] = pending["view"]
-                        if pending["kind"] == "idea":
-                            state.data["view"].update(col="ideas", p=0)
                         answer(state, pending, text)
                 else:
                     state.say("That question was replaced by a newer one, so its answer changed nothing.", "warn")
