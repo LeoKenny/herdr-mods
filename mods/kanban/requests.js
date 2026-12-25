@@ -5,7 +5,7 @@
 import { spaces, machines, agents, terminals, checking } from "herdr";
 import { args, localId, canPlan, keyOf, STATES, columnName, sessionState, sameFolder, startAs, mergeHow, mergesElsewhere, refusal, placeOf, ticksAtFirst, setupText, unmet, waitText, quickPending } from "./board.js";
 import { kanban, runOn, change, acceptCard } from "./store.js";
-import { giveSession, isRepository, setupFor, setupOf, quickSetup } from "./session.js";
+import { giveSession, isRepository, setupFor, setupOf, quickSetup, saveSetup } from "./session.js";
 import { loadSessions, rowState, eraseTicked } from "./sessions.js";
 
 const WAIT = 12;          // seconds the command waits for a request, on a machine with a Kanban agent
@@ -58,6 +58,13 @@ const stateOf = (space, card) => sessionState(card, space, agents(), terminals()
 const opened = (how, card) => (how.kind === "new" ? `in a new session (${setupText(setupFor(card))})` : "in its own session");
 
 const ACTIONS = {
+  // From the board on the phone (collie/kanban): the Sessions settings, which only Herdr can write.
+  async setup(space, _id, { kind, setup }) {
+    if (!["plan", "work", "quick", "agent"].includes(kind)) throw refusal("no-kind", `No sessions of the kind ${kind}.`);
+    saveSetup(kind, setup);
+    return `Saved the ${kind} settings.`;
+  },
+
   async plan(space, id, { fresh }, cx) {
     const card = await read(space, id), state = stateOf(space, card);
     if (!canPlan(card)) throw refusal("wrong-column", `Card #${id} is in ${columnName(card.column)}; only cards in Ideas and Tasks are planned.`);
