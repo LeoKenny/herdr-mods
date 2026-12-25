@@ -275,6 +275,7 @@ def tap(state, intent, value):
         return ask_text(state, kind, now=text_now(view, kind), **v)
     machine, space, card = view.get("m"), view.get("s"), str(view.get("c"))
     here = {"machine": machine, "space": space}
+    view.pop("sure", None)
     if intent == "slow":
         background(state, v["label"], {**here, "do": "kanban", "args": v["args"]})
     elif intent == "setup":
@@ -455,28 +456,38 @@ def column_view(view, board, facts):
     return out + bars(turn)
 
 
-def moves(card):
+def sure_part(view, card):
+    """The question before Accept."""
+    work, how = card.get("work") or {}, view["sure"]
+    merges = how == "yes" and work.get("branch")
+    return [node("para", f"Merge {work['branch']} into {work.get('target') or 'its target'}, push it and move the card to Done?" if merges
+        else "Move the card to Done, without merging anything?"),
+        nav(button("Yes, accept it", "slow", {"label": f"Accept #{card['id']}",
+            "args": ["accept", str(card["id"]), *(["--just"] if how == "just" else [])]}, tone="ok", icon="check"),
+            button("No", "go", {k: v for k, v in view.items() if k != "sure"}))]
+
+
+def moves(card, view):
     i, column = str(card["id"]), card["column"]
     move = lambda label, to, *more, **a: act(label, "move", i, to, *more, **a)
     if column == "ideas":
         return [[act("Plan with Claude", "plan", i, slow=True, tone="accent"),
-            act("Just do it", "just-do", i, slow=True, confirm="Start now?")],
-            [move("To Tasks", "tasks"), move("To the top", column, "--top")]]
+            act("Just do it", "just-do", i, slow=True, confirm="Tap again to start")],
+            [move("To Tasks", "tasks"), move("To the top", column, "--top")], [move("To Done", "done", confirm="Tap again: Done")]]
     if column == "tasks":
-        return [[act("Start the work", "start", i, slow=True, tone="accent", icon="play", confirm="Start now?"),
+        return [[act("Start the work", "start", i, slow=True, tone="accent", icon="play", confirm="Tap again to start"),
             act("Plan with Claude", "plan", i, slow=True)],
-            [move("I do it myself", "executing", "--no-start"), move("To the top", column, "--top")], [move("Back to Ideas", "ideas")]]
+            [move("I do it myself", "executing", "--no-start"), move("To the top", column, "--top")], [move("Back to Ideas", "ideas"), move("To Done", "done", confirm="Tap again: Done")]]
     if column in ("executing", "stuck"):
-        first = [act("Start without waiting", "now", i, slow=True, tone="accent", confirm="Start now?")] if card.get("queued") else \
+        first = [act("Start without waiting", "now", i, slow=True, tone="accent", confirm="Tap again to start")] if card.get("queued") else \
             [act("Resume its session", "resume", i, slow=True, tone="accent")]
         return [first, [words("Mark as stuck", "stuck") if column == "executing" else move("Not stuck", "executing", "--no-start"),
-            move("Back to Tasks", "tasks")]]
-    if column == "review":
-        merges = (card.get("work") or {}).get("branch")
-        rows = [[act("Accept", "accept", i, slow=True, tone="ok", icon="check", confirm="Merge and push?" if merges else "Accept it?")]]
-        if not merges and card.get("project"):
-            rows.append([act("Let Claude check", "accept", i, "--check", slow=True),
-                act("Accept, no merge", "accept", i, "--just", slow=True, confirm="Accept it?")])
+            move("Back to Tasks", "tasks")], [move("To Done, no merge", "done", confirm="Tap again: Done")]]
+    if column == "review":  # no `confirm`: its second tap counts for 4 seconds only, and says nothing after that
+        unsure = card.get("project") and not (card.get("work") or {}).get("branch")  # no branch to merge
+        rows = [[button("Accept, move to Done", "go", {**view, "sure": "just" if unsure else "yes"}, tone="ok", icon="check")]]
+        if unsure:
+            rows.append([act("Let Claude check first", "accept", i, "--check", slow=True)])
         return rows + [[words("Send back", "back", "warn"), words("Send back and start", "again", "warn")]]
     return [[move("Back to Tasks", "tasks")]]
 
@@ -494,7 +505,9 @@ def card_view(view, card, facts, busy=False):
         folder, model, "Waits to start" if card.get("queued") else "", "Secure" if card.get("secure") else "") if x)])]
     if s:
         top.append(nav(node("link", f"Open its session ({s['status']})", href=s["id"])))
-    for row in moves(card):
+    asks = view.get("sure") and column == "review" and not busy
+    top += sure_part(view, card) if asks else []
+    for row in [] if asks else moves(card, view):
         for b in row if busy else []:
             b["attrs"]["disabled"] = "Wait until it is done"
         top.append(nav(*row))
@@ -549,7 +562,7 @@ def card_settings_view(view, card):
         ("Merges into", "target", work.get("target")))]
     out.append(node("list", kids=rows))
     return out + [nav(words("Add to the description", "append", None, "plus")),
-        nav(act("Delete card", "rm", i, tone="danger", icon="delete", confirm="Delete for good?"))]
+        nav(act("Delete card", "rm", i, tone="danger", icon="delete", confirm="Tap again to delete"))]
 
 
 def steps_view(view, card):
@@ -560,7 +573,7 @@ def steps_view(view, card):
     for n, x in list(enumerate(steps, 1))[page * 8:(page + 1) * 8]:
         out.append(node("card", kids=[node("para", clip(f"{n}. {x['text']}", 300)),
             node("bar", kids=[words("Reword", "editstep", n=n),
-            act("Remove", "step", i, "rm", str(n), confirm="Remove it?")])]))
+            act("Remove", "step", i, "rm", str(n), confirm="Tap again to remove")])]))
     turn = [button("Previous", "go", {**view, "sp": page - 1})] if page else []
     if (page + 1) * 8 < len(steps):
         turn.append(button("More", "go", {**view, "sp": page + 1}))
@@ -627,7 +640,7 @@ def link_view(view, back, link):
         out.append(node("card", tone="warn", kids=[node("para", "This repo is public: anyone on GitHub can have Claude work on what they "
             "write, which uses up your limits.")]))
     return out + [nav(words("Change its folder" if link.get("folder") else "Choose its folder", "folder", None, "folder", repo=repo)),
-        nav(act("Unlink this repo", "github", "rm", "--", repo, tone="danger", icon="delete", confirm="Unlink? Cards stay"))]
+        nav(act("Unlink this repo", "github", "rm", "--", repo, tone="danger", icon="delete", confirm="Tap again to unlink"))]
 
 
 def settings_view(state, view):

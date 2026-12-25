@@ -6,6 +6,6 @@ icon = "flag"
 places = ["session", "dashboard", "tabbar"]
 contract = 1
 watch = ["~/.local/state/collie/tricks/kanban/ended"]
-version = "1.2.0"
+version = "1.2.1"
 description = "Your Herdr Kanban boards: see, add, start, accept and set up cards."
 about = "Changes boards with the `kanban` command: Accept merges and pushes, and Start opens Claude sessions, which needs herdr-app to be open. Text is typed as an answer in Asks, so switch Asks on."
