@@ -77,6 +77,35 @@ block to the sidebar in your layout (`layouts/<name>.json`):
 { "id": "kanban-count", "type": "block", "content": { "mod": "kanban", "props": { "role": "side" } }, "size": { "px": 32 } }
 ```
 
+## On the phone (Collie)
+
+[Collie](https://github.com/AltanS/collie) shows terminals, so it shows the cards' sessions but not the board,
+which is a mod. `collie/kanban` is a Collie *trick* (experimental in Collie, tested with 1.33.3) that draws the
+boards on the phone, without a fork:
+
+- the boards of this computer and of the machines added to `hc`, their columns and cards, and the count of those
+  in Review and Stuck;
+- Plan, Just do it, Start, Resume, Accept, Send back, moving, steps, what a card waits for, and deleting;
+- a card's model, effort, full setup, secure switch, texts, project and branches; the Sessions settings of this
+  computer; the GitHub links of a board.
+
+Install it on the computer where Collie runs (in a crew, the lead):
+
+```sh
+mkdir -p ~/.config/collie/tricks && cp -r mods/kanban/collie/kanban ~/.config/collie/tricks/
+collie tricks on && collie trick on kanban
+collie asks on      # text is typed as an answer in Asks; this also adds Collie's walky-talky skill to Claude and Codex
+```
+
+Then open **Kanban** under Tricks on the phone. To update, copy the folder again and run `collie trick on kanban`.
+
+- What starts a session (Plan, Start, Resume, a merge that needs one) and the Sessions settings are carried out by
+  this mod, so herdr-app has to be open, with this version of the mod.
+- Anyone with a paired phone can accept (merge and push) and start work, as you can.
+- Accept runs without your SSH agent: a push that needs it fails, and a session finishes the merge.
+- Not there: drag and drop (use To top), linking a running session, helpers, a secure card's changes and extra
+  folders, deleting a card's conversations, and the Kanban agent (open its terminal instead).
+
 ## Model and effort by task
 
 Each card can have its own model and effort for the work, with the reason. Planning ends with Claude choosing them:

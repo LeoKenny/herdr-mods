@@ -1,0 +1,11 @@
+id = "kanban"
+name = "Kanban"
+run = "python3 program.py"
+every = "10s"
+icon = "flag"
+places = ["session", "dashboard"]
+contract = 1
+watch = ["~/.config/herdr-app/data/kanban/boards"]
+version = "1.0.0"
+description = "Your Herdr Kanban boards: see, add, start, accept and set up cards."
+about = "Shows the boards of this machine and of the machines added to hc. It changes them with the `kanban` command: Accept merges and pushes, and Start opens Claude sessions, which needs herdr-app to be open. Text is typed as an answer in Asks, so switch Asks on."
