@@ -12,14 +12,14 @@ import { v_flex, h_flex, Input, InputState, Textarea, TextareaState } from "gpui
 import { spaces, panes, agents, terminals, home, theme, settings, props, run, closeOverlay, notify, watchFolder, nextCommand, checking } from "herdr";
 import {
   COLUMNS, DONE_DAYS, STATES, columnCards, columnName, progress, folderName, dropBefore, place, noteFor,
-  sessionState, linkState, chatState, chatSays, issueName, issueNotes, helpersNow, keyOf, setupText, sameFolder, placeOf, asksToStart, startHow, mergeHow, address, args, acceptsNow, workLine, noteOf, unmet, needsLine, acceptAfter, workedBefore, quickPending, canQuick, stateOn, tabName, ticksAtFirst, hasSessions, canDeleteSessions,
+  sessionState, linkState, chatState, chatSays, issueName, issueNotes, helpersNow, keyOf, setupText, sameFolder, placeOf, asksToStart, startHow, mergeHow, address, args, acceptsNow, workLine, noteOf, unmet, needsLine, acceptAfter, workedBefore, quickPending, canQuick, stateOn, tabName, ticksAtFirst, hasSessions, canDeleteSessions, pastSessions, pastLink,
   COLUMN_MIN, GAP, fit,
 } from "./board.js";
 import { BOARDS, SHOWN, kanban, loadBoard, change, acceptCard } from "./store.js";
 import { icon, iconButton, button, bar, field, tint, dialog } from "./ui.js";
 import { detail } from "./detail.js";
 import { secureMark } from "./secure.js";
-import { giveSession, isRepository, setupOf, quickSetup } from "./session.js";
+import { giveSession, reopen, isRepository, setupOf, quickSetup } from "./session.js";
 import { setupDialog, startDialog } from "./start.js";
 import { sessionsDialog, loadSessions, rowState, eraseTicked } from "./sessions.js";
 import { activeSpace, activeTab, boardPane, cameFrom, wanted, keepFirst, toggleBoard } from "./tabs.js";
@@ -90,6 +90,7 @@ export default class Kanban extends View {
     this.states = "";     // of the cards' sessions, as last drawn
     this.opening = new Set(); // cards whose session is being opened
     this.held = new Set();    // cards whose message hc holds while the user types in its session
+    this.reopened = new Map(); // past sessions resumed here: id -> terminal, null while it opens
     this.shown = false;   // the board's tab is the one on screen
     this.beside = false;  // the Kanban agent's chat is in the board's tab
     this.chatBusy = false; // the Kanban agent's pane is being opened, shown or hidden
@@ -169,7 +170,7 @@ export default class Kanban extends View {
     this.nameTabs(space);
     if (this.board && wanted.has(space?.id)) this.openWanted(space, cx);
     // "Starting" ends with time, not with something Herdr would redraw for.
-    const states = shown && this.board ? this.board.cards.map((c) => [this.sessionState(c), this.chatState(c), ...(c.helpers ?? []).map((h) => this.linkState(h))]).join() + this.chat().state : this.states;
+    const states = shown && this.board ? this.board.cards.map((c) => [this.sessionState(c), this.chatState(c), ...(c.helpers ?? []).map((h) => this.linkState(h)), ...pastSessions(c).map((s) => this.linkState(this.pastLink(c, s)))]).join() + this.chat().state : this.states;
     if (states !== this.states) cx.notify();
     this.states = states;
     if (space?.machine && shown && (appeared || Date.now() - this.readAt > POLL_REMOTE)) this.load(cx);
@@ -516,6 +517,27 @@ export default class Kanban extends View {
     if (!link?.terminal) return;
     const terminal = address(this.space, link.terminal);
     run(panes().some((p) => p.terminal === terminal) ? "agent.focus" : "terminal.peek", { terminal });
+  }
+
+  // A past session of a card, where it runs now.
+  pastLink(card, s) {
+    const terminal = this.reopened.get(s.id);
+    return terminal ? { ...s, terminal } : pastLink(s, card, this.board.cards);
+  }
+
+  resumePast(card, s, cx) {
+    if (this.reopened.get(s.id) === null) return;
+    const space = this.space;
+    this.reopened.set(s.id, null);
+    cx.spawn(async (cx) => {
+      try {
+        this.reopened.set(s.id, await reopen(space, card, s, cx));
+      } catch (e) {
+        this.reopened.delete(s.id);
+        notify({ title: `Kanban #${card.id}`, body: e?.message ?? String(e), level: "error" });
+      }
+      cx.notify();
+    });
   }
 
   // Gives a card a session (`how`: see giveSession). If that fails the card goes `back`.

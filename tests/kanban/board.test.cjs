@@ -402,6 +402,7 @@ test("accepted work is merged by the card's session, unless that one sits in a w
   assert.ok(!elsewhere({ id: "a", cwd: "/w/api" }, { project: "/w/api", work: { branch: "main", target: "main", worktree: "/w/" } }), "the main checkout itself");
   assert.ok(!elsewhere(null));
   assert.ok(!elsewhere({ id: "a", worktree: "card-1" }, { merging: null }), "only accepted work");
+  assert.equal(mergeHow(merging({ id: "a", worktree: "card-1" }, { callback: true })).kind, "own", "called back");
   assert.equal(mergeHow(merging(null)).kind, "new");
   assert.equal(mergeHow(merging({ id: "a", cwd: "/w" })).kind, "own");
   assert.equal(mergeHow(merging({ id: "a", worktree: "card-1" })).kind, "new");

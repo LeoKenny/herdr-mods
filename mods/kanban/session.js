@@ -117,6 +117,16 @@ async function open(space, card, { resume = false, folder: where, task, worktree
   await kanban(space, args.link(card.id, { ...link, terminal }));
 }
 
+// Opens a session that the card had before, to read it or go on in it. The card isn't changed: it isn't linked again.
+export async function reopen(space, card, s, cx) {
+  const folder = await firstFolder(space, [s.cwd]);
+  if (!folder) throw new Error("The folder this session ran in is gone, so it can't be resumed.");
+  const before = new Set(terminals().map((t) => t.address));
+  run("tab.new", { space: space.id, name: tabName(card), folder, focus: true,
+    argv: claudeArgv({ session: s.id, resume: true, setup: setupFor(card), full: card.full }) });
+  return appeared(space, s.id, before, cx);
+}
+
 // The new terminal, by the conversation's id in what it runs; `run` doesn't tell which one it made.
 export async function appeared(space, session, before, cx) {
   for (const until = Date.now() + APPEAR; Date.now() < until;) {

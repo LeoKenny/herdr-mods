@@ -242,7 +242,12 @@ The open card also lists the cards that wait for it.
 
 A card has one **main session**, which moves the card, and any number of **helpers**. The tile shows how the
 main one is doing and how many helpers are open ("+2"), or "Needs you" when one of them asks something. The
-open card lists them all: go to one, unlink it, or make it the main one (the star).
+open card lists them all, in every column: go to one, unlink it, or make it the main one (the star). A card in
+Done has no star and no **Link another session**.
+
+Under **Earlier**, the open card also lists the sessions it had before and isn't linked to any more, such as
+the one that planned it: **Go to it** while it runs, else **Resume**, which opens it in a new tab without linking
+it again. A chat in an issue and the sessions of a secure card have no Resume.
 
 - **Children are linked by themselves.** A Claude session in a terminal that was started from a linked
   session (`hc run claude`, the herdr-worker skill), however far down, becomes a helper of its card: when it
@@ -391,7 +396,13 @@ Claude locks the worktree it was started in while it runs. Accept removes merged
 session closes with the card. One that is still working stays open, but its folder is gone. A worktree you locked yourself is
 kept: Accept says so, and the card stays in Review when its work was merged already.
 
-A card in Executing with the merging note:
+**The main session is called back** when it sits in the card's worktree and what is in the way can be fixed there:
+conflicts, or files that aren't committed. It goes on in the worktree (resumed if it is closed), commits, merges
+the target into its branch and stops, and Accept runs again by itself. After conflicts it asks you before it
+commits, as that is what gets merged and pushed. If the second Accept can't merge either, the card goes to Stuck.
+Not for a secure card.
+
+Otherwise, a card in Executing with the merging note:
 - Its own session does it when that one runs in the main checkout. One that sits in a worktree can't: Claude Code
   refuses it git outside its folder. Then a new session starts in the project folder, without a worktree, and
   reads the card. The old one stays in the card's list of sessions and closes with the card.

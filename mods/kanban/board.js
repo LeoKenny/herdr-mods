@@ -218,6 +218,21 @@ export function helpersNow(card, stateOf) {
   return { count: open.length, blocked: open.find((h) => h.state === "blocked")?.link ?? null };
 }
 
+// The sessions the card had and isn't linked to any more, the newest first.
+export function pastSessions(card) {
+  const now = [card.session, ...(card.helpers ?? [])].filter(Boolean);
+  const same = (s, l) => (s.id ? l.id === s.id : !!s.terminal && l.terminal === s.terminal);
+  return (card.sessions ?? []).filter((s) => (s.id || s.terminal) && !now.some((l) => same(s, l))).reverse();
+}
+
+// A past session as it is now. Its terminal may hold another session since: one that a card is linked to
+// there, or one that the card had later.
+export function pastLink(s, card, cards) {
+  const later = (card.sessions ?? []).slice((card.sessions ?? []).indexOf(s) + 1);
+  const taken = !!s.terminal && [...cards.flatMap((c) => [c.session, ...(c.helpers ?? [])]), ...later].some((l) => l && l !== s && l.terminal === s.terminal);
+  return taken ? { ...s, terminal: null, linked: null } : s;
+}
+
 // A new terminal needs a moment before its agent reports a status.
 const STARTING = 20_000;
 
@@ -396,10 +411,11 @@ export function workedBefore(card) {
 
 // Whether the work of an accepted card has to be merged by another session than its own: one that sits in
 // a worktree is refused git in the main checkout by Claude Code. The new one starts in the card's project
-// folder, without a worktree (giveSession()), so it is the one that goes on after that.
+// folder, without a worktree (giveSession()), so it is the one that goes on after that. Not with `callback`: the
+// session has only its own branch to make ready, and the command accepts again.
 export function mergesElsewhere(card) {
   const s = card.session;
-  if (!card.merging || !s) return false;
+  if (!card.merging || !s || card.callback) return false;
   const inside = (folder, tree) => !!folder && !!tree && `${folder}/`.startsWith(`${tree.replace(/\/+$/, "")}/`);
   const tree = card.work?.worktree; // of work committed straight on its target it can be the main checkout
   return !!s.worktree || `${s.cwd ?? ""}/`.includes("/.claude/worktrees/") || (inside(s.cwd, tree) && !inside(card.project, tree));
