@@ -83,16 +83,15 @@ function moves(view, t, card) {
   return v_flex().flex_none().gap(8).child(h_flex().gap(8).children(view.verdict(t, card, "detail"))).child(pills);
 }
 
-// The Claude sessions of the card: the main one, the helpers, and one more to link.
+// The Claude sessions of the card: the main one, the helpers, and one more to link (not in Done).
 function sessions(view, t, card) {
-  if (card.column === "done") return session(view, t, card);
   const helpers = helperTree(card);
   if (!card.session && !helpers.length) return session(view, t, card);
   return [
     ...session(view, t, card),
     ...(helpers.length ? [v_flex().flex_none().gap(4).child(label(t, "HELPERS"))
       .child(v_flex().id("kb-helpers").gap(1).max_h(260).overflow_y_scroll().children(helpers.map((h) => helper(view, t, card, h))))] : []),
-    ...(card.session && !card.secure ? [linkMore(view, t, card, "helper", "Link another session")] : []),
+    ...(card.session && !card.secure && card.column !== "done" ? [linkMore(view, t, card, "helper", "Link another session")] : []),
   ];
 }
 
@@ -114,7 +113,7 @@ function helper(view, t, card, { link, depth }) {
       .tooltip(link.parent ? `${name}: started by a session of this card` : `${name}: linked by hand`).child(name))
     .child(div().flex_none().text_size(11).text_color(color(t)).child(text))
     .when(state !== "closed" && !!at, (el) => el.child(button(t, { id: `kb-helper-go-${key}`, label: "Go to it", run: () => view.goToSession(link) })))
-    .child(iconButton(t, { id: `kb-helper-main-${key}`, name: "main", size: 13, tip: "Make main: this session moves the card", run: (cx) => view.makeMain(card.id, link, cx) }))
+    .when(card.column !== "done", (el) => el.child(iconButton(t, { id: `kb-helper-main-${key}`, name: "main", size: 13, tip: "Make main: this session moves the card", run: (cx) => view.makeMain(card.id, link, cx) })))
     .child(iconButton(t, { id: `kb-helper-unlink-${key}`, name: "close", size: 12, tip: "Unlink this session. It keeps running.", run: (cx) => view.unlink(card.id, link, cx) }));
 }
 

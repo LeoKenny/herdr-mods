@@ -242,7 +242,8 @@ The open card also lists the cards that wait for it.
 
 A card has one **main session**, which moves the card, and any number of **helpers**. The tile shows how the
 main one is doing and how many helpers are open ("+2"), or "Needs you" when one of them asks something. The
-open card lists them all: go to one, unlink it, or make it the main one (the star).
+open card lists them all, in every column: go to one, unlink it, or make it the main one (the star). A card in
+Done has no star and no **Link another session**.
 
 - **Children are linked by themselves.** A Claude session in a terminal that was started from a linked
   session (`hc run claude`, the herdr-worker skill), however far down, becomes a helper of its card: when it
