@@ -396,7 +396,13 @@ Claude locks the worktree it was started in while it runs. Accept removes merged
 session closes with the card. One that is still working stays open, but its folder is gone. A worktree you locked yourself is
 kept: Accept says so, and the card stays in Review when its work was merged already.
 
-A card in Executing with the merging note:
+**The main session is called back** when it sits in the card's worktree and what is in the way can be fixed there:
+conflicts, or files that aren't committed. It goes on in the worktree (resumed if it is closed), commits, merges
+the target into its branch and stops, and Accept runs again by itself. After conflicts it asks you before it
+commits, as that is what gets merged and pushed. If the second Accept can't merge either, the card goes to Stuck.
+Not for a secure card.
+
+Otherwise, a card in Executing with the merging note:
 - Its own session does it when that one runs in the main checkout. One that sits in a worktree can't: Claude Code
   refuses it git outside its folder. Then a new session starts in the project folder, without a worktree, and
   reads the card. The old one stays in the card's list of sessions and closes with the card.

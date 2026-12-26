@@ -1063,6 +1063,38 @@ class Hooked(Repo):
         self.assertFalse(os.path.exists(os.path.join(self.boards, ".hook-error")))
         return self.card()
 
+    def conflict(self):
+        self.write_work()
+        for folder, text in ((self.project, "theirs\n"), (self.worktree, "feature\nours\n")):
+            self.write(os.path.join(folder, "feature.txt"), text)
+            git(folder, "add", "feature.txt")
+            git(folder, "commit", "-q", "-m", "feature.txt")
+        git(self.project, "push", "-q", "origin", "main")
+
+    def test_the_session_of_the_worktree_is_called_back_and_accept_runs_again(self):
+        self.board("link", 1, "--terminal", "t1", "--session", A, "--cwd", self.worktree)
+        self.conflict()
+        self.accept()
+        self.assertTrue(self.card()["callback"])
+        self.assertIn("git merge main", self.run_kanban([], CLAUDECODE="1", HC_TERMINAL_ID="t1", CLAUDE_CODE_SESSION_ID=A).stdout)
+        subprocess.run(["git", "merge", "main"], cwd=self.worktree, capture_output=True, env=self.env())
+        self.write(os.path.join(self.worktree, "feature.txt"), "both\n")
+        git(self.worktree, "commit", "-q", "-am", "merge main")
+        self.hook(STOP)
+        self.run_kanban(["launch", "sp1"])
+        for _ in range(100):
+            if self.column() == "done":
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.column(), "done")
+        self.assertEqual(self.read(self.project, "feature.txt"), "both\n")
+
+    def test_a_session_outside_the_worktree_is_not_called_back(self):
+        self.board("link", 1, "--terminal", "t1", "--session", A, "--cwd", self.project)
+        self.conflict()
+        self.accept()
+        self.assertFalse(self.card()["callback"])
+
     def test_a_stop_after_the_clean_up_takes_the_card_to_done_by_itself(self):
         self.back_with_the_mark()
         self.merge()

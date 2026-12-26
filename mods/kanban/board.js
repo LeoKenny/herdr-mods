@@ -411,10 +411,11 @@ export function workedBefore(card) {
 
 // Whether the work of an accepted card has to be merged by another session than its own: one that sits in
 // a worktree is refused git in the main checkout by Claude Code. The new one starts in the card's project
-// folder, without a worktree (giveSession()), so it is the one that goes on after that.
+// folder, without a worktree (giveSession()), so it is the one that goes on after that. Not with `callback`: the
+// session has only its own branch to make ready, and the command accepts again.
 export function mergesElsewhere(card) {
   const s = card.session;
-  if (!card.merging || !s) return false;
+  if (!card.merging || !s || card.callback) return false;
   const inside = (folder, tree) => !!folder && !!tree && `${folder}/`.startsWith(`${tree.replace(/\/+$/, "")}/`);
   const tree = card.work?.worktree; // of work committed straight on its target it can be the main checkout
   return !!s.worktree || `${s.cwd ?? ""}/`.includes("/.claude/worktrees/") || (inside(s.cwd, tree) && !inside(card.project, tree));

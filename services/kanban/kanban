@@ -250,7 +250,8 @@ def quick_pending(card):
 def merging_text(card):
     """What the session of an accepted card is told: how to merge, push and clean up its work.
 
-    It may be a new one that knows only the card: Claude Code refuses git in the main checkout to a session
+    With `callback` it is the one that did the work, called back to make its branch ready; the command
+    then accepts again (accept_again()). Otherwise it may be a new one that knows only the card: Claude Code refuses git in the main checkout to a session
     that sits in a worktree, so the board gives such a card another session (mergesElsewhere() in board.js).
     """
     work = card.get("work") or {}
@@ -261,6 +262,21 @@ your session is isolated in a worktree, don't work around it: say so and stop.""
     branch = work.get("branch") or "BRANCH"
     target = work.get("target") or "TARGET"
     folder = work.get("worktree") or "WORKTREE"
+    if card.get("callback"):
+        return f"""\
+Work on it now. The user accepted this card, but Accept couldn't merge its work by itself.
+Why it is back here: {card["merging"]}
+You did that work, in the worktree {folder}. You don't need the main checkout, where git is refused to you:
+make your branch {branch} ready here, and Accept runs again by itself and merges it into {target} and pushes.
+  - Uncommitted or new files: commit what belongs to the work; say what the rest is and ask what to do with it.
+    Delete caches (__pycache__, .pytest_cache, node_modules, gpui-kit.d.ts and so on).
+  - Merge {target} into {branch} with `git merge {target}`; if origin has {target}, `git fetch` and merge
+    origin/{target} too. Never rebase or squash.
+  - Conflicts: solve them, run the project's tests, then ask before you commit the merge, as it is merged and
+    pushed once committed. If the answer is no, leave it uncommitted and say why.
+  - Don't push, don't merge into {target}, and delete no branch or worktree.
+  - Then stop.
+{ASK}"""
     if branch == work.get("target"):
         return f"""\
 Work on it now. The user accepted this card, but git doesn't confirm yet that its work is pushed.
@@ -575,6 +591,8 @@ def add_card(board, by, title, description="", column="ideas", project=None, fro
         "work": None,     # { branch, target, worktree, tip }: what the session wrote about its git work
         "merging": None,  # why an accepted card is back in Executing, until its work is cleaned up
         "session": None,  # the main session; it moves the card
+        "callback": False,  # that one is called back to make its branch ready to merge
+        "again": False,     # Accept is to run again, by `kanban launch`
         "helpers": [],    # the other sessions that work on it
         "unlinked": [],   # what the user unlinked, so that it isn't linked again by itself
         "asks": [],       # what a card in Stuck waits for: { id, name, note }, `id` null for the main session
@@ -752,6 +770,7 @@ def move_card(board, card, column, by, note=None, before=None, top=False, undo=F
     # keeps it while the session is stuck or goes on.
     if column == "done" or (column != "executing" and by != "hook"):
         card["merging"] = None
+        card["callback"] = False
     if column == "review":
         card["result"] = note or card["result"]
         card["feedback"] = None
@@ -1284,9 +1303,46 @@ def accept_card(board, card, mode=None, by="you", why=None):
         move_card(board, card, "executing", by, queue=False, build=False)
         card["feedback"] = None
         card["merging"] = "; ".join(problems) + (f". Accept couldn't do it by itself: {why}" if why else "")
+        card["callback"] = bool(branch) and can_call_back(card, problems, why)
         return
     clean_up(project, work)
     move_card(board, card, "done", by)
+
+
+def can_call_back(card, problems, why):
+    """Whether the card's main session, which sits in the work's worktree, can fix what kept Accept from merging:
+    files there that aren't committed, or conflicts. The rest takes a session in the main checkout."""
+    session, work = card.get("session"), card.get("work") or {}
+    branch, target, tree = work.get("branch"), work.get("target"), (work.get("worktree") or "").rstrip("/")
+    if not session or card.get("secure") or not target or not tree or kept_branch(card.get("project"), work):
+        return False
+    inside = f"{session.get('cwd') or ''}/".startswith(f"{tree}/") or session.get("worktree") == os.path.basename(tree)
+    there = (not_merged(work), f"uncommitted or new files in {tree}: ", f"files git doesn't track in {tree}: ")
+    return inside and all(p.startswith(there) for p in problems) and (why is None or why.startswith("it conflicts with "))
+
+
+def ready_to_accept(card):
+    """Whether a session that was called back made its branch ready: it holds the target, and nothing is left over."""
+    project, work = card.get("project"), card.get("work") or {}
+    return (set(work_problems(card, cleaned=False)) <= {not_merged(work)}
+            and is_ancestor(project, f"refs/heads/{work['target']}", f"refs/heads/{work['branch']}"))
+
+
+def accept_again(store, space, card_id):
+    """The second Accept, after the card's session made its branch ready. If it can't merge either, to Stuck."""
+    try:
+        why = merge_first(store, space, card_id, None)
+        with store.edit(space) as board:
+            card = find(board, card_id)
+            if card["column"] != "review":
+                return
+            accept_card(board, card, None, "hook", why)
+            if card["column"] == "executing":  # once only
+                card["callback"] = False
+                add_ask(card, None, None, card["merging"])
+                settle_asks(board, card)
+    except Refused as e:  # it stays in Review, where Accept says why
+        report(e)
 
 
 # --- Cards that wait for others ------------------------------------------------------------------
@@ -1545,7 +1601,7 @@ def must_catch_up(card):
 
 
 def is_due(board):
-    return any(can_start(board, c) or cut_off(c) or must_catch_up(c) for c in board["cards"])
+    return any(c.get("again") or can_start(board, c) or cut_off(c) or must_catch_up(c) for c in board["cards"])
 
 
 def hold_accept(board, card):
@@ -2828,6 +2884,10 @@ def finish(board, card, said, facts):
     if card.get("merging"):  # git decides, not the steps
         if not facts.problems(card):
             return move_card(board, card, "done", "hook", "Merged, pushed and cleaned up.")
+        if card.get("callback") and ready_to_accept(card):
+            move_card(board, card, "review", "hook")
+            card.update({"merging": None, "callback": False, "again": True})
+            return
         said = said or "Stopped before the work was merged, pushed and cleaned up."
     elif all(s["done"] for s in card["checklist"]):
         return move_card(board, card, "review", "hook", said or "Finished.")
@@ -3165,6 +3225,13 @@ def launch(store, space):
     """Does everything that is due on a board, one card after the other, until nothing new is."""
     tried = set()
     while True:
+        with store.edit(space) as board:
+            again = next((c for c in board["cards"] if c.get("again")), None)
+            if again:
+                again["again"] = False
+        if again:
+            accept_again(store, space, again["id"])
+            continue
         with store.edit(space) as board:
             for card in [c for c in board["cards"] if cut_off(c)]:
                 start_failed(board, card, "it was cut off")
