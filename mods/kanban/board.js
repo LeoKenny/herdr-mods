@@ -218,6 +218,21 @@ export function helpersNow(card, stateOf) {
   return { count: open.length, blocked: open.find((h) => h.state === "blocked")?.link ?? null };
 }
 
+// The sessions the card had and isn't linked to any more, the newest first.
+export function pastSessions(card) {
+  const now = [card.session, ...(card.helpers ?? [])].filter(Boolean);
+  const same = (s, l) => (s.id ? l.id === s.id : !!s.terminal && l.terminal === s.terminal);
+  return (card.sessions ?? []).filter((s) => (s.id || s.terminal) && !now.some((l) => same(s, l))).reverse();
+}
+
+// A past session as it is now. Its terminal may hold another session since: one that a card is linked to
+// there, or one that the card had later.
+export function pastLink(s, card, cards) {
+  const later = (card.sessions ?? []).slice((card.sessions ?? []).indexOf(s) + 1);
+  const taken = !!s.terminal && [...cards.flatMap((c) => [c.session, ...(c.helpers ?? [])]), ...later].some((l) => l && l !== s && l.terminal === s.terminal);
+  return taken ? { ...s, terminal: null, linked: null } : s;
+}
+
 // A new terminal needs a moment before its agent reports a status.
 const STARTING = 20_000;
 

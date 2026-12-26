@@ -3,7 +3,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input, Textarea, TextView } from "gpui-base";
 import { terminals, panes } from "herdr";
-import { quickAllowed, COLUMNS, STATES, SETUP, BY_TASK, setupText, stateOn, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, fromLine, hasSessions, canDeleteSessions, helperTree } from "./board.js";
+import { quickAllowed, COLUMNS, STATES, SETUP, BY_TASK, setupText, stateOn, columnName, progress, folderName, ago, canPlan, address, branchOf, args, workLine, fromLine, hasSessions, canDeleteSessions, helperTree, pastSessions, keyOf } from "./board.js";
 import { needsPart } from "./needs.js";
 import { issuePart } from "./github.js";
 import { securePart, secureButton } from "./secure.js";
@@ -83,15 +83,20 @@ function moves(view, t, card) {
   return v_flex().flex_none().gap(8).child(h_flex().gap(8).children(view.verdict(t, card, "detail"))).child(pills);
 }
 
-// The Claude sessions of the card: the main one, the helpers, and one more to link (not in Done).
+// The Claude sessions of the card: the main one, the helpers, and one more to link (not in Done), and
+// those it had before.
 function sessions(view, t, card) {
   const helpers = helperTree(card);
-  if (!card.session && !helpers.length) return session(view, t, card);
+  const past = pastSessions(card);
+  const earlier = past.length ? [v_flex().flex_none().gap(4).child(label(t, "EARLIER"))
+    .child(v_flex().id("kb-past").gap(1).max_h(200).overflow_y_scroll().children(past.map((s) => pastRow(view, t, card, s))))] : [];
+  if (!card.session && !helpers.length) return [...session(view, t, card), ...earlier];
   return [
     ...session(view, t, card),
     ...(helpers.length ? [v_flex().flex_none().gap(4).child(label(t, "HELPERS"))
       .child(v_flex().id("kb-helpers").gap(1).max_h(260).overflow_y_scroll().children(helpers.map((h) => helper(view, t, card, h))))] : []),
     ...(card.session && !card.secure && card.column !== "done" ? [linkMore(view, t, card, "helper", "Link another session")] : []),
+    ...earlier,
   ];
 }
 
@@ -100,6 +105,21 @@ const linkMore = (view, t, card, kind, text) => v_flex().flex_none().gap(8)
   .child(h_flex().child(button(t, { id: "kb-link", label: text, name: "link", on: view.linking,
     run: (cx) => { view.linking = !view.linking; view.taking = null; cx.notify(); } })))
   .when(view.linking, (el) => el.child(runningList(view, t, card, (how, cx) => { view.linking = false; view.give(card.id, how, cx); }, kind)));
+
+// One session from before: what it did, when, its state, and the way back to it.
+function pastRow(view, t, card, s) {
+  const link = view.pastLink(card, s), state = view.linkState(link), { text, color } = STATES[state], key = keyOf(s);
+  const what = { plan: "Planning", chat: "Chat in the issue" }[s.role] ?? "Work";
+  // A secure card's ran in its container; a chat in an issue has read strangers, so it gets no tools here.
+  const resume = !!s.id && !s.secure && !card.secure && s.role !== "chat";
+  return h_flex().id(`kb-past-${key}`).flex_none().min_h(30).gap(6).items_center()
+    .child(icon("chat", 12, color(t)))
+    .child(div().flex_1().min_w(0).truncate().text_color(state === "closed" ? t.dim : t.foreground)
+      .child(s.linked ? `${what}, ${ago(s.linked)}` : what))
+    .child(div().flex_none().text_size(11).text_color(color(t)).child(text))
+    .when(state !== "closed", (el) => el.child(button(t, { id: `kb-past-go-${key}`, label: "Go to it", run: () => view.goToSession(link) })))
+    .when(state === "closed" && resume, (el) => el.child(button(t, { id: `kb-past-resume-${key}`, label: "Resume", run: (cx) => view.resumePast(card, s, cx) })));
+}
 
 // One helper: its name and state, the way to it, and what can be done with it.
 function helper(view, t, card, { link, depth }) {

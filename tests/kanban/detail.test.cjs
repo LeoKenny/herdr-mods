@@ -4,8 +4,9 @@ const { test } = require("node:test");
 const assert = require("node:assert"); // loose: the loader runs modules in their own realm
 const { load, mod } = require("../support/load.cjs");
 
-const { COLUMNS, STATES, helperTree, canPlan, address, branchOf, stateOn } = load(mod("kanban", "board.js"),
-  ["COLUMNS", "STATES", "helperTree", "canPlan", "address", "branchOf", "stateOn"]);
+const names = ["COLUMNS", "STATES", "helperTree", "canPlan", "address", "branchOf", "stateOn", "pastSessions", "pastLink", "keyOf", "ago"];
+const board = load(mod("kanban", "board.js"), names);
+const { COLUMNS, pastSessions, pastLink } = board;
 
 // An element that only keeps its id and its children.
 function el(id) {
@@ -23,12 +24,12 @@ const ids = (nodes) => nodes.flatMap((n) => (n?.kids ? [n.key, ...ids(n.kids)] :
 
 const part = (_t, o) => el(o.id);
 const { sessions } = load(mod("kanban", "detail.js"), ["sessions"], {
-  COLUMNS, STATES, helperTree, canPlan, address, branchOf, stateOn,
+  ...board,
   div: () => el(), v_flex: () => el(), h_flex: () => el(), icon: () => el(), button: part, iconButton: part,
   setupChip: () => el(), runningList: () => el(), terminals: () => [], panes: () => [], quickAllowed: () => true,
 });
 
-const view = { space: {}, board: {}, sessionState: (c) => (c.session ? "idle" : null), linkState: () => "idle" };
+const view = { space: {}, board: {}, sessionState: (c) => (c.session ? "idle" : null), linkState: (l) => (l.gone ? "closed" : "idle"), pastLink: (_c, s) => s };
 const shown = (column, more) => ids(sessions(view, {}, { id: 1, column, ...more }));
 const main = { id: "m", terminal: "t1" }, helper = { id: "h", terminal: "t2", parent: "t1" };
 
@@ -47,4 +48,23 @@ for (const { id: column } of COLUMNS) {
 
 test("a card in Done without a session lists nothing", () => {
   assert.deepEqual([...shown("done", { session: null, helpers: [] })], []);
+});
+
+test("the sessions from before, in every column", () => {
+  const plan = { id: "p", terminal: "t0", role: "plan", gone: true }, old = { id: "o", terminal: "t9", role: "work" };
+  const sessions = [plan, old, { ...main, role: "work" }, { ...helper, role: "work" }];
+  for (const { id: column } of COLUMNS) {
+    const got = shown(column, { session: main, helpers: [helper], sessions });
+    assert.ok(got.includes("kb-past-resume-p") && got.includes("kb-past-go-o"), got.join());
+    assert.ok(!got.includes("kb-past-m") && !got.includes("kb-past-h"));
+  }
+  assert.ok(shown("done", { session: null, sessions: [plan] }).includes("kb-past-resume-p"));
+  assert.ok(!shown("done", { session: null, secure: true, sessions: [plan] }).includes("kb-past-resume-p"));
+});
+
+test("a past session whose terminal holds another one now isn't running there", () => {
+  const plan = { id: "p", terminal: "t1" }, card = { session: main, sessions: [plan, main] };
+  assert.deepEqual([...pastSessions(card)].map((s) => s.id), ["p"]);
+  assert.equal(pastLink(plan, card, [card]).terminal, null);
+  assert.equal(pastLink({ id: "q", terminal: "t5" }, card, [card]).terminal, "t5");
 });

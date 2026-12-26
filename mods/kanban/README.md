@@ -245,6 +245,10 @@ main one is doing and how many helpers are open ("+2"), or "Needs you" when one 
 open card lists them all, in every column: go to one, unlink it, or make it the main one (the star). A card in
 Done has no star and no **Link another session**.
 
+Under **Earlier**, the open card also lists the sessions it had before and isn't linked to any more, such as
+the one that planned it: **Go to it** while it runs, else **Resume**, which opens it in a new tab without linking
+it again. A chat in an issue and the sessions of a secure card have no Resume.
+
 - **Children are linked by themselves.** A Claude session in a terminal that was started from a linked
   session (`hc run claude`, the herdr-worker skill), however far down, becomes a helper of its card: when it
   starts, or when its parent is linked. Claude's subagents are no sessions of their own, so they aren't listed.
