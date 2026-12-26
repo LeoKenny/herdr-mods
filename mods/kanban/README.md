@@ -103,6 +103,11 @@ there after a few seconds. To update, copy the folder again and run `collie tric
 propose it with `collie trick propose mods/kanban/collie/kanban`, for you to approve on the phone; Collie refuses that for
 more than 42 KB, and counts the removed lines of an update, too.
 
+A card has **Open its session** when Collie shows that session, so for the cards of another machine that machine has
+to be in the crew, under the name it has in `hc` (`collie crew join … --label NAME`). A member has no address of its
+own. To keep one that works while the lead is off, leave its Collie alone and let a second instance join
+(`collie docs multiplexers`, "Two instances on one machine"), with `COLLIE_HOST` set to its Tailscale address.
+
 - What starts a session (Plan, Start, Resume, a merge that needs one) and the Sessions settings are carried out by
   this mod, so herdr-app has to be open, with this version of the mod.
 - Anyone with a paired phone can accept (merge and push) and start work, as you can.
