@@ -431,12 +431,19 @@ def mount(source, target, read_only=False):
     return ["--mount", line.getvalue()]
 
 
+def images(room):
+    """The folder with the card's images, the user's own. The container only reads it, and sees what is added later."""
+    return k.Store(k.boards_folder()).images(room.space, room.card_id)
+
+
 def container_args(room, image):
-    """Everything the container is made with. The originals aren't in it, nor is any other folder of the user."""
+    """Everything the container is made with. The originals aren't in it, nor is any other folder of the
+    user but the images of this card."""
     home = os.path.expanduser("~")
     mounts = [(room.path("home"), home, False)]
     mounts += [(c.at, c.path, False) for c in room.folders()]
     mounts += [(room.path("io"), "/kanban/io", False), (room.path("before"), "/kanban/before", True), (room.path("before-kept"), "/kanban/before-kept", True)]
+    mounts += [(images(room), "/kanban/images", True)]
     return ["--init", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--pids-limit", "8192", "--shm-size", "1g", "--hostname", room.name, "--workdir", room.meta["cwd"],
             "--env", f"HOME={home}", "--env", f"TZ={time_zone()}",
@@ -450,6 +457,7 @@ def time_zone():
 def prepare_container(room, say):
     for name in ("home", "io", "before", "before-kept"):
         os.makedirs(room.path(name), mode=0o700, exist_ok=True)
+    os.makedirs(images(room), mode=0o700, exist_ok=True)
     # The places of mounts below another one. Docker would make them as root.
     home = os.path.realpath(os.path.expanduser("~"))
     for c in room.folders():

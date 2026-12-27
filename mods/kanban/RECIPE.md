@@ -14,6 +14,7 @@
   `agent: fork` isn't an agent either), but `CLAUDE_CODE_SESSION_ID` is still the session's. So it reads the
   session's file with `kanban session-text`, whose format is Claude Code's own and can change.
 - **`tabs.js`** finds the board's tab in a space, opens it, and goes back from it.
+- **`images.js`** takes images from the clipboard and from drops, gives them to the command and draws them. See "Images".
 - **`store.js`** reads the board (the file here, `kanban board ls` on another machine) and runs
   `kanban board --json` for changes.
 - **`main.js`** is one `View`. As an overlay (`mod.open`) it is only a launcher: `toggleBoard()` goes to
@@ -89,6 +90,7 @@ order of `cards` is the order inside each column. A card has:
 |---|---|
 | `id`, `title`, `description`, `project`, `column` | `project` is a folder on the board's machine, or null |
 | `checklist` | `[{ text, done }]` |
+| `images` | `[{ file, by, added }]`, see "Images"; a card from before them has none |
 | `stuck`, `result`, `feedback` | why it is stuck, what the agent handed over, what you said when you sent it back |
 | `session` | null, or `{ terminal, id, cwd, setup, worktree, linked, started }`: `id` is Claude's conversation, `cwd` the folder it was started in; `setup` and `worktree` are only shown; `started` is true when the board started it. The command keeps two more there: `look` (the first session of "Just do it") and `before` |
 | `helpers` | the other linked sessions: the same fields, `parent` (the terminal of the linked session it comes from; null when linked by hand), `name`, and `background` (it stopped with work in the background) |
@@ -312,6 +314,20 @@ The fields of `github`, `issue` and `chat` are explained at the top of the GitHu
 - **Done**: `move_card()` writes `issue.report`, and `Store.save()` starts `kanban report SPACE`, so Accept doesn't wait for GitHub. `tried` is
   saved before a result is posted. If no answer came, the next try looks for the comment by its mark first.
 - Texts from GitHub and from the chat don't go through `text_arg()`: one that is just `-` would be read from standard input.
+
+## Images
+
+- **The files** are in `data/kanban/images/<space>/<card>/`, next to `boards/`; a card's `images` has { file, by, added }. A file never
+  changes: its name has a random part. `Store.save()` deletes what a card has no more (`sweep_images()`), so nothing else deletes them.
+  The folder of a card that is still there stays, also empty: a container has it mounted, and would not see a new one.
+- **`image()` draws only files below the app's folder.** So a card being typed has copies in `data/kanban/incoming/`, and the images of another
+  machine's cards are copied to `data/kanban/seen/` (`fetchShown()`; unused ones go after 30 days).
+- **`exec()` has no input and returns text**, so a file goes to and from another machine through `hc exec -i --on` in a shell (`HC` in `store.js`).
+  `kanban board image ID add --stdin NAME` and `image ID cat FILE` are its other end.
+- **The clipboard:** `paste_other` says that a paste had no text, not what it had, and Herdr's `feedbackPasteImage()` works only in its own form.
+  So `PASTE` in `images.js` asks PowerShell (WSL), `wl-paste` or `xclip`.
+- **A secure card** has its folder read-only at `/kanban/images`, and `image_path()` gives that path to its session. Its session must never
+  attach a file: the command runs outside the container and would read the user's files. `images_given()` refuses it.
 
 ## Rules that are easy to break
 

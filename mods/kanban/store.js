@@ -10,9 +10,15 @@ const MISSING = 127;
 // started from an agent's terminal.
 const RUN = `unset CLAUDECODE; k="$HOME/.local/bin/kanban"; [ -x "$k" ] || exit ${MISSING}; exec "$k" board "$@"`;
 
-// Runs `kanban board` on a machine. Rejects with what the user should read.
-export async function runOn(machine, args, timeout = 30_000) {
-  const r = await exec("sh", ["-c", RUN, "kanban", "--json", ...args], { on: machine, timeout });
+// exec() gives a program no input and returns text, so a file goes through hc, which passes bytes as they are.
+export const HC = `PATH="$PATH:$HOME/.local/bin"; f=$1; shift; hc exec --timeout=300`;
+
+// Runs `kanban board` on a machine, with a file of this computer as its input if one is given. Rejects with what
+// the user should read.
+export async function runOn(machine, args, timeout = 30_000, input = null) {
+  const command = ["-c", RUN, "kanban", "--json", ...args];
+  const r = input ? await exec("sh", ["-c", `${HC} -i --on "$@" < "$f"`, "sh", input, machine, "sh", ...command], { timeout })
+    : await exec("sh", command, { on: machine, timeout });
   if (r.code === MISSING) {
     const e = new Error(`The kanban command isn't installed on ${machine ?? "this computer"}. Run services/kanban/install.sh there.`);
     throw Object.assign(e, { missing: true });
@@ -24,7 +30,14 @@ export async function runOn(machine, args, timeout = 30_000) {
   return answer;
 }
 
-export const kanban = (space, args, timeout) => runOn(space.machine, [`--space=${localId(space)}`, ...args], timeout);
+export const kanban = (space, args, timeout, input) => runOn(space.machine, [`--space=${localId(space)}`, ...args], timeout, input);
+
+// Copies an image of a card on another machine to a file here.
+export async function fetchImage(space, id, file, to) {
+  const r = await exec("sh", ["-c", `${HC} --on "$@" > "$f.part" && mv "$f.part" "$f"`, "sh", to, space.machine,
+    "sh", "-c", RUN, "kanban", `--space=${localId(space)}`, "image", String(id), "cat", file], { timeout: 300_000 });
+  if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || `hc ended with code ${r.code}`);
+}
 
 // The cards in Review and Stuck of every board on a machine; none where the command isn't installed.
 export async function loadWaiting(machine) {
@@ -50,5 +63,5 @@ export const acceptCard = (space, id, mode, by = "you") =>
 export const SHOWN = Symbol("shown");
 
 // Every change also keeps the space's name and folder in its board.
-export const change = (space, args, timeout) =>
-  kanban(space, [`--name=${space.name ?? ""}`, `--folder=${space.folder ?? ""}`, ...args], timeout);
+export const change = (space, args, timeout, input) =>
+  kanban(space, [`--name=${space.name ?? ""}`, `--folder=${space.folder ?? ""}`, ...args], timeout, input);

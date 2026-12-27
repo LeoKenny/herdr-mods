@@ -456,6 +456,30 @@ class Starting(Secure):
         self.assertFalse([a for a in args if a.startswith("--worktree")])
         self.assertTrue(self.card(1)["session"]["secure"])
 
+    def test_its_container_reads_the_images_of_the_card_and_attaches_none(self):
+        picture = os.path.join(self.home, "p.png")
+        with open(picture, "wb") as f:
+            f.write(b"\x89PNG\r\n\x1a\nx")
+        self.copy()
+        room, folder = self.room(), os.path.join(self.home, "app", "data", "kanban", "images", "sp1", "1")
+        with mock.patch.object(self.s, "image_for", lambda *a: "image"):
+            self.s.prepare_container(room, lambda text: None)
+        self.assertTrue(os.path.isdir(folder))  # Docker would make it as root
+        self.assertIn(f"type=bind,src={folder},dst=/kanban/images,readonly", " ".join(self.docker_log()))
+        self.board("image", 1, "add", picture)
+        file = self.card(1)["images"][0]["file"]
+        self.assertTrue(os.path.exists(os.path.join(folder, file)))
+        broker = self.s.Broker(self.store, room, "t1")
+        self.addCleanup(broker.close)
+        with mock.patch.dict(os.environ, {"HC_TERMINAL_ID": "t1"}):
+            self.board("link", 1, "--terminal", "t1", "--session", A, "--started", "--secure")
+            says = broker.answer({"args": [], "session": A})["stdout"]
+            self.assertIn(f"/kanban/images/{file}", says)
+            self.assertNotIn("kanban image add", says)
+            for args in (["image", "add", picture], ["idea", "Stolen", "--image", picture], ["idea", "Stolen", f"--im={picture}"]):
+                self.assertEqual(broker.answer({"args": args, "session": A})["code"], 1, args)
+        self.assertEqual(len(self.board("ls")["cards"]), 1)
+
     def test_without_docker_or_a_token_it_doesnt_start_and_says_why(self):
         def stuck(because):
             self.queue(1, "--queue")
@@ -523,7 +547,9 @@ class Starting(Secure):
         mounts = [x.partition(" ")[0] for x in create.split("--mount ")[1:]]
         self.assertEqual(mounts[:3], [f"type=bind,src={room.path('home')},dst={self.home}", f"type=bind,src={room.path('copies', '0')},dst={self.project}",
                                       f"type=bind,src={room.path('copies', '1')},dst={self.notes}"])
-        self.assertTrue(all(m.startswith(f"type=bind,src={room.at}/") for m in mounts), mounts)
+        # Nothing else of the user, but the images of this card, which it only reads.
+        images = os.path.join(self.home, "app", "data", "kanban", "images", "sp1", "1")
+        self.assertEqual([m for m in mounts if not m.startswith(f"type=bind,src={room.at}/")], [f"type=bind,src={images},dst=/kanban/images,readonly"])
         self.assertIn(f"--user {os.getuid()}:{os.getgid()} --cap-drop ALL --security-opt no-new-privileges", create)
         ran = next(x for x in log if x.startswith("exec"))
         self.assertTrue(ran.endswith(f"claude --permission-mode=auto --session-id {A} do it"), ran)

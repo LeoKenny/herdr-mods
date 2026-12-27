@@ -15,6 +15,7 @@ started is kept first by the count in the sidebar (below), so without that block
 - **Drag** a card to another column or another place. Moving one to Stuck asks why; sending one back
   from Review asks what is missing. Both notes can be left empty.
 - **Click** a card to edit it: title, project folder, description (Markdown) and steps.
+- **Images:** paste one (Ctrl-V) or drop image files while you type a new card, or on the open card. See "Images" below.
 - **Plan with Claude** (in a card in Ideas or Tasks, or the speech bubble on an idea) opens a Claude
   session in a new tab, in the card's project folder. It asks you questions and writes what you decide
   on the card: title, description, project and steps. It doesn't start the work. The card then shows
@@ -114,6 +115,22 @@ own. To keep one that works while the lead is off, leave its Collie alone and le
 - Accept runs without your SSH agent: a push that needs it fails, and a session finishes the merge.
 - Not there: drag and drop (use To the top), linking a running session, helpers, a secure card's changes and extra
   folders, deleting a card's conversations, and the Kanban agent (open its terminal instead).
+
+## Images
+
+A card or an idea can have images: PNG, JPEG, GIF or WebP, up to 20 MB each.
+
+- **Paste** with Ctrl-V, in the field of a new card or with a card open. In WSL that takes the clipboard of Windows, also
+  image files copied in Explorer; on Linux it needs `wl-clipboard` or `xclip`. Text on the clipboard is pasted as text. On a Mac, drop files instead.
+- **Drop** image files on the field of a new card or on the open card. WSL gets no drops from Windows; copy and paste the files there.
+- **The open card** shows them small. A click shows one large, the cross removes it. The card on the board says how many it has.
+- **Agents** find the paths of the images on their card and look at them with Read, without asking you. They can attach
+  some, such as a screenshot of the result, and remove only what an agent attached.
+- **The card has copies**, in `~/.config/herdr-app/data/kanban/images/<space>/<card>` on the machine of the space, so the originals can go.
+  They are deleted when you remove them or delete the card.
+- **A board on another machine** gets the files sent there; the board here fetches them to show them. That machine needs this version of the
+  `kanban` command.
+- **A secure card's** container can read the images of its card, and no others. Its session can't attach any.
 
 ## Model and effort by task
 
@@ -449,6 +466,7 @@ and how to write on it. Its session takes it as far as Review. Only you accept, 
 | `kanban edit`, `kanban step add\|done\|undo\|edit\|rm` | keep the title, description, project and steps up to date |
 | `kanban edit --append TEXT`, `kanban edit --replace OLD NEW` | add a paragraph to the description, or change one passage, without writing it all again |
 | `kanban step add TEXT --at N`, `step move N TO`, `step set TEXT...` | insert steps, move one, or replace all the open ones (the ticked ones stay) |
+| `kanban image add FILE...`, `kanban image rm N...` | attach images to its card, or remove those that an agent attached |
 | any of them with `--json` | get the card as data |
 | `kanban edit --branch B --target T --worktree DIR` | write its git work on the card: the branch, the branch it merges into, the folder of its worktree |
 | `kanban edit --model M --effort E --why REASON` | choose what the work runs on, at the end of the planning |
@@ -458,6 +476,7 @@ and how to write on it. Its session takes it as far as Review. Only you accept, 
 | `kanban needs add N [--review]`, `kanban needs rm N` | make its card wait for card N until it is Done, or already in Review; `kanban needs` lists the numbers |
 | `kanban ask "QUESTION"` | ask in the GitHub issue that its card was planned in; the card waits in Stuck for the answer |
 | `kanban idea "TITLE"` | file other work it found in Ideas, also without a card: then on the board of its terminal's space. The /idea skill does this (see below) |
+| `kanban idea "TITLE" --image FILE` | file one with an image |
 | `kanban ideas` | see the titles of the open cards, so that nothing is filed twice |
 | `kanban session-text` | read its own conversation as text, for the /idea skill |
 
@@ -465,7 +484,8 @@ A session started from a card may run `kanban` without asking you each time; eve
 your Claude Code settings. An agent you link while it runs asks for permission as usual.
 
 `kanban board` is your side, for scripts: `kanban board ls` in a terminal of the space lists its board,
-`kanban board waiting` the cards in Review and Stuck of the whole machine. `kanban board sessions ID` lists
+`kanban board waiting` the cards in Review and Stuck of the whole machine. `kanban board add TITLE --image FILE` and
+`kanban board image ID add FILE...` attach images. `kanban board sessions ID` lists
 a card's sessions and whether each can be erased; `kanban board edit ID --secure` (or `--no-secure`) is the switch
 of a secure card, and `kanban board changes ID [--diff]` what its session changed; `kanban board erase ID --session S...` erases the chosen
 ones (their files only: the board ends them first). Agents are refused all of it, but for one:
@@ -561,6 +581,7 @@ doesn't move, `~/.config/herdr-app/data/kanban/boards/.hook-error` has the last 
 
 ## Not there yet
 
+- Images from the phone (Collie), and those in GitHub issues.
 - Publishing cards of the board as new issues on GitHub, and GitHub Enterprise servers.
 - Getting back the board of a closed space. Its file is kept, and the list in the sidebar names it while
   cards wait there.
@@ -577,6 +598,7 @@ doesn't move, `~/.config/herdr-app/data/kanban/boards/.hook-error` has the last 
 | `needs.js` | the "Depends on" part of the open card |
 | `github.js` | the linked repos, the check for issues, and a card's issue |
 | `secure.js` | the "Secure" part of the open card |
+| `images.js` | images: the clipboard, dropped files, and showing them |
 | `store.js` | reads the board and runs the `kanban` command |
 | `chat.js` | the Kanban agent's chat: opening, hiding, showing and resuming it |
 | `requests.js` | carries out what the Kanban agent asks for: planning, starting, resuming, accepting, deleting |
@@ -594,6 +616,7 @@ Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the m
 ## Tests
 
 `tests/kanban/board.test.cjs` (the logic), `tests/kanban/edit.test.cjs` (what is typed on the board and what a session's row says), `tests/kanban/test_kanban.py` (the command),
+`tests/kanban/test_images.py` and `tests/kanban/images.test.cjs` (images, also of a board on another machine, with a stand-in for `hc`),
 `tests/kanban/test_accept.py` (Accept, what it merges by itself, and the hook's answer, in temporary git repositories with a bare
 folder as origin), `tests/kanban/test_sessions.py` (the sessions of a card and erasing them, in a temporary
 Claude folder, never the real one), `tests/kanban/test_helpers.py` (helpers, children and waiting for them), `tests/kanban/test_own_card.py` (parts of

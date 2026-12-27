@@ -142,7 +142,7 @@ test("the planning message only asks for the agreement while the card is an idea
 const DEFAULT = readSetup(null);
 
 test("claude starts with a known id or resumes it, and may only run the card's command unasked", () => {
-  const allowed = "--allowedTools=Bash(kanban),Bash(kanban *)";
+  const allowed = "--allowedTools=Bash(kanban),Bash(kanban *),Read(~/.config/herdr-app/data/kanban/images/**)";
   assert.deepEqual(plain(claudeArgv({ session: "s", setup: DEFAULT })), ["claude", "--session-id", "s", allowed, ...LEAN]);
   assert.deepEqual(plain(claudeArgv({ session: "s", setup: DEFAULT, full: true })), ["claude", "--session-id", "s", allowed]);
   assert.deepEqual(plain(claudeArgv({ session: "s", resume: true, setup: DEFAULT, worktree: "card-1" })), ["claude", "--resume", "s", allowed, ...LEAN]);
