@@ -2,6 +2,7 @@
 
 import { appHome, exec, focused, notify } from "herdr";
 import { openCard } from "./card.js";
+import { onRemote } from "./remote.js";
 
 // The install script writes the wrapper here (it bakes in the binary, the
 // herdr-app path and this window's home). Other mods use it the same way:
@@ -42,8 +43,12 @@ export function binArgv(args, machine = null) {
   return ["sh", "-c", 'exec "$HOME/.config/herdr-app/mods/herdr-nvim/bin/herdr-nvim" "$@"', "herdr-nvim", ...args];
 }
 
-// The ids in a remote answer (`toggle`, `app-preview`, `pick-file`), with
-// their machine prefix.
+// `at` (a `place()`) as `--ctx` takes it on the tab's own machine.
+export function remoteCtx(at) {
+  return JSON.stringify({ ...at, space: bare(at.space), tab: bare(at.tab), terminal: at.terminal ? bare(at.terminal) : null });
+}
+
+// The ids in a remote answer (`open`, `pick-file`), with their machine prefix.
 function qualifyOut(machine, stdout) {
   if (!machine) return stdout;
   let out;
@@ -89,10 +94,11 @@ export async function nvim(command, args = [], tab = null, { quiet = false } = {
     return null;
   }
   const machine = machineOf(at.tab) ?? machineOf(at.space);
-  const ctx = JSON.stringify(machine
-    ? { ...at, space: bare(at.space), tab: bare(at.tab), terminal: at.terminal ? bare(at.terminal) : null }
-    : at);
+  const ctx = machine ? remoteCtx(at) : JSON.stringify(at);
   try {
+    // Panes of a remote tab are made by this window (remote.js).
+    const made = machine ? await onRemote(command, args, at, { quiet }) : undefined;
+    if (made !== undefined) return made && JSON.stringify(made);
     const r = await runBin([command, ...args, "--ctx", ctx], machine);
     if (r.code === 0) {
       noticeIn(r.stdout);

@@ -132,3 +132,121 @@ test("Install Neovim runs the helper of the machine that lacks it", () => {
   assert.match(ran[1][2], /\$HOME\/\.config\/herdr-app/);
   assert.deepEqual(ran[1].slice(4), ["app-install-nvim", "--pause"]);
 });
+
+// remote.js on a stand-in app and machine: `run` changes the panes as the app would, and `exec`
+// answers for duat, whose herdr-nvim fails when it is asked for a pane (its window is closed).
+function remoteTab({ shown = [], parked = null, daemons = [], nvim = true } = {}) {
+  const tab = "duat/t1", ran = [], execs = [], notices = [], cards = [];
+  let panes = [{ pane: "duat/p0", terminal: "duat/t10", tab }, ...shown];
+  const nvims = new Set([...shown.map((p) => p.terminal).filter(Boolean), ...(parked ? [parked] : [])]);
+  const doc = { result: { value: { spaces: [{ id: "s1", tabs: [{ id: "t0", root: { id: "r0" } }, { id: "t1", root: { id: "r1" } }] }] } } };
+  const ok = (stdout) => ({ code: 0, stdout, stderr: "" });
+  const lib = load(mod("herdr-nvim", "lib.js"), ["binArgv", "remoteCtx", "runBin"], {
+    appHome: () => "/h", exec: async (cmd, args, opts) => exec(cmd, args, opts),
+  });
+  async function exec(cmd, args, opts) {
+    assert.equal(opts.on, "duat");
+    const what = args[1]?.includes("app-nvim-check") ? "look" : args[1]?.includes("--label") ? "shown" : args.slice(3).join(" ") || cmd;
+    execs.push(what);
+    if (what === "look") {
+      if (!nvim) return { code: 3, stdout: '{"nvim_missing":{"need":"0.10"}}\n', stderr: "no nvim" };
+      return ok(['{"ok":true}', '{"file":null,"tab_root":"/w"}', JSON.stringify(daemons), JSON.stringify(doc)].join("\n") + "\n");
+    }
+    if (what === "shown") return ok("t20\n");
+    return ok("");
+  }
+  const remote = load(mod("herdr-nvim", "remote.js"), ["ensureNvim", "onRemote"], {
+    ...lib, bare, machineOf, exec, panes: () => panes,
+    notify: (n) => notices.push(n), openCard: (c) => cards.push(c),
+    appConfig: async () => ({ across: "down", beside: "right" }),
+    nvimPanes: () => panes.filter((p) => nvims.has(p.terminal)).map((p) => p.terminal),
+    parkedNvim: () => parked,
+    previewPane: () => panes.find((p) => p.mod === "herdr-nvim")?.pane ?? null,
+    run: (name, args) => {
+      ran.push([name, args]);
+      if (name === "pane.close") panes = panes.filter((p) => p.pane !== args.pane);
+      if (name !== "pane.split") return;
+      panes.push(args.mod ? { pane: "duat/p9", terminal: null, mod: args.mod, tab } : { pane: "duat/p9", terminal: "duat/t20", tab });
+      if (!args.mod) nvims.add("duat/t20");
+    },
+  });
+  const at = { space: "duat/s1", tab, terminal: "duat/t10", cwd: null };
+  return { ...remote, at, ran, execs, notices, cards };
+}
+const NVIM = { pane: "duat/p5", terminal: "duat/t15", tab: "duat/t1" };
+const PREVIEW = { pane: "duat/p6", terminal: null, mod: "herdr-nvim", tab: "duat/t1" };
+
+test("nvim of a remote tab opens beside the whole tab, in a pane this window makes", async () => {
+  const t = remoteTab();
+  assert.deepEqual(await t.onRemote("toggle", ["--state", "open"], t.at), { terminal: "duat/t20" });
+  assert.equal(t.ran.length, 1);
+  const [name, split] = t.ran[0];
+  assert.equal(name, "pane.split");
+  assert.equal(split.pane, "duat/r1");
+  assert.equal(split.direction, "right");
+  assert.deepEqual(split.argv.slice(4), ["sidebar", "--cwd", "/w"]);
+  assert.deepEqual(t.execs, ["look", "shown"]);
+});
+
+test("a parked nvim that wasn't shown again is ended before a new one", async () => {
+  const t = remoteTab({ parked: "duat/t14" });
+  await t.onRemote("toggle", ["--state", "open"], t.at);
+  assert.deepEqual(t.ran.map(([name, a]) => [name, a.terminal]), [["terminal.kill", "duat/t14"], ["pane.split", undefined]]);
+});
+
+test("Source on a remote tab puts nvim in the preview's place, and an open nvim is left alone", async () => {
+  const t = remoteTab({ shown: [PREVIEW] });
+  assert.deepEqual(await t.onRemote("toggle", ["--state", "open"], t.at), { terminal: "duat/t20", closed_preview: "duat/p6" });
+  assert.deepEqual(t.ran.map(([name, a]) => [name, a.pane, a.direction]), [["pane.split", "duat/p6", "down"], ["pane.close", "duat/p6", undefined]]);
+  const open = remoteTab({ shown: [NVIM] });
+  assert.deepEqual(await open.onRemote("toggle", ["--state", "open"], open.at), { terminal: "duat/t15" });
+  assert.deepEqual([open.ran, open.execs], [[], []]);
+});
+
+test("a preview of a remote tab takes nvim's place, or opens beside the tab", async () => {
+  const t = remoteTab({ shown: [NVIM] });
+  assert.deepEqual(await t.onRemote("app-preview", ["--file", "/w/a.md"], t.at), { preview: true, closed: "duat/t15" });
+  assert.deepEqual(t.ran.map(([name, a]) => [name, a.pane]), [["pane.split", "duat/p5"], ["pane.close", "duat/p5"]]);
+  assert.deepEqual(t.ran[0][1].props, { preview: "/w/a.md", tab: "duat/t1" });
+  const alone = remoteTab();
+  assert.deepEqual(await alone.onRemote("toggle", ["--state", "open", "--preview", "/w/a.md"], alone.at), { preview: true });
+  assert.deepEqual(alone.ran.map(([name, a]) => [name, a.pane]), [["pane.split", "duat/r1"]]);
+});
+
+test("a file opened in a remote tab without nvim: nvim runs and shows first, then herdr-nvim opens it", async () => {
+  const t = remoteTab();
+  assert.equal(await t.onRemote("open", ["--no-focus", "/w/a.js"], t.at), undefined);
+  assert.match(t.execs[1], /^fs /);
+  assert.deepEqual([t.execs[0], t.execs[2]], ["look", "shown"]);
+  const open = remoteTab({ shown: [NVIM] });
+  assert.equal(await open.onRemote("open", ["/w/a.js"], open.at), undefined);
+  assert.deepEqual(open.ran, []);
+  assert.equal(await open.onRemote("app-current", [], open.at), undefined);
+});
+
+test("an old nvim over there restarts, unless it has work", async () => {
+  const daemon = { tab_id: "s1:t1", stale: true, unsaved_buffers: 0, pending_comments: 0 };
+  const clean = remoteTab({ daemons: [daemon] });
+  await clean.onRemote("toggle", ["--state", "open"], clean.at);
+  assert.ok(clean.execs.includes("daemons stop s1:t1"));
+  assert.deepEqual(clean.notices, []);
+  const dirty = remoteTab({ daemons: [{ ...daemon, unsaved_buffers: 1 }] });
+  await dirty.onRemote("toggle", ["--state", "open"], dirty.at);
+  assert.ok(!dirty.execs.some((e) => e.startsWith("daemons")));
+  assert.match(dirty.notices[0].body, /unsaved work/);
+});
+
+test("without Neovim over there the card opens, and no pane", async () => {
+  const t = remoteTab({ nvim: false });
+  assert.equal(await t.onRemote("toggle", ["--state", "open"], t.at), null);
+  assert.deepEqual(t.cards, [{ kind: "nvim", machine: "duat", need: "0.10" }]);
+  assert.deepEqual([t.ran, t.notices], [[], []]);
+});
+
+test("cmd-o makes sure of nvim on a remote tab only", async () => {
+  const t = remoteTab();
+  assert.equal(await t.ensureNvim({ ...t.at, tab: "t1" }), true);
+  assert.deepEqual(t.ran, []);
+  assert.equal(await t.ensureNvim(t.at), true);
+  assert.equal(t.ran[0][0], "pane.split");
+});

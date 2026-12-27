@@ -9,6 +9,7 @@ import { div } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { hc, notify, openOverlay, terminals, theme } from "herdr";
 import { nvim } from "./lib.js";
+import { ensureNvim } from "./remote.js";
 
 // `at`: the tab, as `place()` captured it when the key was pressed.
 // One picker at a time. cmd-o again while one starts does nothing; a picker
@@ -35,6 +36,11 @@ export async function pick(at) {
   const result = JSON.parse(out);
   if (result.empty) {
     notify({ title: "herdr-nvim: nothing to pick", body: result.empty, level: "warning", timeout: 8000 });
+    return;
+  }
+  // On another machine ⏎ can only use an nvim that shows (local patch).
+  if (!(await ensureNvim(at).catch(() => null))) {
+    await hc(["kill", result.terminal]).catch(() => null);
     return;
   }
   openOverlay({

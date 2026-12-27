@@ -11,12 +11,16 @@ When the path Herdr found doesn't exist, the text of the link is tried: first wi
 and column, then whole, as a file name.
 
 Anything it can't open in nvim goes on to the next link handler, and then to Herdr's own
-opener: folders, missing files, binaries and archives, and paths on another machine.
+opener: folders, missing files, and binaries and archives.
+
+In a terminal on another machine the path is a file there, and it opens in that tab's nvim on that
+machine. That machine's Herdr window can be closed. `~/` and `file:` links work there too.
 
 ## Requirements
 
 - herdr-nvim installed on this machine (its wrapper is `mods/herdr-nvim/bin/herdr-nvim` under
-  the app home; the mod calls it to open the file).
+  the app home; the mod calls it to open the file). For links in a terminal on another machine,
+  herdr-nvim on that machine too.
 
 ## Files
 
@@ -27,7 +31,7 @@ opener: folders, missing files, binaries and archives, and paths on another mach
 
 ## Tests
 
-`tests/nvim-links/link.test.cjs` checks the line and column forms, relative paths, the fallbacks, the cases that pass on,
+`tests/nvim-links/link.test.cjs` checks the line and column forms, relative paths, the fallbacks, the cases that pass on, links on another machine,
 and what happens when nvim fails.
 
 ## License

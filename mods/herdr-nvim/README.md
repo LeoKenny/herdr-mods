@@ -12,12 +12,15 @@ and SVG files can be previewed in nvim's place.
 - **Preview** of a markdown, image or SVG file in the tab's nvim's place, and back to the source.
 - **Picker** for cmd-o, and a card that offers to install Neovim when it is missing.
 - **Remote spaces:** a space on another machine runs its nvim there, with that machine's
-  herdr-nvim.
+  herdr-nvim. This window makes the nvim and preview panes itself (`remote.js`), so that machine's
+  Herdr window can be closed.
 
-Limits of remote spaces: opening nvim or a preview pane there goes through that machine's own Herdr
-app, so it has to be open; the tree key inside a remote nvim acts on that machine's window; `o` (open
-in the system's app) is for this computer's files; and a preview reads at most 1 MiB of Markdown or
-5.5 MiB of an image.
+Limits of remote spaces: what is asked from inside a remote nvim or the picker still goes to that
+machine's own window. So the tree key in a remote nvim acts there, an image picked with cmd-o needs
+that window open, and after a pick the keyboard goes back to the pane it was in. cmd-o opens the
+tab's nvim before the picker shows, and it stays open if you press Esc. `o` (open in the system's
+app) is for this computer's files; and a preview reads at most 1 MiB of Markdown or 5.5 MiB of an
+image.
 
 What the tree refreshes, and when:
 
@@ -62,6 +65,7 @@ running keeps the old Lua until its pair is opened again (with unsaved work, unt
 | `tree.js`, `tree-model.js`, `tree-view.js`, `tree-keys.js`, `tree-parts.js` | the file tree: listing, model, view, keys |
 | `sync.js`, `sync-rule.js` | the controller that opens and closes the nvim pane with the panel; the rule is a pure function |
 | `ops.js`, `lib.js` | file operations and the calls to the herdr-nvim binary |
+| `remote.js` | the nvim and preview panes of a tab on another machine, made by this window |
 | `preview.js`, `pick.js`, `dialog.js`, `card.js`, `keys-help.js` | the other roles |
 | `panel.js` | reads, shows and hides the side panel |
 | `mod.json` | the title, focus, and no place of its own |
@@ -71,7 +75,7 @@ running keeps the old Lua until its pair is opened again (with unsaved work, unt
 `tests/herdr-nvim/pure.test.cjs` checks the sync rule (what happens on first look, a tab switch,
 Files opened or closed, nvim closed) and the machine-prefix helpers. `remote.test.cjs` checks that the
 mod and `app/lua` are upstream's plus `services/herdr-nvim/local-changes.patch`, and what remote
-spaces do. `tree.test.cjs` runs the tree with stand-ins for the app, on real folders and git repos:
+spaces do, with the other machine's window closed. `tree.test.cjs` runs the tree with stand-ins for the app, on real folders and git repos:
 refused watches, git marks, a folder the tab gets later, linked folders, names that end in a number.
 `fs.test.cjs` runs the tree's file operations in headless nvim on file names with `$NAME` and on links.
 `local-install.test.cjs` checks `services/herdr-nvim/install.sh`. `app.test.cjs`,

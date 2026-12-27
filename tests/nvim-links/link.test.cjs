@@ -9,12 +9,15 @@ const existing = new Set(["/w/app.ts", "/w/src/app.ts", "/w/photo.png", "/w/read
 let calls = [];
 let notes = [];
 let openCode = 0;
+let ran = [];
 
 const { handleLink } = load(mod("nvim-links", "link.js"), ["handleLink"], {
   appHome: () => "/home/u/.config/herdr-app",
   notify: (n) => notes.push(n),
-  exec: async (program, args) => {
-    calls.push([program, args]);
+  run: (name) => ran.push(name),
+  exec: async (program, args, opts) => {
+    calls.push([program, args, opts?.on ?? null]);
+    if (program === "printenv") return { code: 0, stdout: "/w\n" };
     if (program === "test") return { code: existing.has(args[1]) ? 0 : 1 };
     return { code: openCode, stderr: "boom" };
   },
@@ -29,11 +32,11 @@ beforeEach(() => {
   calls = [];
   notes = [];
   openCode = 0;
+  ran = [];
 });
 
-test("only file links in a local terminal are taken", async () => {
+test("only file links in a tab are taken", async () => {
   assert.equal(await handleLink({ link: { kind: "url", raw: "https://x" }, source }), "pass");
-  assert.equal(await handleLink({ link: file("/w/app.ts"), source: { ...source, machine: "duat" } }), "pass");
   assert.equal(await handleLink({ link: file("/w/app.ts"), source: { cwd: "/w" } }), "pass", "no tab");
 });
 
@@ -138,4 +141,23 @@ test("when nvim fails, the person is told why and the link is still handled", as
   assert.equal(r, "handled");
   assert.equal(notes.length, 1);
   assert.equal(notes[0].level, "error");
+});
+
+test("a link in a remote terminal is looked for there, and opens in its tab's nvim", async () => {
+  const far = { ...source, tab: "duat/t1", space: "duat/s1", machine: "duat" };
+  const forms = {
+    "src/app.ts:3:4": "/w/src/app.ts:3:4",
+    "~/app.ts:42": "/w/app.ts:42",
+    "file:///w/src/app.ts": "/w/src/app.ts",
+    "file://duat/w/log-12%3A30": "/w/log-12:30:1:1",
+  };
+  for (const [raw, target] of Object.entries(forms)) {
+    ran = [];
+    calls = [];
+    assert.equal(await handleLink({ link: file(raw, { path: null }), source: far }), "handled");
+    assert.deepEqual(ran, [`herdr-nvim.open:duat/t1:${encodeURIComponent(target)}`], raw);
+    assert.ok(calls.every(([, , on]) => on === "duat"), raw);
+    assert.equal(opened(), undefined);
+  }
+  assert.equal(await handleLink({ link: file("/w/missing.ts", { path: null }), source: far }), "pass");
 });
