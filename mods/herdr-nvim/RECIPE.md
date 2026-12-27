@@ -22,6 +22,10 @@ Everything that touches nvim goes through `lib.js`: `nvim(command, args, tab)` r
 missing, and the card is opened. A remote tab runs the helper on its own machine (`runBin` with
 `on`), with bare ids, and the ids it answers with get the machine prefix back (`qualifyOut`).
 
+The helper makes a pane through the Herdr window of the machine it runs on, and a remote machine's
+window is usually closed. So for a remote tab `nvim()` asks `remote.js` first: it does the panes of
+`toggle`, `app-preview` and `open` with this window's own commands, and leaves the rest to the helper.
+
 ## What keeps the tree fresh
 
 `tree-view.js` has one loop for each thing that changes, and each ends by itself:
