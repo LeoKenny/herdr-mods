@@ -108,6 +108,8 @@ computer is for the AskUserQuestion dialog."""
 AGREE_QUESTION = "Do you agree with this plan?"
 AGREE_ANSWER = "I agree"
 
+PICTURE = "  kanban image add FILE         if a picture shows the result: the user sees it on the card\n"
+
 NEXT = {
     "ideas": f"""\
 This is still an idea. Discuss it with the user and write on the card what you decide together.
@@ -127,7 +129,7 @@ Work on it now.
   kanban step done N            as you finish each step
   kanban edit --branch B --target T --worktree DIR   if the work is in git: its branch, the branch it
                                 merges into, and the folder of its worktree
-  kanban edit --full            if the work needs a built-in skill, a connector, artifacts or Chrome that you
+{PICTURE}  kanban edit --full            if the work needs a built-in skill, a connector, artifacts or Chrome that you
                                 don't have; then ask the user to close this session and resume it on the card
 {ASK}
 When everything is finished and checked, say what you did and where to look.""",
@@ -403,6 +405,10 @@ class Store:
             raise Refused("bad-space", f"not a space id of this machine: {space!r}")
         return os.path.join(self.folder, space + ".json")
 
+    def images(self, space, card_id):
+        """The folder with the images of a card."""
+        return os.path.join(os.path.dirname(self.folder), "images", space, str(card_id))
+
     @contextlib.contextmanager
     def lock(self):
         """Every change happens inside this, so two writers never overwrite each other."""
@@ -491,6 +497,11 @@ class Store:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp)
             raise
+        now_there = {c["id"]: c for c in board["cards"]}
+        for c in before["cards"]:
+            after = now_there.get(c["id"])
+            if c.get("images") and (after is None or after.get("images") != c["images"]):
+                sweep_images(self.images(board["space"]["id"], c["id"]), after and {i["file"] for i in after.get("images") or []})
         self.deleted += [(board["space"]["id"], c["id"]) for c in before["cards"] if c.get("secure") and c["id"] not in there]
         self.finished += [(board["space"]["id"], *card) for card in finished_now]
         if self.launches and is_due(board):
@@ -600,6 +611,7 @@ def add_card(board, by, title, description="", column="ideas", project=None, fro
         "choice": None,   # { model, effort, why }: what the session that does the work starts with
         "full": False,    # its sessions start with everything, and not LEAN
         "secure": False,  # its sessions run in Docker, on copies: see secure/secure.py
+        "images": [],     # its pictures, { file, by, added }: see "Images of a card"
         "folders": [],    # what a secure card copies besides its project
         "copies": None,   # where its copies are, until Accept has brought the work back
         "redo": None,     # why an accepted secure card is back in Executing
@@ -619,6 +631,98 @@ def add_card(board, by, title, description="", column="ideas", project=None, fro
     board["next"] += 1
     board["cards"].append(card)
     return card
+
+
+# --- Images of a card ----------------------------------------------------------------------------
+#
+# A card has copies of them, in data/kanban/images/<space>/<card>, so they stay when the originals go. A file never
+# changes: its name has a random part. Store.save() deletes the files that a card doesn't have any more.
+
+LARGEST = 20 << 20  # bytes of one image
+KINDS = (("png", rb"\x89PNG\r\n\x1a\n"), ("jpg", rb"\xff\xd8\xff"), ("gif", rb"GIF8[79]a"), ("webp", rb"(?s)RIFF....WEBP"))
+
+
+def image_path(space, card_id, file=""):
+    """Where an image is for who asks: the container of a secure card has the folder of its card in a place of its own."""
+    if os.environ.get("KANBAN_CARD") == f"{space}:{card_id}":
+        return os.path.join("/kanban/images", file)
+    return os.path.join(Store(boards_folder()).images(space, card_id), file)
+
+
+def read_image(path):
+    """An image file as (name for its copy, contents)."""
+    path = os.path.abspath(os.path.expanduser(path))
+    if not os.path.isfile(path):
+        raise Refused("no-file", f"there is no file {path} on this machine")
+    try:
+        with open(path, "rb") as f:
+            return image_of(os.path.basename(path), f.read(LARGEST + 1))
+    except OSError as e:
+        raise Refused("no-file", f"{path} can't be read: {e.strerror}")
+
+
+def image_of(name, data):
+    kind = next((kind for kind, start in KINDS if re.match(start, data)), None)
+    if not kind:
+        raise Refused("not-an-image", f"{name} isn't a PNG, JPEG, GIF or WebP image")
+    if len(data) > LARGEST:
+        raise Refused("too-large", f"{name} is larger than {LARGEST >> 20} MB")
+    stem = re.sub(r"[^A-Za-z0-9_-]+", "-", os.path.splitext(name)[0]).strip("-")[:40] or "image"
+    return f"{stem}-{os.urandom(4).hex()}.{kind}", data
+
+
+def images_given(args):
+    """The images that a command names, read before a board is locked."""
+    files, name = getattr(args, "image", None) or [], getattr(args, "stdin", None)
+    if (files or name) and os.environ.get("KANBAN_CARD"):
+        raise Refused("secure", "a session in a container can't attach images: the board would read them outside it")
+    return [read_image(f) for f in files] + ([image_of(name, sys.stdin.buffer.read(LARGEST + 1))] if name else [])
+
+
+def add_images(store, board, card, by, images):
+    folder = store.images(board["space"]["id"], card["id"])
+    for file, data in images:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        with open(os.path.join(folder, file), "xb") as f:
+            f.write(data)
+        card["images"] = [*(card.get("images") or []), {"file": file, "by": by, "added": now()}]
+
+
+def image_at(card, value):
+    """An image of a card, by its number or its file name."""
+    images = card.get("images") or []
+    found = [x for i, x in enumerate(images, 1) if value in (str(i), x["file"])]
+    if not found:
+        raise Refused("no-image", f"card #{card['id']} has no image {value}")
+    return found[0]
+
+
+def change_images(store, board, card, args, by, given, own=False):
+    if args.do == "add":
+        if not given:
+            raise Refused("empty", "name an image file")
+        return add_images(store, board, card, by, given)
+    gone = [image_at(card, v) for v in args.n]
+    if own and any(x["by"] != "agent" for x in gone):
+        raise Refused("not-yours", "you can remove only images that an agent added; the others are the user's")
+    card["images"] = [x for x in card["images"] if x not in gone]
+
+
+def images_lines(board, card):
+    images = card.get("images") or []
+    return [f"Images ({len(images)}), to look at with the Read tool:"] * bool(images) + [
+        f"  {i} {image_path(board['space']['id'], card['id'], x['file'])}" for i, x in enumerate(images, 1)]
+
+
+def sweep_images(folder, keep):
+    """Deletes the files that a card has no more, or with `keep` None all of a deleted card. The folder of a card
+    that is still there stays, also empty: a container can have it."""
+    if keep is None:
+        return shutil.rmtree(folder, ignore_errors=True)
+    for name in names(folder):
+        if name not in keep:
+            with contextlib.suppress(OSError):
+                os.unlink(os.path.join(folder, name))
 
 
 def branch_arg(value, what):
@@ -1361,6 +1465,8 @@ SETUP_FLAGS = {"model": "--model", "effort": "--effort", "mode": "--permission-m
 # user's own skills stay. A card with `full` has everything. The mod has the same: LEAN in board.js.
 LEAN = ["--settings=" + json.dumps({"disableBundledSkills": True, "syncClaudeAiSkills": False, "syncClaudeAiPlugins": False,
                                     "disableClaudeAiConnectors": True, "enableArtifact": False}, separators=(",", ":")), "--no-chrome"]
+# What a card's session does without asking: its command, and looking at the images of cards.
+ALLOWED = "--allowedTools=Bash(kanban),Bash(kanban *),Read(~/.config/herdr-app/data/kanban/images/**)"
 START_LASTS = 180  # seconds; a start that takes longer was cut off
 
 
@@ -2333,11 +2439,12 @@ def set_agent(store, space, args):
 AGENT_NEXT = f"""\
 You are the Kanban agent of this board: do with it what the user asks you in this chat. You have no card.
   kanban board show N                     one card: description, steps, notes
-  kanban board add TITLE [--desc D] [--column ideas|tasks] [--project DIR]
+  kanban board add TITLE [--desc D] [--column ideas|tasks] [--project DIR] [--image FILE]
   kanban board edit N [--title T] [--desc D | --append TEXT | --replace OLD NEW] [--project DIR]
   kanban board edit N [--model M] [--effort E] [--why REASON]    what its work runs on
   kanban board edit N --full|--lean       its sessions start with or without built-in skills, connectors, artifacts, Chrome
   kanban board step N add TEXT... [--at M]     also: done|undo M..., edit M TEXT, move M TO, rm M, set TEXT...
+  kanban board image N add FILE...        attaches images; also: rm M...
   kanban board move N COLUMN [--before ID | --top] [--note WHY]     also to another place in its column
   kanban board needs N add M... [--review]   N waits until M is Done, or with --review already in Review; also: rm M...
   kanban board plan N                     opens a session that plans it with the user
@@ -2507,6 +2614,8 @@ def render(card, board=None):
         lines += issue_lines(card, board)
     if card["description"]:
         lines += ["", card["description"]]
+    if board and card.get("images"):
+        lines += ["", *images_lines(board, card)]
     steps = card["checklist"]
     if steps:
         lines += ["", f"Steps ({sum(s['done'] for s in steps)}/{len(steps)})"]
@@ -2573,6 +2682,7 @@ def agent_command(store, args):
         text = session_text(session_arg(args.session or this_session()), args.page)
         return {"text": text}, text
 
+    images = images_given(args)
     with my_card(store) as (board, card, helper):
         helpers_may(helper, args)
         if command == "edit":
@@ -2584,6 +2694,9 @@ def agent_command(store, args):
             steps = card["checklist"]
             message = "\n".join([f"Steps ({sum(s['done'] for s in steps)}/{len(steps)})"]
                                 + [f"  {i} [{'x' if s['done'] else ' '}] {shorten(s['text'], 60)}" for i, s in enumerate(steps, 1)])
+        elif command == "image":
+            change_images(store, board, card, args, "agent", images, own=True)
+            message = "\n".join(images_lines(board, card)) or f"Card #{card['id']} has no images."
         elif command == "needs":
             change_needs(board, card, args)
             message = "\n".join(needs_lines(board, card)) or f"Card #{card['id']} depends on no card."
@@ -2634,9 +2747,11 @@ def file_idea(store, args):
     session, space, found = session_arg(args.session or this_session()), ideas_space(store), card_here(store)
     card = found[1] if found else None
     project = args.project or (card["project"] if card else project_here())
+    images = images_given(args)
     with store.edit(space) as board:
         new = add_card(board, "agent", args.title, args.desc, project=project,
                        from_card=card["id"] if card else None, from_session=session)
+        add_images(store, board, new, "agent", images)
     return new
 
 
@@ -2758,6 +2873,8 @@ def session_text(session, page):
 def told_next(board, card, helper=False):
     """next_text(), and for a card that was planned in its issue how to ask there."""
     text = next_text(card, helper)
+    if card.get("secure"):  # its container can't attach any
+        text = text.replace(PICTURE, "")
     if not helper and card["column"] in ("executing", "stuck") and not card.get("queued") and talk_of(board, card):
         text = text.replace(ASK, ASK_THERE.format(who=deciders(link_of(board, card["issue"]["repo"]))))
     return text
@@ -3448,7 +3565,7 @@ def run_in_space(space, folder, argv, stay=True):
 
 def open_session(store, space, card_id, session, folder, setup, task, resume=False, worktree=None, look=False, full=False):
     """Opens Claude for a card in a new tab, and waits until it is there."""
-    claude = ["claude", "--resume" if resume else "--session-id", session, "--allowedTools=Bash(kanban),Bash(kanban *)",
+    claude = ["claude", "--resume" if resume else "--session-id", session, ALLOWED,
               *[f"{flag}={setup[k]}" for k, flag in SETUP_FLAGS.items() if setup.get(k)],
               *([] if full else LEAN), *(["--disallowedTools=Edit,Write,NotebookEdit"] if look else []),
               *([f"--worktree={worktree}"] if worktree and not resume else []), task]
@@ -5386,7 +5503,7 @@ def board_command(store, args):
 
 # What the Kanban agent uses; the rest of `kanban board` is for the user and for Herdr.
 AGENT_ACTIONS = ("ls", "show", "sessions", "add", "edit", "step", "move", "plan", "start", "just-do", "resume", "accept",
-                 "needs", "unlink", "main", "rm", "github", "changes")
+                 "needs", "image", "unlink", "main", "rm", "github", "changes")
 
 
 def kanban_agent_command(store, args, space):
@@ -5473,6 +5590,12 @@ def on_board(store, args, space, by):
             with store.accepting():
                 hold_accept(store.load(space), card)
                 return (card := secure().accept(store, space, args.id, by)), render(card)
+    if action == "image" and args.do == "cat":
+        with open(os.path.join(store.images(space, args.id), image_at(find(store.load(space), args.id), args.n)["file"]), "rb") as f:
+            shutil.copyfileobj(f, sys.stdout.buffer)
+        sys.stdout.buffer.flush()
+        sys.exit(0)
+    images = images_given(args)
     why = merge_first(store, space, args.id, args.mode) if action == "accept" else None
     with store.edit(space) as board:
         for key, value in (("name", args.name), ("folder", args.folder)):
@@ -5480,6 +5603,7 @@ def on_board(store, args, space, by):
                 board["space"][key] = value
         if action == "add":
             card = add_card(board, by, args.title, args.desc, args.column, args.project)
+            add_images(store, board, card, by, images)
             return card, f"Added #{card['id']} to {card['column'].capitalize()}: {card['title']}"
         card = find(board, args.id)
         if action == "edit":
@@ -5494,6 +5618,8 @@ def on_board(store, args, space, by):
                       read_quick(args.setup) if args.quick else None, args.hold)
         elif action == "needs":
             change_needs(board, card, args)
+        elif action == "image":
+            change_images(store, board, card, args, by, images)
         elif action == "step":
             change_steps(card, args)
         elif action == "accept":
@@ -5595,6 +5721,18 @@ def add_step_commands(p):
     json_after(steps)
 
 
+def add_image_commands(p, board=False):
+    images = p.add_subparsers(dest="do", metavar="add|rm", required=True)
+    i = images.add_parser("add", help="attach copies of image files: PNG, JPEG, GIF or WebP")
+    i.add_argument("image", nargs="*", metavar="FILE")
+    if board:
+        i.add_argument("--stdin", metavar="NAME", help="for Herdr: one more, from standard input")
+    images.add_parser("rm", help="remove images").add_argument("n", nargs="+", metavar="N", help="its number or file name")
+    if board:
+        images.add_parser("cat", help="for Herdr: the file itself").add_argument("n", metavar="N")
+    json_after(images)
+
+
 def add_needs_commands(p):
     needs = p.add_subparsers(dest="needs", metavar="add|rm")
     n = needs.add_parser("add", help="wait for these cards, or change when they count as finished")
@@ -5623,11 +5761,13 @@ def parser():
     add_edit_options(commands.add_parser("edit"))
     add_step_commands(commands.add_parser("step"))
     add_needs_commands(commands.add_parser("needs"))
+    add_image_commands(commands.add_parser("image"))
     p = commands.add_parser("idea")
     p.add_argument("title")
     p.add_argument("desc", nargs="?", default="")
     p.add_argument("--project", metavar="DIR", help="default: the card's, else this folder's repository")
     p.add_argument("--session", metavar="ID", help="the Claude session it comes from (default: this one)")
+    p.add_argument("--image", metavar="FILE", action="append", help="an image to attach")
     commands.add_parser("ideas")
     p = commands.add_parser("session-text")
     p.add_argument("page", nargs="?", type=int, default=1)
@@ -5646,6 +5786,7 @@ def parser():
     p.add_argument("--desc", default="")
     p.add_argument("--column", choices=COLUMNS, default="ideas")
     p.add_argument("--project", metavar="DIR")
+    p.add_argument("--image", metavar="FILE", action="append", help="an image to attach")
 
     def on_card(name, text):
         p = actions.add_parser(name, help=text)
@@ -5685,6 +5826,7 @@ def parser():
     p.add_argument("--undo", action="store_true", help="it takes back the move before it: an Undo, or a start that failed")
     add_step_commands(on_card("step", "change the checklist"))
     add_needs_commands(on_card("needs", "the cards it waits for"))
+    add_image_commands(on_card("image", "its images"), board=True)
     on_card("now", "start a queued card without waiting any longer")
     on_card("release", "for Herdr: a card moved with --hold goes on")
     on_card("worktree", "for Herdr: the git worktree of a new work session, made here when it starts from another card's branch")

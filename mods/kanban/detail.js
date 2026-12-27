@@ -8,6 +8,7 @@ import { needsPart } from "./needs.js";
 import { issuePart } from "./github.js";
 import { securePart, secureButton } from "./secure.js";
 import { setupChip, runningList } from "./start.js";
+import { imagesPart } from "./images.js";
 import { setupOf } from "./session.js";
 import { icon, iconButton, button, bar, field, tint } from "./ui.js";
 
@@ -22,6 +23,7 @@ const box = (t, color, title, id, text) =>
 export function detail(view, t, card, width) {
   const color = COLUMNS.find((c) => c.id === card.column).color(t);
   return v_flex().id("kb-detail").w(width).flex_none().h_full().min_h(0).border_l_1().border_color(t.border).bg(t.surface)
+    .on_drop(({ paths }, cx) => view.dropImages(card.id, paths, cx))
     .child(
       h_flex().flex_none().h(44).pl(16).pr(10).gap(8).items_center().border_b_1().border_color(t.border)
         .child(div().font_semibold().text_color(t.dim).child(`#${card.id}`))
@@ -59,6 +61,7 @@ export function detail(view, t, card, width) {
         .when(!!fromLine(card), (el) => el.child(origin(t, card)))
         .when(!!card.work, (el) => el.child(git(t, card)))
         .child(description(view, t, card))
+        .child(imagesPart(view, t, card))
         .child(steps(view, t, card, color))
         .child(history(t, card)),
     );

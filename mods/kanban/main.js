@@ -25,6 +25,7 @@ import { sessionsDialog, loadSessions, rowState, eraseTicked } from "./sessions.
 import { activeSpace, activeTab, boardPane, cameFrom, wanted, keepFirst, toggleBoard } from "./tabs.js";
 import { serveRequests, lookAgain } from "./requests.js";
 import { checkIssues, openGitHub, closeGitHub, githubDialog } from "./github.js";
+import { attach, newBatch, pasteInto, dropInto, dropBatch, fetchShown, viewer, thumbs } from "./images.js";
 import { chatHere, toggleChat, keepWidth, endHidden } from "./chat.js";
 import { Counter, WaitingList, recount } from "./waiting.js";
 
@@ -85,6 +86,9 @@ export default class Kanban extends View {
     this.soon = [];       // { id, back, until }: cards whose session is about to be told to work
     this.drag = null;     // { id, x, y, live, at, over }: a pressed or dragged card
     this.dragged = false; // the press that just ended was a drag, not a click
+    this.viewing = null;  // { src, name }: the image that is shown large
+    this.attaching = new Map(); // card id -> how many images are on their way to it
+    this.fetched = new Map(); // images of another machine's cards: where the copy is -> "loading", "ready" or "failed"
     this.deleting = false;
     this.allDone = false;
     this.states = "";     // of the cards' sessions, as last drawn
@@ -105,6 +109,7 @@ export default class Kanban extends View {
     this.needSearch.on("change", (_e, cx) => cx.notify());
     this.newStep = InputState.new({ placeholder: "Add a step" });
     this.newStep.on("submit", (_e, cx) => this.addStep(cx));
+    this.newStep.on("paste_other", (_e, cx) => this.pasteImage(this.openId, cx));
     this.handle.focus();
     if (checking()) return;
     this.follow(cx);
@@ -156,7 +161,7 @@ export default class Kanban extends View {
       if (this.space) this.openCard(null, cx);
       for (const s of this.soon.splice(0)) this.putBack(s, cx); // nobody would start it any more
       this.stopAdding();
-      this.note = this.drag = this.ask = this.sessionsDlg = null;
+      this.note = this.drag = this.ask = this.sessionsDlg = this.viewing = null;
       if (this.github) closeGitHub(this, cx);
       this.space = space;
       this.board = this.error = null;
@@ -168,6 +173,7 @@ export default class Kanban extends View {
     this.startDue(cx);
     checkIssues(this, cx);
     this.nameTabs(space);
+    if (shown) fetchShown(this, cx);
     if (this.board && wanted.has(space?.id)) this.openWanted(space, cx);
     // "Starting" ends with time, not with something Herdr would redraw for.
     const states = shown && this.board ? this.board.cards.map((c) => [this.sessionState(c), this.chatState(c), ...(c.helpers ?? []).map((h) => this.linkState(h)), ...pastSessions(c).map((s) => this.linkState(this.pastLink(c, s)))]).join() + this.chat().state : this.states;
@@ -218,7 +224,7 @@ export default class Kanban extends View {
     return this.board?.cards.find((c) => c.id === id) ?? null;
   }
 
-  // Runs a change, one after the other. `edit` shows it at once: it gets the card with `id` and
+  // Runs a change, one after the other: the arguments of the command, or a function that does it. `edit` shows it at once: it gets the card with `id` and
   // returns the changed one, or without an `id` all the cards. `failed` runs if it wasn't saved, `saved`
   // gets the command's answer.
   change(command, cx, edit, id, failed, saved) {
@@ -233,7 +239,7 @@ export default class Kanban extends View {
     this.queue = (async () => {
       await before;
       let answer = null;
-      try { answer = await change(space, command); } catch (e) {
+      try { answer = await (typeof command === "function" ? command(space) : change(space, command)); } catch (e) {
         if (failed?.(e) !== SHOWN) notify({ title: "Kanban", body: e?.message ?? String(e), level: "error" });
       }
       this.pending--;
@@ -589,35 +595,66 @@ export default class Kanban extends View {
     this.finishEdit(cx);
     this.stopAdding();
     const state = InputState.new({ placeholder: column === "ideas" ? "What is the idea?" : "What needs to be done?" });
+    // Adds the card with its images. The field stays open for the next one, and gets all of it back if that failed.
+    const add = (title, column, cx, saved) => {
+      const adding = this.adding, batch = adding.batch;
+      state.set_value("");
+      adding.batch = newBatch();
+      const command = args.add(title, column);
+      this.change(batch.used ? async (space) => attach(space, await change(space, command), batch) : command, cx, null, null, () => {
+        if (this.adding !== adding || state.value() || adding.batch.used) return dropBatch(batch);
+        state.set_value(title);
+        adding.batch = batch;
+      }, saved);
+    };
     state.on("submit", (_e, cx) => {
       const title = state.value().trim();
-      if (!title) return;
-      state.set_value(""); // stays open for the next one
-      this.change(args.add(title, column), cx, null, null, () => {
-        if (this.adding?.state === state && !state.value()) state.set_value(title);
-      });
+      if (title) add(title, column, cx);
     });
+    state.on("paste_other", (_e, cx) => pasteInto(this.adding.batch, cx));
     // The button in the field of a new idea: the card is made and started at once.
     const quick = (cx) => {
       const title = state.value().trim();
       if (!title) return state.focus();
-      state.set_value("");
-      this.change(args.add(title, "ideas"), cx, null, null, () => {
-        if (this.adding?.state === state && !state.value()) state.set_value(title);
-      }, (card, cx) => {
+      add(title, "ideas", cx, (card, cx) => {
         if (!this.card(card.id)) this.board = { ...this.board, cards: [...this.board.cards, card] };
         this.justDo(card.id, cx);
       });
       state.focus();
     };
-    this.adding = { column, state, quick };
+    this.adding = { column, state, quick, batch: newBatch() };
     state.focus();
     cx.notify();
   }
 
   stopAdding() {
     this.adding?.state.release();
+    if (this.adding) dropBatch(this.adding.batch);
     this.adding = null;
+  }
+
+  // Images for a card: the clipboard's, or files.
+  pasteImage(id, cx) {
+    this.giveImages(id, cx, (batch) => pasteInto(batch, cx));
+  }
+
+  dropImages(id, paths, cx) {
+    this.giveImages(id, cx, (batch) => dropInto(batch, paths, cx));
+  }
+
+  giveImages(id, cx, take) {
+    const card = this.card(id);
+    if (!card) return;
+    const batch = newBatch(), count = (n) => this.attaching.set(id, (this.attaching.get(id) ?? 0) + n);
+    take(batch);
+    count(1);
+    this.change(async (space) => {
+      try { return await attach(space, card, batch); } finally { count(-1); }
+    }, cx);
+  }
+
+  removeImage(card, file, cx) {
+    this.change(args.removeImage(card.id, file), cx, (c) => ({ ...c, images: c.images.filter((x) => x.file !== file) }), card.id);
   }
 
   openCard(id, cx, focus = true) {
@@ -633,7 +670,7 @@ export default class Kanban extends View {
   // ------------------------------------------------------------------------ editing in the panel
 
   typing() {
-    return !!(this.needing || this.edit || this.adding || this.note || this.ask || this.setup || this.github || this.accepting || this.sessionsDlg);
+    return !!(this.needing || this.edit || this.adding || this.note || this.ask || this.setup || this.github || this.accepting || this.sessionsDlg || this.viewing);
   }
 
   editing(key) {
@@ -645,6 +682,7 @@ export default class Kanban extends View {
     const state = long ? textArea({ value }, [5, 18], (cx, text) => this.finishEdit(cx, text)) : InputState.new({ value });
     if (!long) state.on("submit", (_e, cx) => this.finishEdit(cx));
     this.edit = { key, state, from: value, id: this.openId };
+    state.on("paste_other", (_e, cx) => this.pasteImage(this.edit?.id, cx));
     state.focus();
     cx.notify();
   }
@@ -735,6 +773,7 @@ export default class Kanban extends View {
   key(e, cx) {
     if (e.key === "escape") {
       if (this.drag) this.drag = null;
+      else if (this.viewing) this.viewing = null;
       else if (this.sessionsDlg) { this.sessionsDlg = null; this.handle.focus(); }
       else if (this.setup || this.ask || this.accepting) this.closeDialog(cx);
       else if (this.github) closeGitHub(this, cx);
@@ -749,6 +788,8 @@ export default class Kanban extends View {
       this.startAdding("ideas", cx);
     } else if (this.handle.is_focused() && !this.typing() && e.keystroke === "/") {
       this.search.focus();
+    } else if (this.handle.is_focused() && !this.typing() && this.openId != null && /^(ctrl|cmd)-v$/.test(e.keystroke) && !cx.read_from_clipboard()) {
+      this.pasteImage(this.openId, cx);
     } else return;
     cx.stop_propagation();
     cx.notify();
@@ -782,7 +823,8 @@ export default class Kanban extends View {
       .when(!!this.accepting, (el) => el.child(this.acceptDialog(t)))
       .when(this.setup, (el) => el.child(setupDialog(this, t)))
       .when(!!this.github, (el) => el.child(githubDialog(this, t)))
-      .when(!!this.sessionsDlg, (el) => el.child(sessionsDialog(this, t)));
+      .when(!!this.sessionsDlg, (el) => el.child(sessionsDialog(this, t)))
+      .when(!!this.viewing, (el) => el.child(viewer(this, t)));
   }
 
   // In a narrow board the buttons have only their icons.
@@ -860,8 +902,9 @@ export default class Kanban extends View {
       .child(
         v_flex().id(`kb-list-${column.id}`).flex_1().min_h(0).overflow_y_scroll().p(8)
           .when(adding, (el) => el.child(
-            v_flex().mb(8).gap(6).flex_none()
+            v_flex().id("kb-adding").mb(8).gap(6).flex_none().on_drop(({ paths }, cx) => dropInto(this.adding?.batch, paths, cx))
               .child(field(t).h(34).border_color(t.accent).child(Input.new(this.adding.state).flex_1().h_full()))
+              .children(thumbs(this, t, this.adding.batch))
               .when(column.id === "ideas", (el) => el.child(h_flex().justify_end().child(button(t, { id: "kb-add-quick", label: "Just do it", name: "bolt", color: t.working,
                 tip: "Add it, and let Claude do it at once, up to Review", run: (cx) => this.adding?.quick(cx) }))))))
           .children(cards.map((c) => this.slot(t, c, cards, color, over)))
@@ -904,6 +947,7 @@ export default class Kanban extends View {
           .when(!!card.project, (el) => el.child(div().flex_1().min_w(0).truncate().child(folderName(card.project))))
           .when(card.createdBy !== "you" && !card.issue, (el) => el.child(div().flex_none().child("by an agent")))
           .when(!card.project, (el) => el.child(div().flex_1()))
+          .when(card.images?.length > 0, (el) => el.child(h_flex().flex_none().gap(3).items_center().child(icon("image", 12, t.dim)).child(String(card.images.length))))
           .children(secureMark(this, t, card))
           .when(canQuick(card, session, this.board.github?.links), (el) => el.child(
             iconButton(t, { id: `kb-quick-${card.id}`, name: "bolt", size: 13, tip: "Just do it: Claude looks into it and does it, up to Review", run: (cx) => this.justDo(card.id, cx) })))

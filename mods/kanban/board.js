@@ -116,6 +116,9 @@ const words = (text) => `${text} `;
 
 export const args = {
   add: (title, column) => ["add", `--column=${column}`, "--", words(title)],
+  addImage: (id, path) => ["image", String(id), "add", path],
+  sendImage: (id, name) => ["image", String(id), "add", `--stdin=${name}`], // from standard input, to another machine
+  removeImage: (id, file) => ["image", String(id), "rm", file],
   // `start`: how a card enters Executing, { queue, now, mine, quick, hold, setup }.
   move: (id, column, before, note, undo = false, start = {}) =>
     ["move", String(id), column, ...(before != null ? [`--before=${before}`] : []), ...(note?.trim() ? [`--note=${words(note)}`] : []),
@@ -342,9 +345,9 @@ export const LEAN = ["--settings=" + JSON.stringify({ disableBundledSkills: true
   disableClaudeAiConnectors: true, enableArtifact: false }), "--no-chrome"];
 
 // `claude` for a card: a new conversation with a known id, or the one it had. Only the card's own
-// command is allowed without asking.
+// command and looking at the images of cards are allowed without asking.
 export const claudeArgv = ({ session, resume, setup, worktree, look, full }) => [
-  "claude", resume ? "--resume" : "--session-id", session, "--allowedTools=Bash(kanban),Bash(kanban *)",
+  "claude", resume ? "--resume" : "--session-id", session, "--allowedTools=Bash(kanban),Bash(kanban *),Read(~/.config/herdr-app/data/kanban/images/**)",
   ...SETUP.flatMap(({ key, flag }) => (setup[key] ? [`${flag}=${setup[key]}`] : [])),
   ...(full ? [] : LEAN),
   ...(look ? ["--disallowedTools=Edit,Write,NotebookEdit"] : []),
