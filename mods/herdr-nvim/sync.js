@@ -28,6 +28,8 @@
 // open the pair if needed, then hand the tree the keyboard (`pane.go` right
 // from the tab's nvim pane, once the tree has been laid out); and
 // `herdr-nvim.toggle` (the tree key in nvim): that, or hide a tree that shows;
+// `herdr-nvim.open:<tab>:<file>[:line[:col]]` (a link clicked in a remote
+// tab, nvim-links): the file in that tab's nvim;
 // and `herdr-nvim.welcome`: the welcome card again (its keys).
 //
 // Each action makes the other side agree, so the next look finds nothing to
@@ -84,9 +86,10 @@ export class Sync {
         // window's), never for one the person has left meanwhile. A swap
         // names its tab and may be for any (`open --tab` of an image).
         const [verb, tab] = command.split(":");
-        if (tab && verb !== "swap" && focused()?.tab !== tab) continue;
+        if (tab && verb !== "swap" && verb !== "open" && focused()?.tab !== tab) continue;
         if (verb === "pick") pick(place());
         else if (verb === "swap") await this.startSwap(tab, decodeURIComponent(command.split(":").slice(2).join(":")), cx);
+        else if (verb === "open") await this.startOpen(tab, decodeURIComponent(command.split(":").slice(2).join(":")), cx);
         else if (verb === "reveal") await this.reveal(cx);
         else if (verb === "toggle") await this.toggleTree(cx);
         else if (verb === "files") this.filesNvimOnly(cx);
@@ -248,6 +251,29 @@ export class Sync {
         }
         if (made) this.expect(tab, made);
       }
+    } finally {
+      this.busy = false;
+      cx.notify();
+    }
+  }
+
+  // `herdr-nvim.open:<tab>:<file>[:line[:col]]` (local patch): the file in
+  // that tab's nvim, opened if it isn't, with the keyboard.
+  async startOpen(tab, target, cx) {
+    for (const until = Date.now() + WAIT_MS; this.busy && Date.now() < until; ) await cx.sleep(100);
+    const space = spaces().find((s) => s.tabs.some((t) => t.id === tab))?.id;
+    if (this.busy || !space) {
+      notify({ title: "herdr-nvim", body: this.busy ? "Still busy with the last action; try the link again." : `No tab ${tab} for ${target}.`, level: "warning" });
+      return;
+    }
+    this.busy = true;
+    try {
+      const out = await nvim("open", ["--no-focus", target], { space, tab, terminal: null, cwd: null });
+      let made = null;
+      try { made = out && JSON.parse(out); } catch {}
+      if (!made?.terminal) return;
+      this.expect(tab, made);
+      run("pane.focus", { terminal: made.terminal });
     } finally {
       this.busy = false;
       cx.notify();
