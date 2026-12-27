@@ -4,10 +4,8 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { COLUMNS, args, columnName, needsOf, canNeed, holdsUp, waitText, finishedFor } from "./board.js";
-import { icon, iconButton, button, field } from "./ui.js";
+import { icon, iconButton, button, field, label, small } from "./ui.js";
 
-const label = (t, text) => div().text_size(11).font_semibold().text_color(t.dim).child(text);
-const small = (t, text, color = t.dim) => div().text_size(11).text_color(color).whitespace_normal().child(text);
 const colorOf = (t, card) => COLUMNS.find((c) => c.id === card.column).color(t);
 
 // A card's number and title; a click opens it.

@@ -113,6 +113,28 @@ class Records(unittest.TestCase):
             self.off.delete(A)
         self.assertEqual(self.records("closed"), [])
 
+    def test_delete_leaves_the_other_sessions_files_and_prompts(self):
+        self.transcript(A)
+        self.transcript(B)
+        claude = os.path.join(self.home, ".claude")
+        for sid in (A, B):
+            os.makedirs(os.path.join(claude, "file-history", sid))
+            os.makedirs(os.path.join(claude, "projects", "-w", sid))
+        history = os.path.join(claude, "history.jsonl")
+        line = lambda sid, text: json.dumps({"display": text, "sessionId": sid}, separators=(",", ":")) + "\n"
+        # B's second prompt names A's id, and one line isn't JSON: neither is A's.
+        others = [line(B, "one"), line(B, f"look at {A}"), "not json\n"]
+        with open(history, "w") as f:
+            f.write(others[0] + line(A, "mine") + others[1] + line(A, "mine too") + others[2])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.off.delete(A)
+        self.assertEqual(json.loads(out.getvalue())["history_lines"], 2)
+        with open(history) as f:
+            self.assertEqual(f.read(), "".join(others))
+        self.assertEqual(sorted(os.listdir(os.path.join(claude, "projects", "-w"))), [B, B + ".jsonl"])
+        self.assertEqual(os.listdir(os.path.join(claude, "file-history")), [B])
+
     def test_close_keeps_the_session_as_closed_in_its_space(self):
         self.transcript(A)
         self.track("start", A, "t1", "sp9")

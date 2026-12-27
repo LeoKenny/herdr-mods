@@ -615,7 +615,7 @@ Boards are in `~/.config/herdr-app/data/kanban/boards/<space id>.json`, on the m
 
 ## Tests
 
-`tests/kanban/board.test.cjs` (the logic), `tests/kanban/edit.test.cjs` (what is typed on the board and what a session's row says), `tests/kanban/test_kanban.py` (the command),
+`tests/kanban/board.test.cjs` (the logic), `tests/kanban/edit.test.cjs` (what is typed on the board and what a session's row says), `tests/kanban/test_kanban.py` (the command), `tests/kanban/test_phone.py` (the board on the phone),
 `tests/kanban/test_images.py` and `tests/kanban/images.test.cjs` (images, also of a board on another machine, with a stand-in for `hc`),
 `tests/kanban/test_accept.py` (Accept, what it merges by itself, and the hook's answer, in temporary git repositories with a bare
 folder as origin), `tests/kanban/test_sessions.py` (the sessions of a card and erasing them, in a temporary

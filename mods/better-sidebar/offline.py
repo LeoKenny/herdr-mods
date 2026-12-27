@@ -26,6 +26,7 @@ PROJECTS = os.path.join(CLAUDE, "projects")
 RECORDS = os.path.join(HOME, ".local/state/claude-restore/sessions")
 CLOSED = os.path.join(HOME, ".local/state/claude-restore/closed")
 CACHE = os.path.join(HOME, ".cache/claude-offline/meta.json")
+HC = shutil.which("hc") or os.path.join(HOME, ".local/bin/hc")
 # Where Claude Code keeps per-session scratch output (overridable for tests).
 TMPROOT = os.environ.get("CLAUDE_OFFLINE_TMP") or f"/tmp/claude-{os.getuid()}"
 SHELLS = {"zsh", "bash", "fish", "sh", "dash"}
@@ -49,9 +50,8 @@ def drop_record(path):
 
 
 def hc_get(term, timeout=10):
-    exe = shutil.which("hc") or os.path.join(HOME, ".local/bin/hc")
     try:
-        r = subprocess.run([exe, "get", term, "--json"], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run([HC, "get", term, "--json"], capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.SubprocessError):
         return None
     if r.returncode != 0:
@@ -161,9 +161,8 @@ def herdr_space_names():
     """{Herdr space id: name} from the labels of every terminal, finished ones included, so a
     space whose terminals have all finished still has the name it had."""
     out = {}
-    exe = shutil.which("hc") or os.path.join(HOME, ".local/bin/hc")
     try:
-        r = subprocess.run([exe, "ls", "--all", "--json"], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
+        r = subprocess.run([HC, "ls", "--all", "--json"], capture_output=True, text=True, timeout=15, stdin=subprocess.DEVNULL)
         terms = json.loads(r.stdout).get("terminals", []) if r.returncode == 0 else []
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError):
         return out
@@ -193,10 +192,7 @@ def closed_spaces(files, name_of):
     for rp in glob.glob(os.path.join(CLOSED, "*.json")):
         sid = os.path.basename(rp)[:-5]
         if sid not in files:
-            try:
-                os.remove(rp)
-            except OSError:
-                pass
+            drop_record(rp)
             continue
         r = load(rp)
         if isinstance(r, dict) and r.get("space"):
@@ -362,7 +358,7 @@ def listing():
         except OSError:
             pass
     # Running ids too: another machine may hold a copy of a transcript running here.
-    print(json.dumps({"home": HOME, "running": sorted(running), "bridges": sorted(bridges), "sessions": out}))
+    print(json.dumps({"running": sorted(running), "bridges": sorted(bridges), "sessions": out}))
 
 
 def delete(sid):
@@ -503,12 +499,11 @@ def drop_history(sid):
 
 
 def hc_send(term, text):
-    exe = shutil.which("hc") or os.path.join(HOME, ".local/bin/hc")
     # Sent from inside a Herdr terminal, hc wraps the text in <hc from="tN"> as a message
     # between agents, which a shell can't run. Send it as plain typing.
     env = {k: v for k, v in os.environ.items() if k != "HC_TERMINAL_ID"}
     try:
-        r = subprocess.run([exe, "send", term, text], capture_output=True, text=True, timeout=10, env=env)
+        r = subprocess.run([HC, "send", term, text], capture_output=True, text=True, timeout=10, env=env)
         return r.returncode == 0, r.stderr.strip()
     except (OSError, subprocess.SubprocessError) as e:
         return False, str(e)

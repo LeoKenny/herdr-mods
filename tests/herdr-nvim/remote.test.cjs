@@ -1,52 +1,22 @@
-// herdr-nvim's local patch: upstream plus the patch is the mod and the Lua, and for remote spaces,
+// herdr-nvim's local patch: upstream plus the patch is the mod, and for remote spaces,
 // what the preview, the tree's model and the install card do for a tab on another machine.
 
 const { test } = require("node:test");
 const assert = require("node:assert"); // loose: the loader runs modules in their own realm
 const fs = require("node:fs");
-const os = require("node:os");
 const path = require("node:path");
-const { spawnSync } = require("node:child_process");
 const { load, mod } = require("../support/load.cjs");
+const { patchedUpstream } = require("../support/patched-nvim.cjs");
 
 const ROOT = path.resolve(__dirname, "..", "..");
-const SERVICE = path.join(ROOT, "services", "herdr-nvim");
 const bare = (id) => (id?.includes("/") ? id.slice(id.indexOf("/") + 1) : id);
 const machineOf = (id) => (id?.includes("/") ? id.slice(0, id.indexOf("/")) : null);
 
-// What the patch changes, in a copy of upstream with it applied as someone would, at its root.
-function withPatchedUpstream(check) {
-  const work = fs.mkdtempSync(path.join(os.tmpdir(), "nvim-patch-"));
-  try {
-    for (const dir of [path.join("herdr-app", "mods"), "lua"])
-      fs.cpSync(path.join(SERVICE, "upstream", dir), path.join(work, dir), { recursive: true });
-    const r = spawnSync("patch", ["-p1", "-s", "-i", path.join(SERVICE, "local-changes.patch")], { cwd: work, encoding: "utf8" });
-    assert.equal(r.status, 0, r.stderr || r.stdout);
-    check(work);
-  } finally {
-    fs.rmSync(work, { recursive: true, force: true });
-  }
-}
-
 test("the mods are upstream's with local-changes.patch applied, file by file", () => {
-  withPatchedUpstream((work) => {
-    for (const m of ["herdr-nvim", "herdr-nvim-header"])
-      for (const f of fs.readdirSync(path.join(work, "herdr-app", "mods", m)))
-        assert.ok(fs.readFileSync(path.join(work, "herdr-app", "mods", m, f)).equals(fs.readFileSync(path.join(ROOT, "mods", m, f))), `${m}/${f}`);
-  });
-});
-
-test("services/herdr-nvim/app is upstream's patched Lua, and its plugin and Neovim installer", () => {
-  const same = (ours, theirs) => {
-    const a = path.join(SERVICE, "app", ours);
-    if (!fs.statSync(a).isDirectory()) return assert.ok(fs.readFileSync(a).equals(fs.readFileSync(theirs)), ours);
-    assert.deepEqual(fs.readdirSync(a).sort(), fs.readdirSync(theirs).sort(), ours);
-    for (const f of fs.readdirSync(a)) same(path.join(ours, f), path.join(theirs, f));
-  };
-  const upstream = path.join(SERVICE, "upstream");
-  withPatchedUpstream((work) => same("lua", path.join(work, "lua")));
-  same("plugin", path.join(upstream, "plugin"));
-  same("bin/install-nvim.sh", path.join(upstream, "herdr-app", "install-nvim.sh"));
+  const work = patchedUpstream();
+  for (const m of ["herdr-nvim", "herdr-nvim-header"])
+    for (const f of fs.readdirSync(path.join(work, "herdr-app", "mods", m)))
+      assert.ok(fs.readFileSync(path.join(work, "herdr-app", "mods", m, f)).equals(fs.readFileSync(path.join(ROOT, "mods", m, f))), `${m}/${f}`);
 });
 
 // The preview of `file`, its spawned loop run until `rounds` waits of 2 s went by.

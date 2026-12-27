@@ -7,7 +7,7 @@ My [Herdr](https://herdr.dev) mods, shared by every machine I run Herdr on.
 | Path | What it is |
 |---|---|
 | `mods/<name>/` | one mod: its code, `mod.json`, `README.md`, `RECIPE.md`, `LICENSE` |
-| `services/<name>/` | a background service or a helper a mod needs, with its installer and tests (also `session-bar`'s Claude plugin, `move-tab`'s script, `kanban`'s command, herdr-nvim's app source) |
+| `services/<name>/` | a background service or a helper a mod needs, with its installer and tests (also `session-bar`'s Claude plugin, `move-tab`'s script, `kanban`'s command) |
 | `services/herdr-nvim/upstream/`, `services/git/upstream/` | the whole upstream project each of those mods comes from, untouched, with the local changes as `local-changes.patch` beside them; `services/herdr-nvim/install.sh` installs the first with the patch applied, the git mod's source is the second |
 | `upstream/` | an untouched copy of an upstream project, with `update.sh` to bring in a newer one |
 | `.claude-plugin/marketplace.json` | lets Claude Code install `session-bar`'s plugin from this repo |

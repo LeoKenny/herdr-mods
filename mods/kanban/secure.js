@@ -5,10 +5,8 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex, Input } from "gpui-base";
 import { run, window } from "herdr";
 import { args, canSecure, folderName, localId } from "./board.js";
-import { icon, iconButton, button, field } from "./ui.js";
+import { icon, iconButton, button, field, label, small } from "./ui.js";
 
-const label = (t, text) => div().text_size(11).font_semibold().text_color(t.dim).child(text);
-const small = (t, text) => div().text_size(11).text_color(t.dim).whitespace_normal().child(text);
 
 // Whether the switch is offered: containers on copies are for Linux and WSL. Another machine answers for itself.
 export const offered = (space, platform) => !!space?.machine || platform === "linux";

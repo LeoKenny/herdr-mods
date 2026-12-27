@@ -1,4 +1,4 @@
-// services/herdr-nvim/app/bin/install-nvim.sh in a sandbox. Neovim, Homebrew, GitHub and the
+// services/herdr-nvim/upstream/herdr-app/install-nvim.sh in a sandbox. Neovim, Homebrew, GitHub and the
 // herdr-nvim binary are fakes on PATH. The download path is tested offline: a fake curl serves a
 // release record and a tarball whose SHA-256 is checked the same way the real one is.
 const { test, beforeEach, afterEach } = require("node:test");
@@ -9,7 +9,7 @@ const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
 const { makeSandbox, have } = require("../support/sandbox.cjs");
 
-const INSTALLER = path.resolve(__dirname, "..", "..", "services", "herdr-nvim", "app", "bin", "install-nvim.sh");
+const INSTALLER = path.resolve(__dirname, "..", "..", "services", "herdr-nvim", "upstream", "herdr-app", "install-nvim.sh");
 const isLinuxX64 = process.platform === "linux" && process.arch === "x64";
 
 let sb;

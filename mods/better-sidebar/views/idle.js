@@ -5,10 +5,10 @@
 // row. The rest go to the Offline group at the bottom. The lists view also asks it for
 // each space's sessions (spaceRows) and for that Offline group (offlineRows).
 
-import { div, image, svg } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout, exec, readTextFile, appHome, machines, checking, notify } from "herdr";
-import { findNode } from "./find-node.js";
+import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, exec, readTextFile, appHome, machines, checking, notify } from "herdr";
+import { narrow, toggleSidebar, title, RANK, kidStatus, SECTION, SECTION_STATUS, duration, icon } from "./agents.js";
 import { loadSettings } from "../settings.js";
 import { DEFAULT_SETTINGS } from "../defaults.js";
 
@@ -26,26 +26,8 @@ const offTitle = (s) => s.custom || s.ai || s.prompt || s.shared || base(s.cwd) 
 // A session's space as the app names it: a space on another machine is `machine/id`.
 const spaceOf = (s) => (s.space ? (s.machine ? `${s.machine}/${s.space}` : s.space) : null);
 // localStorage keys, apart from the agents view's own; and where the old mod kept them.
-const KEY = { changed: "idle.changed", pins: "idle.pins", hidden: "idle.offHidden", fold: "idle.offFold", closedOpen: "idle.closedOpen", migrated: "idle.migrated" };
+const KEY = { changed: "idle.changed", hidden: "idle.offHidden", fold: "idle.offFold", closedOpen: "idle.closedOpen", migrated: "idle.migrated" };
 const OLD_STORE = "data/idle-agent-manager/store.json";
-
-
-// The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
-const narrow = () => (findNode(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
-
-// To the rail (on macOS wide enough for the traffic lights), or back to the width it had.
-function toggleSidebar() {
-  const width = findNode(layout(), "sidebar")?.size?.px;
-  if (!narrow()) setShared("sidebar.width", width);
-  // Mods edited before the rail went by width still read the flag.
-  setShared("sidebar.collapsed", !narrow());
-  run("layout.resize", { id: "sidebar", px: narrow() ? (shared("sidebar.width") ?? 268) : window()?.platform === "macos" ? 76 : 44 });
-}
-
-// Drops what an agent puts before its title: a status glyph or spinner and the separator
-// after it ("✦  Working", "⠋ - Thinking"), and Codex's blinking "[ ! ] " / "[ . ] " mark.
-// Stops at an opening bracket or quote, so a title that starts with one ("[web] login") keeps it.
-const clean = (s) => (s ?? "").replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "").replace(/^\[ [!.] \] /, "").trim();
 
 function leadPanes(all) {
   const leads = new Map();
@@ -58,42 +40,11 @@ function leadPanes(all) {
   return leads;
 }
 
-function title(tab, l) {
-  const prog = l?.program?.name;
-  const live = clean(l?.title);
-  // clean() would strip a path's leading ~ or /: test the title with only its status glyph gone.
-  const path = /^[~/]|^[A-Za-z]:\\/.test((l?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-  const telling = live && live !== (l?.terminal ?? l?.address) && live !== prog && !path && !live.includes("@") && live.toLowerCase() !== l?.program?.key;
-  return (tab.name === prog || !tab.named) && telling ? live : tab.name;
-}
-const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
-// A sub-agent without a pane isn't in agents(): its raw word, error counting as
-// blocked. It's never done: it reports to its parent, and the parent's done is the news.
-const kidStatus = (k, listed) => {
-  const s = listed.get(k.address) ?? k.status;
-  return s === "error" ? "blocked" : s === "done" ? "idle" : s;
-};
 const SORTS = [
   { id: "priority", label: "Priority", icon: "clock" },
   { id: "grouped", label: "Grouped by space", icon: "layers" },
 ];
 const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
-const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
-const SECTION_STATUS = { 4: "blocked", 3: "done", 2: "working" };
-
-function duration(ms) {
-  const m = Math.floor(ms / 60000);
-  if (m < 1) return "<1m";
-  if (m < 60) return `${m}m`;
-  const h = Math.floor(m / 60);
-  return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
-}
-
-// The agent's icon from the app's program table: a one-color glyph or a picture.
-function icon(p, size, color) {
-  if (!p?.icon) return null;
-  return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
-}
 
 const isClaude = (a) => a.program?.key === "claude" || a.app === "claude-code";
 
@@ -103,10 +54,6 @@ export class Idle {
     // Each agent's last state and when it changed (ms), kept across restarts.
     try { this.changed = JSON.parse(localStorage.getItem(KEY.changed) ?? "{}"); } catch { this.changed = {}; }
     if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
-    try { this.pendingPins = JSON.parse(localStorage.getItem(KEY.pins) ?? "[]"); } catch { this.pendingPins = []; }
-    if (!Array.isArray(this.pendingPins)) this.pendingPins = [];
-    if (!this.pendingPins.length) localStorage.removeItem(KEY.pins);
-    this.migratingPins = new Set();
     // Offline: sessions per machine ("" is this one), hidden rows, remembered folds.
     this.offline = {};
     this.running = {};
@@ -334,7 +281,7 @@ export class Idle {
     const folder = s.cwd_ok ? s.cwd : undefined;
     const mine = (sp) => (sp.machine ?? null) === (s.machine ?? null);
     const all = spaces();
-    const old = s.space ? (s.machine ? `${s.machine}/${s.space}` : s.space) : null;
+    const old = spaceOf(s);
     const here = all.find((sp) => sp.id === focused()?.space);
     // A space Herdr no longer lists is kept for its sessions: resuming makes a new space with
     // its name, and the session's record moves there when it starts.
@@ -584,26 +531,6 @@ export class Idle {
     localStorage.setItem(KEY.changed, JSON.stringify(this.changed));
   }
 
-  // Keep offline pins until their terminal returns, and keep each pending until
-  // core echoes the label so a failed write doesn't erase the old pin.
-  migratePins(all) {
-    const listed = new Map(all.filter((t) => t.state === "live").map((t) => [t.address, t]));
-    const pending = this.pendingPins.filter((address) => {
-      const terminal = listed.get(address);
-      if (!terminal) return true;
-      if (terminal.labels?.["herdr.pinned"]) return false;
-      if (!this.migratingPins.has(address)) {
-        this.migratingPins.add(address);
-        run("terminal.pin", { terminal: address, pinned: true });
-      }
-      return true;
-    });
-    if (pending.length === this.pendingPins.length) return;
-    this.pendingPins = pending;
-    if (pending.length) localStorage.setItem(KEY.pins, JSON.stringify(pending));
-    else localStorage.removeItem(KEY.pins);
-  }
-
   since(a) {
     return this.changed[a.address]?.at ?? 0;
   }
@@ -835,7 +762,6 @@ export class Idle {
     let list = agents();
     this.listed = new Map(list.map((a) => [a.address, a.status]));
     const all = terminals();
-    this.migratePins(all);
     const childrenOf = new Map();
     for (const k of all) {
       if (!k.parent || k.state !== "live") continue;

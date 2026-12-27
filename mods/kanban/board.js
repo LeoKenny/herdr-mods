@@ -223,7 +223,7 @@ export function helpersNow(card, stateOf) {
 
 // The sessions the card had and isn't linked to any more, the newest first.
 export function pastSessions(card) {
-  const now = [card.session, ...(card.helpers ?? [])].filter(Boolean);
+  const now = linksOf(card);
   const same = (s, l) => (s.id ? l.id === s.id : !!s.terminal && l.terminal === s.terminal);
   return (card.sessions ?? []).filter((s) => (s.id || s.terminal) && !now.some((l) => same(s, l))).reverse();
 }
@@ -232,7 +232,7 @@ export function pastSessions(card) {
 // there, or one that the card had later.
 export function pastLink(s, card, cards) {
   const later = (card.sessions ?? []).slice((card.sessions ?? []).indexOf(s) + 1);
-  const taken = !!s.terminal && [...cards.flatMap((c) => [c.session, ...(c.helpers ?? [])]), ...later].some((l) => l && l !== s && l.terminal === s.terminal);
+  const taken = !!s.terminal && [...cards.flatMap(linksOf), ...later].some((l) => l !== s && l.terminal === s.terminal);
   return taken ? { ...s, terminal: null, linked: null } : s;
 }
 
@@ -337,7 +337,7 @@ export const forCard = (setup, card) => ({ ...setup,
   ...Object.fromEntries(["model", "effort"].filter((k) => setup[k] === BY_TASK).map((k) => [k, card.choice?.[k] || ""])) });
 
 export const setupText = (setup) =>
-  SETUP.flatMap((part) => [{ key: part.key, options: optionsOf("work", part) }]).flatMap(({ key, options }) => (setup[key] ? [options.find(([value]) => value === setup[key])[1]] : [])).join(" · ") || "Default";
+  SETUP.flatMap((part) => (setup[part.key] ? [optionsOf("work", part).find(([value]) => value === setup[part.key])[1]] : [])).join(" · ") || "Default";
 
 // A card's sessions start without what few of them use: each start writes its descriptions to the cache again.
 // The user's own skills stay. A card with `full` has everything. The command has the same: LEAN there.
@@ -424,10 +424,10 @@ export function mergesElsewhere(card) {
   return !!s.worktree || `${s.cwd ?? ""}/`.includes("/.claude/worktrees/") || (inside(s.cwd, tree) && !inside(card.project, tree));
 }
 
-// The session that merges the work of an accepted card.
 // Its session runs in a container and the card isn't secure, or the other way round: the user changed the switch since.
 export const misplaced = (card) => !!card.session && !!card.session.secure !== !!card.secure;
 
+// The session that merges the work of an accepted card.
 export const mergeHow = (card) => ({ kind: card.session && !mergesElsewhere(card) && !misplaced(card) ? "own" : "new" });
 
 // How the work of a card that enters Executing starts: in a new session with the work setup, unless it

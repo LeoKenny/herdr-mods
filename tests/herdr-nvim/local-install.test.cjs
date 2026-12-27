@@ -7,10 +7,12 @@ const assert = require("node:assert");
 const fs = require("node:fs");
 const path = require("node:path");
 const { makeSandbox } = require("../support/sandbox.cjs");
+const { patchedUpstream } = require("../support/patched-nvim.cjs");
 
 const ROOT = path.resolve(__dirname, "..", "..");
 const SERVICE = path.join(ROOT, "services", "herdr-nvim");
 const FS_LUA = path.join("lua", "herdr-nvim", "fs.lua");
+const patched = patchedUpstream();
 
 // herdr-nvim as the installer calls it; FAIL_SETUP is the status `app-setup install` ends with.
 const BINARY = `#!/bin/sh
@@ -65,9 +67,9 @@ test("installs the patched Lua and mods, built in upstream/, which stays as it w
   assert.strictEqual(r.status, 0, r.stderr);
   assert.strictEqual(installed().length, 1);
   const root = path.join(runtime, installed()[0]);
-  assert.strictEqual(fs.readFileSync(path.join(root, FS_LUA), "utf8"), fs.readFileSync(path.join(SERVICE, "app", FS_LUA), "utf8"));
+  assert.strictEqual(fs.readFileSync(path.join(root, FS_LUA), "utf8"), fs.readFileSync(path.join(patched, FS_LUA), "utf8"));
   assert.deepStrictEqual(fs.readdirSync(path.join(root, "lua", "herdr-nvim")).sort(),
-    fs.readdirSync(path.join(SERVICE, "app", "lua", "herdr-nvim")).sort());
+    fs.readdirSync(path.join(patched, "lua", "herdr-nvim")).sort());
   assert.strictEqual(fs.readFileSync(path.join(herdr, "mods", "herdr-nvim", "lib.js"), "utf8"),
     fs.readFileSync(path.join(ROOT, "mods", "herdr-nvim", "lib.js"), "utf8"));
   const upstream = path.join(fs.realpathSync(service), "upstream");
@@ -121,7 +123,7 @@ test("a failed build installs nothing", () => {
 
 test("an upstream that already has the change stops the install, and keeps the change", () => {
   const theirs = path.join(service, "upstream", FS_LUA);
-  fs.copyFileSync(path.join(SERVICE, "app", FS_LUA), theirs);
+  fs.copyFileSync(path.join(patched, FS_LUA), theirs);
   const before = snapshot();
   const r = install();
   assert.strictEqual(r.status, 1);

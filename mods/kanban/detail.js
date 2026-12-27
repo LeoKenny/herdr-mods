@@ -10,9 +10,7 @@ import { securePart, secureButton } from "./secure.js";
 import { setupChip, runningList } from "./start.js";
 import { imagesPart } from "./images.js";
 import { setupOf } from "./session.js";
-import { icon, iconButton, button, bar, field, tint } from "./ui.js";
-
-const label = (t, text) => div().text_size(11).font_semibold().text_color(t.dim).child(text);
+import { icon, iconButton, button, bar, field, tint, label, small } from "./ui.js";
 
 // A colored box: why it is stuck, what is missing, what was done.
 const box = (t, color, title, id, text) =>
@@ -182,7 +180,6 @@ const quickButton = (view, t, card) => button(t, { id: "kb-quick", label: "Just 
 // The model and the effort of the session that does the work, and why. A click shows the choices.
 function choice(view, t, card) {
   const has = card.choice, parts = SETUP.filter((p) => p.key !== "mode"), work = setupOf("work");
-  const small = (text) => div().text_size(11).text_color(t.dim).whitespace_normal().child(text);
   const fixed = parts.filter((p) => work[p.key] !== BY_TASK);
   const pick = (key, value) => (cx) => view.change(args.choose(card.id, key, value), cx, (c) => {
     const next = { model: null, effort: null, ...c.choice, why: null, [key]: value || null };

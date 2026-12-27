@@ -2239,14 +2239,17 @@ def make_main(board, card, key):
 DEEPEST = 50
 
 
+def hc_program():
+    # The board runs this command over ssh too, where PATH may not have it.
+    return shutil.which("hc") or os.path.expanduser("~/.local/bin/hc")
+
+
 def hc(*args, timeout=5):
     """What herdr-core answers, as JSON; {} when it doesn't."""
     import subprocess
 
-    # The board runs this command over ssh too, where PATH may not have it.
-    program = shutil.which("hc") or os.path.expanduser("~/.local/bin/hc")
     try:
-        r = subprocess.run([program, *args, "--json"], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run([hc_program(), *args, "--json"], capture_output=True, text=True, timeout=timeout)
         answer = json.loads(r.stdout)
         return answer if isinstance(answer, dict) and "error" not in answer else {}
     except (OSError, ValueError, subprocess.TimeoutExpired):
@@ -3223,12 +3226,17 @@ def to_watch(card):
         card.get("waiting") or any(a["id"] for a in card.get("asks") or []))
 
 
-def start_watch(space, card_id):
+def detach(*args):
+    """Runs this command with `args` in the background; it outlives the hook that started it."""
     import subprocess
 
-    subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "watch", space, str(card_id)],
+    subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), *args],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True, cwd="/")
+
+
+def start_watch(space, card_id):
+    detach("watch", space, str(card_id))
 
 
 class Watch:
@@ -3313,11 +3321,7 @@ SENT_IN = 90       # hc holds a message while the user types there
 
 
 def start_launch(space):
-    import subprocess
-
-    subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "launch", space],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True, cwd="/")
+    detach("launch", space)
 
 
 def run_launch(space):
@@ -3529,9 +3533,8 @@ def hc_do(*args, timeout=20):
     """Has herdr-core do something; its answer as JSON. Refused with its reason when it doesn't."""
     import subprocess
 
-    program = shutil.which("hc") or os.path.expanduser("~/.local/bin/hc")
     try:
-        r = subprocess.run([program, *args], capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run([hc_program(), *args], capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as e:
         raise Refused("no-core", f"herdr-core didn't do it: {e}")
     if r.returncode:
@@ -3603,9 +3606,8 @@ def last_words(terminal):
     """The last line that looks like an error in a terminal where Claude didn't start."""
     import subprocess
 
-    program = shutil.which("hc") or os.path.expanduser("~/.local/bin/hc")
     try:
-        text = subprocess.run([program, "read", "--lines", "0", terminal], capture_output=True, text=True, timeout=10).stdout
+        text = subprocess.run([hc_program(), "read", "--lines", "0", terminal], capture_output=True, text=True, timeout=10).stdout
     except (OSError, subprocess.TimeoutExpired):
         return None
     lines = [x.strip() for x in text.splitlines() if re.search(r"error|not found|cannot|can't|failed|denied", x, re.I)]
@@ -3686,11 +3688,7 @@ def entered_done(before, board):
 
 
 def start_clean(space, card_id):
-    import subprocess
-
-    subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "secure-clean", space, str(card_id)],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True, cwd="/")
+    detach("secure-clean", space, str(card_id))
 
 
 def run_clean(space, card_id):
@@ -3701,11 +3699,7 @@ def run_clean(space, card_id):
 
 
 def start_close(space, card_id, moved):
-    import subprocess
-
-    subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "close", space, str(card_id), moved],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True, cwd="/")
+    detach("close", space, str(card_id), moved)
 
 
 def run_close(space, card_id, moved):
@@ -5299,11 +5293,7 @@ def new_report(card):
 
 
 def start_report(space):
-    import subprocess
-
-    subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "report", space],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     start_new_session=True, cwd="/")
+    detach("report", space)
 
 
 def run_report(space):

@@ -7,9 +7,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { run, exec, panes, agents, terminals } from "herdr";
 import { args, address, linkState, STATES, ago, folderName, keyOf } from "./board.js";
 import { kanban } from "./store.js";
-import { icon, button, dialog, tint } from "./ui.js";
-
-const small = (t, text) => div().text_size(11).text_color(t.dim).whitespace_normal().child(text);
+import { button, dialog, tint, small, tick } from "./ui.js";
 
 // How a session is doing now, also one that runs in no tab.
 export const rowState = (view, row) => linkState(row, view.space, agents(), terminals());
@@ -51,14 +49,9 @@ export async function eraseTicked(space, card, rows, ticked, cx) {
   for (const r of chosen) await endSession(space, r);
   if (chosen.some((r) => r.running)) await cx.sleep(1500); // Claude takes a moment to end
   const keys = chosen.map((r) => r.id || r.terminal);
-  const answer = await kanban(space, args.erase(card.id, keys));
-  return { erased: answer.erased, failed: answer.failed };
+  return kanban(space, args.erase(card.id, keys));
 }
 
-// The checkbox of a row. A row held by another unfinished card can't be ticked.
-const box = (t, on, blocked) => h_flex().size(17).flex_none().items_center().justify_center().rounded(5).border_1()
-  .border_color(blocked ? t.border : on ? t.working : t.input)
-  .when(on && !blocked, (el) => el.bg(tint(t.working, "33")).child(icon("check", 12, t.working)));
 
 function row(view, t, r) {
   const d = view.sessionsDlg, key = keyOf(r), held = !!r.holder || r.agent, on = d.ticked.has(key);
@@ -74,7 +67,7 @@ function row(view, t, r) {
         if (on) d.ticked.delete(key); else d.ticked.add(key);
         cx.notify();
       }))
-    .child(box(t, on, held))
+    .child(tick(t, on, held))
     .child(v_flex().flex_1().min_w(0).gap(2)
       .child(div().truncate().child(who))
       .child(small(t, detail)))

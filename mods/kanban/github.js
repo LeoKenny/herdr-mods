@@ -6,7 +6,7 @@ import { v_flex, h_flex, Input, InputState, TextView } from "gpui-base";
 import { notify } from "herdr";
 import { args, ago, address, checkDue, folderName, issueName, issueText, chatSays, hearsOf, peopleOf, likelyFolder } from "./board.js";
 import { SHOWN, kanban, change } from "./store.js";
-import { icon, iconButton, button, dialog, field, tint } from "./ui.js";
+import { icon, iconButton, button, dialog, field, tint, small } from "./ui.js";
 
 const CHECK_IN = 300_000; // ms a check may take: some requests for each repo, and the chats it starts
 const CHAT_IN = 180_000;  // the start of a chat: another check first, a fetch, and Claude's start
@@ -112,8 +112,6 @@ function startEdit(view, l, kind, value, cx, more = {}) {
   state.focus();
   cx.notify();
 }
-
-const small = (t, text, color = t.dim) => div().text_size(11).text_color(color).whitespace_normal().child(text);
 
 function repo(view, t, l) {
   const g = view.github, id = l.repo.replace("/", "-"), edit = g.edit?.repo === l.repo ? g.edit : null;

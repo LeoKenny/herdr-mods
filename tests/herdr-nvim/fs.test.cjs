@@ -1,5 +1,5 @@
-// herdr-nvim's local patch, file names with `$NAME`: the tree's file operations (app/lua, which
-// remote.test.cjs keeps equal to upstream plus the patch) in headless nvim. `$HM_OTHER.txt` is a
+// herdr-nvim's local patch, file names with `$NAME`: the tree's file operations (upstream's Lua
+// plus the patch) in headless nvim. `$HM_OTHER.txt` is a
 // file's real name; expanded as a variable it would be `other.txt`, another file beside it.
 // Skips without nvim.
 const { test, beforeEach, afterEach } = require("node:test");
@@ -8,11 +8,12 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { makeSandbox, have } = require("../support/sandbox.cjs");
+const { patchedUpstream } = require("../support/patched-nvim.cjs");
 
-const LUA = path.resolve(__dirname, "..", "..", "services", "herdr-nvim", "app", "lua");
 // Its full path: the sandbox's PATH holds only the system's folders.
 const NVIM = have("nvim") ? spawnSync("sh", ["-c", "command -v nvim"], { encoding: "utf8" }).stdout.trim() : null;
 const skip = !NVIM;
+const LUA = skip ? null : path.join(patchedUpstream(), "lua");
 
 const DOLLAR = "$HM_OTHER.txt";
 const OTHER = "other.txt";

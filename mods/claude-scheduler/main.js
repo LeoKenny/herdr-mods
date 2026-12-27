@@ -127,6 +127,14 @@ export default class ClaudeScheduler extends View {
     }
   }
 
+  // The kicker's hours into their fields.
+  showDays() {
+    for (const day of DAYS) {
+      this.start[day].set_value(this.draft.kicker.days[day].start ?? "");
+      this.end[day].set_value(this.draft.kicker.days[day].end ?? "");
+    }
+  }
+
   // Fresh settings from the selected machine into the form.
   load() {
     const d = this.status[key(this.machine)]?.data;
@@ -136,10 +144,7 @@ export default class ClaudeScheduler extends View {
     }
     this.draft = JSON.parse(JSON.stringify(d.config));
     this.loading = true;
-    for (const day of DAYS) {
-      this.start[day].set_value(this.draft.kicker.days[day].start ?? "");
-      this.end[day].set_value(this.draft.kicker.days[day].end ?? "");
-    }
+    this.showDays();
     this.until.set_value(this.draft.resume.until ?? "");
     this.message.set_value(this.draft.resume.message ?? "");
     this.loading = false;
@@ -251,10 +256,7 @@ export default class ClaudeScheduler extends View {
     if (!this.draft || !theirs) return;
     this.draft.kicker = JSON.parse(JSON.stringify(theirs));
     this.loading = true;
-    for (const day of DAYS) {
-      this.start[day].set_value(theirs.days[day].start ?? "");
-      this.end[day].set_value(theirs.days[day].end ?? "");
-    }
+    this.showDays();
     this.loading = false;
     this.edited();
     cx.notify();
