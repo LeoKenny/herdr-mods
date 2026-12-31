@@ -61,10 +61,8 @@ closed they list nothing: the tree is marked stale and catches up when it shows.
   `services/herdr-nvim/local-changes.patch`. After a change here, write the patch again (paths
   `a/herdr-app/mods/…` in the `---` and `+++` lines, so it applies at upstream's root); `tests/herdr-nvim/remote.test.cjs` fails
   until the two agree. `upstream/` itself is never edited.
-- The Lua is patched too: `services/herdr-nvim/app/lua` is upstream's `lua/` plus the same patch
-  (paths `a/lua/…`), and the same test compares them. A machine gets it from
-  `services/herdr-nvim/install.sh`, which applies the patch to a temporary copy of `upstream/`, not
-  from `app/`.
+- The Lua is patched too (paths `a/lua/…`). A machine gets it from `services/herdr-nvim/install.sh`,
+  which applies the patch to a temporary copy of `upstream/`; `tests/herdr-nvim/fs.test.cjs` tests it the same way.
 - Add a role in `main.js`'s `init` and in the header comment that lists the roles.
 - Keep the rule in `sync-rule.js` pure; add a row to `tests/herdr-nvim/pure.test.cjs` for each new
   case.

@@ -26,7 +26,7 @@ const part = (_t, o) => el(o.id);
 const { sessions } = load(mod("kanban", "detail.js"), ["sessions"], {
   ...board,
   div: () => el(), v_flex: () => el(), h_flex: () => el(), icon: () => el(), button: part, iconButton: part,
-  setupChip: () => el(), runningList: () => el(), terminals: () => [], panes: () => [], quickAllowed: () => true,
+  label: () => el(), small: () => el(), setupChip: () => el(), runningList: () => el(), terminals: () => [], panes: () => [], quickAllowed: () => true,
 });
 
 const view = { space: {}, board: {}, sessionState: (c) => (c.session ? "idle" : null), linkState: (l) => (l.gone ? "closed" : "idle"), pastLink: (_c, s) => s };

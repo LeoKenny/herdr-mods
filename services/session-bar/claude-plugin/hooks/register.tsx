@@ -179,10 +179,7 @@ async function inHerdr($: EngineInterface): Promise<boolean> {
 }
 
 // Writes the info for each terminal; returns which, so a change of terminals writes again.
-async function shareWithHerdr($: EngineInterface, info: Info): Promise<string> {
-  const targets = await herdrTargets($)
-
-  if (targets === null) return ''
+async function shareWithHerdr($: EngineInterface, info: Info, targets: Targets): Promise<string> {
   const text = JSON.stringify({ ...info, at: Date.now() })
 
   for (const terminal of targets.terminals) {
@@ -217,10 +214,11 @@ async function refresh($: EngineInterface): Promise<void> {
 
   // The atom outlives a reload of this module; the file is written at least once per load, and
   // again when a background session's attach clients (its terminals) change.
-  const terminals = await herdrTargets($).then(t => t?.terminals.join(' ') ?? '')
+  const targets = await herdrTargets($)
+  const terminals = targets?.terminals.join(' ') ?? ''
 
   if (changed || sharedTo !== terminals) {
-    sharedTo = await shareWithHerdr($, next)
+    sharedTo = targets === null ? '' : await shareWithHerdr($, next, targets)
   }
 }
 

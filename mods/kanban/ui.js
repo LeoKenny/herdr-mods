@@ -5,6 +5,10 @@ import { v_flex, h_flex } from "gpui-base";
 
 export const icon = (name, size, color) => svg(`mods/kanban/icons/${name}.svg`).size(size).flex_none().text_color(color);
 
+// The title of a part, and a line of explanation.
+export const label = (t, text) => div().text_size(11).font_semibold().text_color(t.dim).child(text);
+export const small = (t, text, color = t.dim) => div().text_size(11).text_color(color).whitespace_normal().child(text);
+
 // A theme color made transparent; `alpha` is two hex digits.
 export const tint = (color, alpha) => (/^#[0-9a-f]{6}$/i.test(color) ? color + alpha : color);
 
@@ -49,3 +53,8 @@ export const bar = (t, { done, total }, color) =>
     .child(div().h(4).rounded(2).bg(color).w(`${total ? Math.round((done / total) * 100) : 0}%`));
 
 export const field = (t) => h_flex().px(9).items_center().rounded(7).border_1().border_color(t.input).bg(t.background);
+
+// A check box. A blocked one can't be ticked.
+export const tick = (t, on, blocked) => h_flex().size(17).flex_none().items_center().justify_center().rounded(5).border_1()
+  .border_color(blocked ? t.border : on ? t.working : t.input)
+  .when(on && !blocked, (el) => el.bg(tint(t.working, "33")).child(icon("check", 12, t.working)));

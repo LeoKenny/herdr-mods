@@ -3,7 +3,6 @@
 # Read-only: GET requests to api.anthropic.com only. Signs in with Claude Code's own login
 # (~/.claude/.credentials.json) and never prints, logs or saves the token.
 # Uses the endpoint Claude Code itself uses (/v1/code/sessions); it isn't documented and may change.
-#   probe   prints the response's shape (field names, a few titles) to build the list from
 #   list    prints {"sessions": [...]} or {"error": "..."} as JSON
 import http.client, json, os, sys, urllib.error, urllib.parse, urllib.request
 
@@ -46,26 +45,6 @@ def get(path, query=None):
         raise RuntimeError(f"claude.ai answered {e.code}: {e.read()[:200].decode(errors='replace')}")
 
 
-def short(v):
-    s = json.dumps(v) if not isinstance(v, str) else v
-    return s if len(s) <= 80 else s[:80] + "..."
-
-
-def probe():
-    d = get("/v1/code/sessions", {"limit": 5})
-    print("top-level keys:", sorted(d.keys()) if isinstance(d, dict) else type(d).__name__)
-    items = d.get("data") if isinstance(d, dict) else d
-    items = items if isinstance(items, list) else []
-    for k, v in (d.items() if isinstance(d, dict) else []):
-        if k != "data":
-            print(f"  {k} = {short(v)}")
-    print("items:", len(items))
-    for s in items[:5]:
-        print("---")
-        for k in sorted(s):
-            print(f"  {k} = {short(s[k])}")
-
-
 def ms(iso):
     from datetime import datetime
     try:
@@ -85,11 +64,8 @@ def listing():
             out.append({
                 "id": s["id"],
                 "title": s.get("title") or "",
-                "status": s.get("status") or "",
                 "env": s.get("environment_kind") or "",
                 "line": s.get("status_line") or "",
-                "worker": s.get("worker_status") or "",
-                "unread": bool(s.get("unread")),
                 "updated": ms(s.get("last_event_at") or s.get("updated_at") or ""),
                 "url": f"https://claude.ai/code/{s['id']}",
             })
@@ -103,12 +79,10 @@ def listing():
 if __name__ == "__main__":
     cmd = sys.argv[1] if len(sys.argv) > 1 else "list"
     try:
-        if cmd == "probe":
-            probe()
-        elif cmd == "list":
+        if cmd == "list":
             listing()
         else:
-            raise SystemExit("usage: claude_ai.py probe | list")
+            raise SystemExit("usage: claude_ai.py list")
     except (RuntimeError, OSError, ValueError, http.client.HTTPException) as e:
         print(json.dumps({"error": str(e)}))
         sys.exit(1)

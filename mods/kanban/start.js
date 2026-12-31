@@ -6,9 +6,7 @@ import { v_flex, h_flex } from "gpui-base";
 import { agents } from "herdr";
 import { SETUP, STATES, optionsOf, setupText, folderName, address, worktreeName, branchOf, linksOf, workedBefore, mergesElsewhere, misplaced } from "./board.js";
 import { setupOf, saveSetup, setupFor, workSetup } from "./session.js";
-import { icon, button, dialog, tint } from "./ui.js";
-
-const small = (t, text) => div().text_size(11).text_color(t.dim).whitespace_normal().child(text);
+import { icon, button, dialog, tint, small, tick } from "./ui.js";
 
 // The choices of one setup, `plan`, `work`, `quick` or `agent`. A choice is saved at once and stays for the next time.
 export function setupPicker(t, kind) {
@@ -115,8 +113,7 @@ export function startDialog(view, t) {
       .when(ask.repo && !card.merging, (el) => el.child(small(t, "A new session gets a git worktree of its own.")))
       .when(ask.repo && !card.merging && (!!own || ask.list), (el) => el.child(h_flex().id("kb-start-worktree").gap(9).items_center().cursor_pointer()
         .on_click((_e, cx) => { ask.worktree = !ask.worktree; cx.notify(); })
-        .child(h_flex().size(17).flex_none().items_center().justify_center().rounded(5).border_1().border_color(ask.worktree ? t.working : t.input)
-          .when(ask.worktree, (el) => el.bg(tint(t.working, "33")).child(icon("check", 12, t.working))))
+        .child(tick(t, ask.worktree))
         .child(div().child("Another session makes one, too"))
         .child(small(t, `branch ${branchOf(worktreeName(card, view.space))}`))))] : []),
     ...rows,

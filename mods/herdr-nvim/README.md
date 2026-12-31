@@ -38,7 +38,7 @@ What the tree refreshes, and when:
 ## Requirements
 
 - Herdr desktop app.
-- Neovim 0.10 or newer on each machine that runs nvim tabs. `services/herdr-nvim/app/bin/install-nvim.sh`
+- Neovim 0.10 or newer on each machine that runs nvim tabs. `services/herdr-nvim/upstream/herdr-app/install-nvim.sh`
   installs it (Homebrew, or Neovim's release into the user's data folder); the card in the mod offers
   to run it.
 - herdr-nvim's app and wrapper, built and written per machine by its install command,
@@ -48,8 +48,6 @@ What the tree refreshes, and when:
   `upstream/herdr-app/install.sh` run by itself installs without the patch, and then a file name
   with `$NAME` in it can make the tree change or delete another file. `sync-mods.sh` never copies
   the wrapper or the build.
-- `services/herdr-nvim/app/` is a copy of the app's Lua, plugin and Neovim installer, the Lua with
-  the patch applied. The install doesn't read it.
 
 **The order matters: install first, then `sync-mods.sh`.** The install writes the mods without this
 repo's added files (README, licences), so sync again after every reinstall. On a machine that was
@@ -74,12 +72,12 @@ running keeps the old Lua until its pair is opened again (with unsaved work, unt
 
 `tests/herdr-nvim/pure.test.cjs` checks the sync rule (what happens on first look, a tab switch,
 Files opened or closed, nvim closed) and the machine-prefix helpers. `remote.test.cjs` checks that the
-mod and `app/lua` are upstream's plus `services/herdr-nvim/local-changes.patch`, and what remote
+mod is upstream's plus `services/herdr-nvim/local-changes.patch`, and what remote
 spaces do, with the other machine's window closed. `tree.test.cjs` runs the tree with stand-ins for the app, on real folders and git repos:
 refused watches, git marks, a folder the tab gets later, linked folders, names that end in a number.
 `fs.test.cjs` runs the tree's file operations in headless nvim on file names with `$NAME` and on links.
-`local-install.test.cjs` checks `services/herdr-nvim/install.sh`. `app.test.cjs`,
-`app-install.test.cjs` and `install-nvim.test.cjs` check the app part and upstream's installers.
+`local-install.test.cjs` checks `services/herdr-nvim/install.sh`. `app-install.test.cjs`
+and `install-nvim.test.cjs` check upstream's installers.
 
 ## License
 

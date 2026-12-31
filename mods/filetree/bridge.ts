@@ -212,7 +212,7 @@ try {
   const ti = input.tool_input ?? {};
   const tr = input.tool_response ?? {};
   const cwd: string = input.cwd ?? process.cwd();
-  const base = { at: Date.now(), cwd, session: input.session_id ?? "", id: input.tool_use_id ?? "" };
+  const base = { cwd, id: input.tool_use_id ?? "" };
   const events: Record<string, unknown>[] = [];
   const abs = (p: unknown) => (typeof p === "string" && p ? resolve(cwd, p) : null);
   const list = (v: unknown) => (Array.isArray(v) ? v.map(abs).filter(Boolean).slice(0, 60) : []);
@@ -223,7 +223,7 @@ try {
   } else if (hook === "PreToolUse" && tool === "Bash") {
     const command = String(ti.command ?? ""), actions = gitActions(command);
     if (!readOnly(command)) events.push({ ...base, kind: "bash-start" });
-    if (actions.length) events.push({ ...base, kind: "git", state: "running", actions: actions.map(a => ({ verb: a.verb, label: a.running, tone: a.tone })) });
+    if (actions.length) events.push({ ...base, kind: "git", state: "running", actions: actions.map(a => ({ label: a.running, tone: a.tone })) });
   } else if (hook === "PostToolUse" || hook === "PostToolUseFailure") {
     const ok = hook === "PostToolUse" && !tr.interrupted;
     if (tool === "Read") events.push({ ...base, kind: "read", paths: [abs(ti.file_path)].filter(Boolean) });
@@ -243,7 +243,7 @@ try {
         const detail = commit ? git(where, ["log", "-1", "--format=%h %s"]) : "";
         const top = commit ? git(where, ["rev-parse", "--show-toplevel"]) : "";
         const paths = commit && top ? git(where, ["show", "-z", "--name-only", "--format=", "HEAD"]).split("\0").filter(Boolean).slice(0, 60).map(p => `${top}/${p}`) : [];
-        events.push({ ...base, kind: "git", state: ok ? "done" : "failed", detail, paths, actions: actions.map(a => ({ verb: a.verb, label: ok ? a.done : `${a.verb.replace(/^(git|gh) /, "")} failed`, tone: ok ? a.tone : "red" })) });
+        events.push({ ...base, kind: "git", state: ok ? "done" : "failed", detail, paths, actions: actions.map(a => ({ label: ok ? a.done : `${a.verb.replace(/^(git|gh) /, "")} failed`, tone: ok ? a.tone : "red" })) });
       }
     }
   }

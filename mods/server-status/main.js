@@ -303,8 +303,6 @@ export default class ServerStatus extends View {
     cx.timer.every(TICK, tick);
   }
 
-  zoom() { return Number(settings()?.zoom) || 1; }
-
   render(cx) {
     this.seen = store.version;
     return this.role === "side" ? this.side(cx) : this.dialog(cx);
