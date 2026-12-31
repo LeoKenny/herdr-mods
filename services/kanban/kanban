@@ -577,6 +577,8 @@ def folder_arg(value):
     path = os.path.abspath(os.path.expanduser(value))
     if not os.path.isdir(path):
         raise Refused("no-folder", f"there is no folder {path} on this machine")
+    if rooms() and rooms().room_around(os.path.realpath(path)):  # git would run there with the settings that a session made
+        raise Refused("of-a-container", f"{path} belongs to the container of a secure card, so it can't be a folder of a card")
     return path
 
 
@@ -778,7 +780,11 @@ def change_secure(space, card, args, user):
     wanted = getattr(args, "secure", None)
     if wanted is not None and not user:
         raise Refused("not-yours", "only the user makes a card secure or not, on the board")
-    fixed = [name for name, value in (("its project", args.project), ("its folders", args.folder or args.no_folder), ("the switch", wanted)) if value]
+    chosen = args.project is not None or bool(args.folder or args.no_folder)
+    if card.get("secure") and chosen and not user and quick_pending(card):  # nobody looks at the card before the work gets the folder
+        raise Refused("not-yours", "only the user chooses the folders of a secure card that was started with \"Just do it\". "
+                                   "If the work needs another one, it isn't simple: kanban not-simple \"REASON\"")
+    fixed = [name for name, value in (("its project", args.project is not None), ("its folders", args.folder or args.no_folder), ("the switch", wanted)) if value]
     if wanted is False and card.get("secure"):
         fixed.append("the switch")
     if card.get("secure") and fixed and secure().begun(space, card):
@@ -930,8 +936,9 @@ MERGE_TIMEOUT = 60  # seconds, for a merge and for a push, with the project's ow
 CLAUDE_LOCK = "claude session "  # how the reason of Claude Code's own lock starts (2.1.355)
 
 
-def git(folder, *args, timeout=GIT_TIMEOUT, env=None):
+def git(folder, *args, timeout=GIT_TIMEOUT, env=None, through=()):
     """Runs git in a folder. A git that fails or doesn't answer comes back as a failed run.
+    `through` is a command that runs it somewhere else: Box in secure/secure.py.
 
     It can't ask for a password: it has no input and, in a session of its own, no terminal. When it takes
     too long it is ended with all it started, and not killed at once, so that it removes its lock files.
@@ -944,7 +951,7 @@ def git(folder, *args, timeout=GIT_TIMEOUT, env=None):
             os.killpg(run.pid, how)
 
     try:
-        run = subprocess.Popen(["git", "-C", folder, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        run = subprocess.Popen([*through, "git", "-C", folder, *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                text=True, errors="replace", start_new_session=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0", **(env or {})})
     except OSError as e:
         return subprocess.CompletedProcess(args, 1, "", str(e))
@@ -1054,18 +1061,18 @@ UNDER_WAY = {"MERGE_HEAD": "a merge", "CHERRY_PICK_HEAD": "a cherry-pick", "REVE
              "rebase-merge": "a rebase", "rebase-apply": "a rebase", "sequencer": "a cherry-pick"}
 
 
-def under_way(path):
-    """What was begun in a worktree and isn't finished, such as "a merge"; None when nothing is."""
-    folder = git_dir(path)
+def under_way(path, folder=None):
+    """What was begun in a worktree and isn't finished, such as "a merge"; None when nothing is. `folder` is its git_dir()."""
+    folder = folder or git_dir(path)
     return next((what for name, what in UNDER_WAY.items() if folder and os.path.exists(os.path.join(folder, name))), None)
 
 
-def tree_state(path, timeout=GIT_TIMEOUT):
+def tree_state(path, timeout=GIT_TIMEOUT, through=()):
     """What is left in a worktree: changed or new files, files git doesn't track, and caches."""
     left = {"dirty": [], "leftover": [], "caches": []}
     if not os.path.isdir(path):
         return left
-    r = git(path, "status", "--porcelain=v1", "-z", "--ignored=traditional", "--untracked-files=normal", timeout=timeout)
+    r = git(path, "status", "--porcelain=v1", "-z", "--ignored=traditional", "--untracked-files=normal", timeout=timeout, through=through)
     if r.returncode:
         left["dirty"].append("git can't read this folder")
         return left
@@ -1998,13 +2005,14 @@ def session_files(sid):
     in file-history, session-env and its temporary folder. Not the project's memory or the history."""
     tmp = os.path.join(os.environ.get("TMPDIR") or "/tmp", f"claude-{os.getuid()}")
     found = []
-    for base in [claude_home(), *(rooms().claude_homes() if rooms() else [])]:
+    others = rooms().claude_homes() if rooms() and not os.environ.get("KANBAN_CARD") else []  # a container knows its own only
+    for base in [claude_home(), *others]:
         projects = os.path.join(base, "projects")
         for folder in names(projects):
             found += [os.path.join(projects, folder, sid + ".jsonl"), os.path.join(projects, folder, sid)]
         found += [os.path.join(base, "file-history", sid), os.path.join(base, "session-env", sid)]
     found += [os.path.join(tmp, folder, sid) for folder in names(tmp)]
-    return [p for p in found if os.path.lexists(p)]
+    return [p for p in found if os.path.lexists(p) and not (rooms() and rooms().leads_out(p, os.path.realpath(p)))]
 
 
 def erase_files(sid):
@@ -2855,7 +2863,11 @@ def session_text(session, page):
     files = [p for p in session_files(session) if p.endswith(".jsonl")]
     if not files:
         raise Refused("no-session", f"the conversation of session {session} isn't on this machine")
-    with open(max(files, key=os.path.getmtime), encoding="utf-8", errors="replace") as f:
+    path = max(files, key=os.path.getmtime)
+    # A session that runs in a container can put a link there at any moment, so what counts is the file that was opened.
+    with open(path, encoding="utf-8", errors="replace", opener=lambda p, flags: os.open(p, flags | os.O_NONBLOCK)) as f:
+        if rooms() and rooms().leads_out(path, os.path.realpath(f"/proc/self/fd/{f.fileno()}")):
+            raise Refused("no-session", f"the conversation of session {session} isn't in its container")
         messages = [f"{who}: {shorten(text, LONGEST)}" for who, text in conversation(f) if text]
     pages, size = [[]], 0
     for message in reversed(messages):
@@ -5580,10 +5592,9 @@ def on_board(store, args, space, by):
         secure().ready(board, card)
         return {"argv": secure().argv(space, args.id)}, f"Card #{args.id} can start in a container."
     if action == "changes":
-        found = secure().changes(space, args.id)
-        if args.page:
-            return page(secure().changes_text(space, args.id, full=True))
-        return found, secure().changes_text(space, args.id, full=args.diff)
+        found = secure().changes(space, args.id, full=args.page or args.diff)
+        text = secure().changes_text(found)
+        return page(text) if args.page else (found, text)
     if action == "accept":
         card = find(store.load(space), args.id)
         if card["column"] == "review" and card.get("secure") and secure().begun(space, card):

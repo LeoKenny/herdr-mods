@@ -1,6 +1,12 @@
 """Secure cards: their sessions run in Docker, on copies of the user's folders.
 
-It protects against mistakes, not against hostile code: nothing in the user's folders changes before Accept.
+Before Accept nothing in the container can start a program here, change the user's files or read other folders than those
+that were copied. It has the internet, and Accept brings back what it made. So whatever a session could write is hostile here:
+  git      never runs here on a copy, but in a container of its own without a network: Room.boxed(). Commits come out by
+           git's protocol, into a repository that no session can reach
+  files    of a copy are read while the card's container is paused: Room.still(). No link in them is followed
+  home/    is prepared while no container runs, and a link in it is removed, never written through: real_folder()
+  kanban   from inside knows this card only (AGENT_COMMANDS, KANBAN_CARD), and runs in no folder of a room
 
 Each card has a room, ~/.local/share/herdr-kanban/secure/CARD, outside every project:
   meta.json   which folders were copied, and how far the card is: see Room
@@ -9,6 +15,7 @@ Each card has a room, ~/.local/share/herdr-kanban/secure/CARD, outside every pro
   before/     the copies before the last ones, when the originals had changed at Accept
   home/       the home folder in the container, with Claude's conversations
   io/s        the socket on which the container reaches `kanban`, for this card only
+  still       a lock: see Room.turn()
   run.json    the session that runs now, under the lock `running`
 
 `kanban secure-run SPACE CARD claude ...` is what a tab runs. It makes the copies and the container, starts Claude in
@@ -53,7 +60,8 @@ def rooms_folder():
 
 
 def write_json(path, data, mode=0o600):
-    fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    remove_tree(path + ".new")
+    fd = os.open(path + ".new", os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
         f.flush()
@@ -70,7 +78,8 @@ def read_json(path):
 
 
 def remove_tree(path):
-    """Deletes a folder of a room, also when the session made something in it read-only."""
+    """Deletes what is at a path in a room, if anything, also when the session made something in it read-only.
+    Of a link only the link goes."""
 
     def again(remove, name, _error):
         with contextlib.suppress(FileNotFoundError):
@@ -79,8 +88,21 @@ def remove_tree(path):
                 os.chmod(name, 0o700)
             remove(name) if remove in (os.unlink, os.rmdir, os.remove) else shutil.rmtree(name, ignore_errors=True)
 
-    if os.path.lexists(path):
+    if os.path.islink(path) or os.path.lexists(path) and not os.path.isdir(path):
+        os.unlink(path)
+    elif os.path.lexists(path):
         shutil.rmtree(path, onerror=again)
+
+
+def real_folder(at, *names):
+    """A folder below one of a room that the container writes to. What isn't a folder on the way goes, above all a link,
+    which would lead out of the room."""
+    for name in names:
+        at = os.path.join(at, name)
+        if os.path.islink(at) or not os.path.isdir(at):
+            remove_tree(at)
+            os.mkdir(at, 0o700)
+    return at
 
 
 def docker(*args, timeout=60, **more):
@@ -166,14 +188,18 @@ def card_folders(board, card):
     return found, os.path.realpath(names[0])
 
 
-def ready(board, card):
-    """Refuses with the reason why a secure card can't start."""
-    if not sys.platform.startswith("linux"):
-        raise k.Refused("not-here", "secure cards work on Linux and WSL only")
+def docker_answers():
     r = docker("version", "--format", "{{.Server.Version}}", timeout=20)
     if r.returncode:
         why = (r.stderr.strip().splitlines() or ["it isn't installed"])[-1]
         raise k.Refused("no-docker", f"a secure card needs Docker, which doesn't answer: {k.shorten(why, 200)}")
+
+
+def ready(board, card):
+    """Refuses with the reason why a secure card can't start."""
+    if not sys.platform.startswith("linux"):
+        raise k.Refused("not-here", "secure cards work on Linux and WSL only")
+    docker_answers()
     if not tokens().get("claude"):
         raise k.Refused("no-token", f"a secure card needs a Claude token of its own. {LOGIN}")
     folders, _ = card_folders(board, card)
@@ -255,19 +281,20 @@ class Room:
             found, cwd = self.make(board, card, say, "fresh")
             by_path = {c.path: c for c in (copies.of(f, self.path("fresh", "copies", str(i)), self.path("fresh", "kept", str(i))) for i, f in enumerate(found))}
             left = []
-            for i, was in enumerate(old):
-                new = by_path.get(was.path)
-                if new is None or was.folder["git"] != new.folder["git"]:
-                    raise k.Refused("other-folders", f"{was.path} isn't what it was when it was copied: a repository came or went there")
-                if was.folder["git"]:
-                    conflicts = new.carry_over(was)
-                else:
-                    found_ready, conflicts = was.check(was.changes())
-                    was.bring(found_ready, self.path("undo"), new.at)
-                if conflicts:
-                    left.append(f"{was.path}: {k.shorten(', '.join(conflicts), 600)}. " + (
-                        f"Your earlier commits are on {new.folder['branch']}-before, from {copies.START}-before on"
-                        if was.folder["git"] else f"Your earlier version is in /kanban/before/{i}, and small files as they were before it in /kanban/before-kept/{i}/files"))
+            with self.boxed(old, fresh=by_path.values()):
+                for i, was in enumerate(old):
+                    new = by_path.get(was.path)
+                    if new is None or was.folder["git"] != new.folder["git"]:
+                        raise k.Refused("other-folders", f"{was.path} isn't what it was when it was copied: a repository came or went there")
+                    if was.folder["git"]:
+                        conflicts = new.carry_over(was, self.path("scratch", str(i)))
+                    else:
+                        found_ready, conflicts = was.check(was.changes())
+                        was.bring(found_ready, self.path("undo"), new.at)
+                    if conflicts:
+                        left.append(f"{was.path}: {k.shorten(', '.join(conflicts), 600)}. " + (
+                            f"Your earlier commits are on {new.folder['branch']}-before, from {copies.START}-before on"
+                            if was.folder["git"] else f"Your earlier version is in /kanban/before/{i}, and small files as they were before it in /kanban/before-kept/{i}/files"))
         except BaseException:
             remove_tree(self.path("fresh"))
             raise
@@ -311,6 +338,51 @@ class Room:
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(self.path("run.json"))
 
+    # Looking at what the container made.
+
+    @contextlib.contextmanager
+    def turn(self):
+        """Held by one that has the container stand still, and while it is started."""
+        with open(self.path("still"), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+
+    @contextlib.contextmanager
+    def still(self):
+        """The card's container stands still meanwhile: it can't put a link where a file or folder was just looked at."""
+        docker_answers()
+        with self.turn():
+            r = docker("pause", self.container)
+            try:
+                if docker("container", "inspect", "--format", "{{.State.Status}}", self.container).stdout.strip() == "running":
+                    raise k.Refused("running", f"the card's container couldn't be paused: {k.shorten(r.stderr.strip(), 200)}. Close its session and try again")
+                yield
+            finally:
+                docker("unpause", self.container)
+
+    @contextlib.contextmanager
+    def boxed(self, folders, fresh=()):
+        """Runs a container for git on these copies, which only reads them, and on `fresh` ones, which it changes. Git in a
+        copy can be set up to start any program: here that one finds the copies, no network, and an end with the look."""
+        folders, fresh = list(folders), [c for c in fresh if c.folder["git"]]
+        mounts = [(at, True) for c in folders for at in ([c.at] if c.folder["git"] else [c.at, c.kept])] + [(c.at, False) for c in fresh]
+        image = docker("container", "inspect", "--format", "{{.Image}}", self.container).stdout.strip() \
+            or image_for(self.meta["folders"][0]["path"], lambda text: None)
+        r = docker("run", "-d", "--rm", "--init", "--network", "none", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL",
+                   "--security-opt", "no-new-privileges", "--pids-limit", "8192", "--env", "HOME=/tmp", "--env", "GIT_OPTIONAL_LOCKS=0",
+                   *[x for at, read_only in mounts for x in mount(at, at, read_only)], "--entrypoint", "sleep", image, "4h", timeout=120)
+        if r.returncode:
+            raise k.Refused("no-container", f"Docker couldn't make the container that looks at the copies: {k.shorten(r.stderr.strip(), 300)}")
+        box = r.stdout.strip()
+        try:
+            for c in (*folders, *fresh):
+                c.box = ("docker", "exec", "-i", box)
+            yield
+        finally:
+            for c in (*folders, *fresh):
+                c.box = None
+            docker("rm", "-f", box)
+
     # Cleaning up.
 
     def drop_container(self):
@@ -321,11 +393,10 @@ class Room:
         self.drop_container()
         for name in os.listdir(self.at) if os.path.isdir(self.at) else []:
             if name not in ("meta.json", "home", "running", "run.json"):
-                remove_tree(self.path(name)) if os.path.isdir(self.path(name)) else os.unlink(self.path(name))
+                remove_tree(self.path(name))
         for name in k.names(self.path("home")):
             if name != ".claude":
-                path = self.path("home", name)
-                remove_tree(path) if os.path.isdir(path) and not os.path.islink(path) else os.unlink(path)
+                remove_tree(self.path("home", name))
 
 
 def move_contents(source, target):
@@ -338,6 +409,18 @@ def room_of(space, card_id):
     """The room of a card that has one, else None."""
     room = Room(space, card_id)
     return room if os.path.exists(room.path("meta.json")) else None
+
+
+def room_around(path):
+    """The room that a path is in, by the path alone; None outside of them. The container writes to most of it."""
+    name = os.path.relpath(path, os.path.realpath(rooms_folder())).split(os.sep)[0]
+    return None if name in (".", "..") else os.path.join(os.path.realpath(rooms_folder()), name)
+
+
+def leads_out(path, real):
+    """Whether a path in a room is really somewhere else, by a link that the container made. `real` is where it is."""
+    room = room_around(os.path.join(os.path.realpath(rooms_folder()), os.path.relpath(path, rooms_folder())))
+    return bool(room) and room_around(real) != room
 
 
 def begun(space, card):
@@ -455,6 +538,11 @@ def time_zone():
 
 
 def prepare_container(room, say):
+    label = docker("container", "inspect", "--format", '{{index .Config.Labels "herdr-kanban"}}', room.container)
+    if label.returncode == 0:  # left from a session that was cut off
+        r = docker("stop", "-t", "2", room.container)
+        if r.returncode:
+            raise k.Refused("no-container", f"Docker couldn't stop the container of the session before: {k.shorten(r.stderr.strip(), 300)}")
     for name in ("home", "io", "before", "before-kept"):
         os.makedirs(room.path(name), mode=0o700, exist_ok=True)
     os.makedirs(images(room), mode=0o700, exist_ok=True)
@@ -462,13 +550,11 @@ def prepare_container(room, say):
     home = os.path.realpath(os.path.expanduser("~"))
     for c in room.folders():
         if c.path.startswith(home + "/"):
-            os.makedirs(room.path("home", os.path.relpath(c.path, home)), exist_ok=True)
+            real_folder(room.path("home"), *os.path.relpath(c.path, home).split(os.sep))
     project = room.meta["folders"][0]["path"]
     own = os.path.join(project, ".kanban")
     made_of = digest(json.dumps(container_args(room, "")), *(contents(own) if os.path.isdir(own) else []))
-    label = docker("container", "inspect", "--format", '{{index .Config.Labels "herdr-kanban"}}', room.container)
     if label.returncode == 0 and label.stdout.strip() == made_of:
-        docker("stop", "-t", "2", room.container)  # left from a session that was cut off
         return
     room.drop_container()
     image = image_for(project, say)
@@ -485,15 +571,17 @@ HOOKS = {"SessionStart": "startup|resume|clear", "UserPromptSubmit": None, "PreT
 
 
 def prepare_home(room):
-    """The home folder in the container: the user's CLAUDE.md and skills as copies, and settings of its own."""
-    user, mine = k.claude_home(), room.path("home", ".claude")
-    os.makedirs(mine, mode=0o700, exist_ok=True)
+    """The home folder in the container: the user's CLAUDE.md and skills as copies, and settings of its own.
+
+    The session before could leave links in it. Its container has ended; what is written here is removed first."""
+    user, mine = k.claude_home(), real_folder(room.path("home"), ".claude")
     settings = read_json(os.path.join(user, "settings.json")) or {}
     hook = {"type": "command", "command": "kanban hook", "timeout": 30}
     write_json(os.path.join(mine, "settings.json"), {
         **{name: settings[name] for name in SETTINGS if name in settings},
         "hooks": {event: [{**({"matcher": matcher} if matcher else {}), "hooks": [hook]}] for event, matcher in HOOKS.items()}})
     if os.path.isfile(os.path.join(user, "CLAUDE.md")):
+        remove_tree(os.path.join(mine, "CLAUDE.md"))
         shutil.copyfile(os.path.join(user, "CLAUDE.md"), os.path.join(mine, "CLAUDE.md"))
     remove_tree(os.path.join(mine, "skills"))
     os.makedirs(os.path.join(mine, "skills"))
@@ -502,11 +590,12 @@ def prepare_home(room):
         if os.path.isfile(os.path.join(folder, "SKILL.md")):  # what a link points to is copied
             shutil.copytree(folder, os.path.join(mine, "skills", name), ignore_dangling_symlinks=True)
     # Without this Claude asks for a theme, and whether it may work in the folder.
-    state = read_json(room.path("home", ".claude.json")) or {}
+    kept = room.path("home", ".claude.json")
+    state = (None if os.path.islink(kept) else read_json(kept)) or {}
     state.update({"hasCompletedOnboarding": True, "hasSeenAutoModeEntryWarning": True})
     for folder in {room.meta["cwd"], *(f["path"] for f in room.meta["folders"])}:
         state.setdefault("projects", {}).setdefault(folder, {})["hasTrustDialogAccepted"] = True
-    write_json(room.path("home", ".claude.json"), state)
+    write_json(kept, state)
     # The user's name for commits, and GitHub by the token, also for addresses that would use an SSH key.
     helper = '!f() { test "$1" = get && echo username=x-access-token && echo "password=$KANBAN_GIT_TOKEN"; }; f'
     lines = ["[safe]\n\tdirectory = *", "[init]\n\tdefaultBranch = main",
@@ -515,7 +604,8 @@ def prepare_home(room):
     project = room.meta["folders"][0]["path"]
     who = {name: k.git(project, "config", f"user.{name}").stdout.strip() for name in ("name", "email")}
     lines.append("[user]\n" + "\n".join(f"\t{name} = {json.dumps(value, ensure_ascii=False)}" for name, value in who.items() if value))
-    with open(room.path("home", ".gitconfig"), "w", encoding="utf-8") as f:
+    remove_tree(room.path("home", ".gitconfig"))
+    with open(room.path("home", ".gitconfig"), "x", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
 
 
@@ -577,9 +667,11 @@ class Broker:
             back = self.not_yet(event)
             if back:
                 return {"stdout": json.dumps({"decision": "block", "reason": back}), "stderr": "", "code": 0}
-        here = request.get("cwd")
+        here = str(request.get("cwd") or "/")
+        if not os.path.isdir(here) or room_around(os.path.realpath(here)):  # git may run there, and not in a copy
+            here = "/"
         r = subprocess.run([sys.executable, "-I", os.path.abspath(k.__file__), *args], input=stdin, capture_output=True, text=True, timeout=120,
-                           cwd=here if here and os.path.isdir(here) else "/", env={
+                           cwd=here, env={
                                **{name: value for name, value in os.environ.items() if name not in ("CLAUDE_CODE_SESSION_ID", "HC_TERMINAL_ID")},
                                "CLAUDECODE": "1", "CLAUDE_CONFIG_DIR": self.room.path("home", ".claude"), "KANBAN_CARD": f"{self.room.space}:{self.room.card_id}",
                                **({"HC_TERMINAL_ID": self.terminal} if self.terminal else {}), **({"CLAUDE_CODE_SESSION_ID": session} if session else {})})
@@ -606,7 +698,15 @@ class Broker:
         card = k.card_of(self.store.load(self.room.space), self.room.card_id)
         if not card or card["column"] != "executing" or not at_work(card) or not all(s["done"] for s in card["checklist"]):
             return None
-        left = [why for why in (c.unfinished() for c in Room(self.room.space, self.room.card_id).folders() if c.folder["git"]) if why]
+        room = Room(self.room.space, self.room.card_id)
+        gits = [c for c in room.folders() if c.folder["git"]]
+        if not gits:
+            return None
+        try:
+            with room.boxed(gits):
+                left = [why for why in (c.unfinished() for c in gits) if why]
+        except k.Refused:
+            return None  # Accept looks again, and says why it can't
         return f"This card would go to Review now, but Accept can't bring this back: {'; '.join(left)}. " \
                "Commit what belongs to the work and delete the rest, then finish with the same message as before." if left else None
 
@@ -712,7 +812,8 @@ def make_copies(store, room, board, card, say):
 def in_container(store, room, terminal, card, args):
     broker = Broker(store, room, terminal)
     try:
-        r = docker("start", room.container)
+        with room.turn():
+            r = docker("start", room.container)
         if r.returncode:
             raise k.Refused("no-container", f"Docker couldn't start the container: {k.shorten(r.stderr.strip(), 300)}")
         if at_work(card):
@@ -768,6 +869,9 @@ def work_text(space, card):
     if at_work(card):
         lines.append("Leave out `kanban edit --branch`: it is written already. If you need another folder of the user's, ask for it: only a new start copies it.")
         lines.append("The user sees your changes with Show changes on the card, not in their own folders. Say so when you say where to look.")
+    elif k.quick_pending(card):
+        lines.append("Change nothing: these copies are thrown away. Only the user chooses the project and the folders, so leave out `--project`.")
+        lines.append("If the work needs another folder, it isn't simple.")
     else:
         lines.append("You plan it, so change nothing: these copies are thrown away. If the work needs other folders, put them on the card:")
         lines.append("  kanban edit --folder DIR      copied, too, from the next start on; --no-folder DIR takes it off")
@@ -780,21 +884,23 @@ def work_text(space, card):
 # --- Review and Accept ---------------------------------------------------------------------------
 
 
-def changes(space, card_id):
-    """What the card's session changed, for the board: [{ path, copy, changes: { path: what } }]."""
+def changes(space, card_id, full=False):
+    """What the card's session changed, for the board: [{ path, copy, changes: { path: what } }], and `diff` with every line."""
     room = room_of(space, card_id)
     if not room or not room.meta["folders"] or room.meta["applied"]:
         raise k.Refused("no-copies", f"card #{card_id} has no copies")
-    return [{"path": c.path, "copy": c.at, "changes": c.changes()} for c in room.folders()]
+    folders = room.folders()
+    with room.still(), room.boxed(folders):
+        return [{"path": c.path, "copy": c.at, "changes": c.changes(), **({"diff": c.diff()} if full else {})} for c in folders]
 
 
-def changes_text(space, card_id, full=False):
+def changes_text(found):
     lines = []
-    for c, found in zip(room_of(space, card_id).folders(), changes(space, card_id)):
-        lines.append(f"{found['path']}\n  copy: {found['copy']}")
-        lines += [f"  {what:8} {name}" for name, what in sorted(found["changes"].items())] or ["  nothing changed"]
-        if full and found["changes"]:
-            lines += ["", c.diff()]
+    for c in found:
+        lines.append(f"{c['path']}\n  copy: {c['copy']}")
+        lines += [f"  {what:8} {name}" for name, what in sorted(c["changes"].items())] or ["  nothing changed"]
+        if c.get("diff") and c["changes"]:
+            lines += ["", c["diff"]]
     return "\n".join(lines)
 
 
@@ -807,7 +913,22 @@ def accept(store, space, card_id, by):
     card = k.find(store.load(space), card_id)
     room = Room(space, card_id)
     if not room.meta["applied"]:
-        folders = room.folders()
+        sent_back = bring_back(store, space, card, room, by)
+        if sent_back:
+            return sent_back
+    with store.edit(space) as board:
+        card = k.find(board, card_id)
+        if card["column"] == "review":
+            card["work"] = None
+            card["copies"] = None
+            k.move_card(board, card, "done", by)
+    return card
+
+
+def bring_back(store, space, card, room, by):
+    """accept(), up to the originals. Returns the card when it goes back to its session, else None."""
+    card_id, folders = card["id"], room.folders()
+    with room.still(), room.boxed(folders):
         left = [why for why in (c.unfinished() for c in folders if c.folder["git"]) if why]
         if left:
             return back_to_work(store, space, card_id, by, ". ".join(left))
@@ -850,13 +971,7 @@ def accept(store, space, card_id, by):
             raise k.Refused("not-merged", f"{'; '.join(failed)}. Solve that, then accept it again")
         room.meta["applied"] = True
         room.save()
-    with store.edit(space) as board:
-        card = k.find(board, card_id)
-        if card["column"] == "review":
-            card["work"] = None
-            card["copies"] = None
-            k.move_card(board, card, "done", by)
-    return card
+    return None
 
 
 def back_to_work(store, space, card_id, by, why):

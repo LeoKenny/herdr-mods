@@ -159,8 +159,9 @@ Kanban agent and all other sessions have everything.
 ## Secure cards
 
 **Secure**, the shield on each card in Ideas and Tasks and a button in the open card (on from the start for cards from GitHub issues), protects your files from a mistake of an agent. The card's sessions run in a Docker
-container, on copies of its folders. Your own files change only when you accept the card in Review. It is no
-protection against hostile code: the agent has the internet, and Accept brings back what it made.
+container, on copies of its folders. Your own files change only when you accept the card in Review. Until then nothing in the
+container can start a program on this computer, change your files or read other folders than the copied ones. Two things stay open: the
+agent has the internet, so what is copied can leave, and Accept brings back what it made. So look at the changes before you accept.
 
 **Once, before the first one:** install Docker, and run `kanban secure-login` in a terminal. It asks for two tokens and
 keeps them in `~/.local/share/herdr-kanban/tokens.json`, readable for you only:
@@ -175,7 +176,8 @@ In the container they have the same paths. The copies are made when the work sta
 your `CLAUDE.md` and your own skills. Hooks, plugins, MCP servers and passwords in the settings of git stay out.
 
 **The work** goes as on any card: steps, questions, Stuck, Review, Send back. Claude always runs in Auto mode there.
-**Show changes** lists what it did and shows every line; the text below it says where the copies are.
+**Show changes** lists what it did and shows every line; the text below it says where the copies are. Don't run git, an
+editor or a program in the copies yourself: their settings are the agent's, and can start programs.
 
 **Accept** looks at everything first, and brings back all of it or nothing:
 
@@ -195,6 +197,11 @@ your `CLAUDE.md` and your own skills. Hooks, plugins, MCP servers and passwords 
 
 - The switch, the project and the folders can't change once the work has begun: accept the card or delete it.
 - Without Docker or a token the card doesn't start and says why. It never runs outside the container instead.
+- **Show changes** and Accept need Docker running, too, and say so when it isn't: git looks at the copies in a second container, without a network.
+  The card's own container is paused meanwhile, so its session stands still for a moment.
+- With "Just do it" the session can't choose the project or the folders: set them before you start the card. When you plan a card with
+  the agent, it can add folders, so look at them before you start the work.
+- A folder of a container can't be the project of a card.
 - The container and the copies stay until Accept, or until you delete the card. What the agent installs goes with the
   container. The copies need the space of the originals; a card that doesn't fit on the disk doesn't start.
 - A project that needs more tools has a `.kanban/Dockerfile` that begins with `ARG BASE` and `FROM $BASE`. What

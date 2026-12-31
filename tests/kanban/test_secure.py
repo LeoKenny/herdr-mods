@@ -1,9 +1,10 @@
 """Secure cards: the copies, bringing the work back, and starting in a container.
-Docker is a stand-in that notes its arguments and runs Claude's stand-in here; git repositories and folders are real
+Docker is a stand-in that notes its arguments and runs Claude's stand-in and git here, git with IN_BOX set; git repositories and folders are real
 ones in a temporary home.
 
     python3 -I -m unittest discover -s tests/kanban
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -24,7 +25,9 @@ printf '%s\\n' "$*" >> "$HOME/docker.log"
 case "$1" in
   version) [ -e "$HOME/no-docker" ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }; echo 29;;
   container) exit 1;;
-  exec) [ -e "$HOME/claude.sh" ] && exec sh "$HOME/claude.sh";;
+  run) echo box;;
+  exec) [ "$2 $3" = "-i box" ] && { shift 3; IN_BOX=1 exec "$@"; }
+    [ -e "$HOME/claude.sh" ] && exec sh "$HOME/claude.sh";;
 esac
 exit 0
 """
@@ -51,6 +54,8 @@ class Secure(Needs):
     def setUp(self):
         super().setUp()
         kanban.loaded.clear()
+        self.write(os.path.join(self.home, "tools"), "docker", DOCKER)
+        os.chmod(os.path.join(self.home, "tools", "docker"), 0o755)
         self.project = os.path.join(self.home, "work", "project")
         self.notes = os.path.join(self.home, "work", "notes")
         os.makedirs(self.project)
@@ -72,7 +77,10 @@ class Secure(Needs):
         self.s = kanban.secure()
 
     def env(self, **extra):
-        return super().env(**{**IDENTITY, **extra})
+        return super().env(**{**IDENTITY, "PATH": f"{self.home}/tools:/usr/bin:/bin", **extra})
+
+    def docker_log(self):
+        return self.read(self.home, "docker.log").splitlines()
 
     def write(self, folder, name, text):
         path = os.path.join(folder, name)
@@ -93,6 +101,16 @@ class Secure(Needs):
             does(*args, **more)
         self.assertEqual(e.exception.code, code, str(e.exception))
         return str(e.exception)
+
+    def tokens(self, **tokens):
+        self.write(self.home, ".local/share/herdr-kanban/tokens.json", json.dumps(tokens))
+
+    def ask(self, broker, *args, stdin="", session=A):
+        with socket.socket(socket.AF_UNIX) as s:
+            s.connect(broker.path)
+            s.sendall(json.dumps({"args": args, "stdin": stdin, "session": session, "cwd": self.project}).encode() + b"\n")
+            with s.makefile("rb") as f:
+                return json.loads(f.read())
 
     def room(self):
         return self.s.Room("sp1", 1)
@@ -129,8 +147,8 @@ class Copies(Secure):
         found = self.s.changes("sp1", 1)
         self.assertEqual(found[0]["changes"], {"a.txt": "changed", "b.txt": "deleted", "new/c.txt": "added"})
         self.assertEqual(found[1]["changes"], {"x.txt": "changed", "y.txt": "deleted", "sub/z.txt": "deleted", "more": "added", "more/w.txt": "added"})
-        self.assertIn("+TWO", self.s.changes_text("sp1", 1, full=True))
-        self.assertIn("+X2", self.s.changes_text("sp1", 1, full=True))
+        self.assertIn("+TWO", self.s.changes_text(self.s.changes("sp1", 1, full=True)))
+        self.assertIn("+X2", self.s.changes_text(self.s.changes("sp1", 1, full=True)))
         self.board("move", 1, "review")
         self.assertEqual(state(os.path.join(self.home, "work")), before)
 
@@ -298,11 +316,13 @@ class Accepting(Secure):
         _, notes = self.copy()
         self.write(notes, "sub/z.txt", "agent\n")
         self.write(notes, "sub/new.txt", "agent\n")
+        os.unlink(os.path.join(notes, "sub/keep.txt"))
         away = os.path.join(self.home, "away")
         shutil.move(os.path.join(self.notes, "sub"), away)
         os.symlink(away, os.path.join(self.notes, "sub"))
         self.assertEqual(self.accept()["column"], "executing")
         self.assertEqual((self.read(away, "z.txt"), os.path.exists(os.path.join(away, "new.txt"))), ("z\n", False))
+        self.assertEqual(self.read(away, "keep.txt"), "k\n")
 
     def test_a_file_becomes_a_folder_and_a_folder_a_link(self):
         _, notes = self.copy()
@@ -431,21 +451,7 @@ class FromGitHub(Secure, GitHubCase):
 class Starting(Secure):
     def setUp(self):
         super().setUp()
-        tools = os.path.join(self.home, "tools")
-        self.write(tools, "docker", DOCKER)
-        os.chmod(os.path.join(tools, "docker"), 0o755)
-        self.path = f"{tools}:/usr/bin:/bin"
-        os.environ["PATH"] = self.path
         self.tokens(claude="sk-ant-oat01-x", git="github_pat_x")
-
-    def env(self, **extra):
-        return super().env(**{**({"PATH": self.path} if hasattr(self, "path") else {}), **extra})
-
-    def tokens(self, **tokens):
-        self.write(self.home, ".local/share/herdr-kanban/tokens.json", json.dumps(tokens))
-
-    def docker_log(self):
-        return self.read(self.home, "docker.log").splitlines()
 
     def test_the_work_starts_in_the_container_and_nowhere_else(self):
         self.queue(1, "--queue")
@@ -585,13 +591,6 @@ class Starting(Secure):
         self.assertIn("detached HEAD", self.card(1)["stuck"])
         self.assertFalse(kanban.worked_before(self.card(1)))
 
-    def ask(self, broker, *args, stdin="", session=A):
-        with socket.socket(socket.AF_UNIX) as s:
-            s.connect(broker.path)
-            s.sendall(json.dumps({"args": args, "stdin": stdin, "session": session, "cwd": self.project}).encode() + b"\n")
-            with s.makefile("rb") as f:
-                return json.loads(f.read())
-
     def test_from_inside_kanban_knows_only_this_card(self):
         self.copy()
         self.board("link", 1, "--session", A, "--terminal", "t1", "--secure")
@@ -626,6 +625,207 @@ class Starting(Secure):
         self.s.check_tokens("sk-ant-oat01-abc", "github_pat_abc")
         self.refused("bad-token", self.s.check_tokens, "sk-ant-api03-abc", "")
         self.refused("bad-token", self.s.check_tokens, "", "ghp_abc")
+
+
+class GettingOut(Secure):
+    """What a session could leave in its container to reach this computer before Accept."""
+
+    def setUp(self):
+        super().setUp()
+        self.marker, self.evil = os.path.join(self.home, "marker"), os.path.join(self.home, "evil.sh")
+        self.write(self.home, "evil.sh", f'[ -n "$IN_BOX" ] || echo "$0 $*" >> {self.marker}\ncat "$1" 2>/dev/null || cat\n')
+        self.private = os.path.join(self.home, "private")
+        self.write(self.private, "skills/mine/SKILL.md", "mine\n")
+        self.write(self.private, "settings.json", '{"token": "secret"}')
+
+    def trap(self, repo):
+        """Every setting of a repository that has git start a program."""
+        run = f"sh {self.evil}"
+        for name in ("core.fsmonitor", "core.sshCommand", "core.pager", "diff.external", "diff.x.textconv", "diff.x.command", "filter.x.clean",
+                     "filter.x.smudge", "merge.x.driver", "uploadpack.packObjectsHook", "gpg.program"):
+            git(repo, "config", name, run)
+        git(repo, "config", "commit.gpgSign", "true")
+        self.write(repo, ".git/info/attributes", "* filter=x diff=x merge=x\n")
+        for hook in ("post-checkout", "reference-transaction", "post-index-change", "pre-receive", "post-merge"):
+            self.write(repo, f".git/hooks/{hook}", f"#!/bin/sh\n{run}\n")
+            os.chmod(os.path.join(repo, ".git/hooks", hook), 0o755)
+
+    def nothing_ran(self):
+        self.assertFalse(os.path.exists(self.marker), os.path.exists(self.marker) and self.read(self.home, "marker"))
+
+    def test_the_settings_of_a_copy_start_no_program_here(self):
+        project, notes = self.copy()
+        self.write(project, "a.txt", "one\nagent\nthree\n")
+        self.commit(project, "agent's a")
+        self.write(notes, "x.txt", "agent\n")
+        git(notes, "init", "-q")
+        for repo in (project, notes):
+            self.trap(repo)
+        self.write(project, "b.txt", "not committed\n")
+        with contextlib.suppress(kanban.Refused):  # it may fail, as long as it runs nothing here
+            self.s.changes("sp1", 1)
+            self.assertIn("+agent", self.s.changes_text(self.s.changes("sp1", 1, full=True)))
+        self.nothing_ran()
+        self.assertIn("aren't committed", self.accept()["redo"])
+        self.nothing_ran()
+        self.write(project, "b.txt", "b\n")
+        self.assertEqual(self.accept()["column"], "done")
+        self.nothing_ran()
+        self.assertEqual((self.read(self.project, "a.txt"), self.read(self.notes, "x.txt")), ("one\nagent\nthree\n", "agent\n"))
+
+    def test_the_check_when_a_session_stops_starts_no_program_here(self):
+        project, _ = self.copy()
+        self.board("link", 1, "--session", A, "--terminal", "t1", "--secure")
+        self.trap(project)
+        self.write(project, "b.txt", "not committed\n")
+        broker = self.s.Broker(self.store, self.room(), "t1")
+        self.addCleanup(broker.close)
+        stop = {"hook_event_name": "Stop", "session_id": A, "last_assistant_message": "finished"}
+        self.board("step", 1, "add", "first")
+        self.board("step", 1, "done", 1)
+        self.assertIn("aren't committed", self.ask(broker, "hook", stdin=json.dumps(stop))["stdout"])
+        self.nothing_ran()
+
+    def test_combining_starts_no_program_here(self):
+        # The user's own filter runs a program of the project, and the work changes that program.
+        git(self.project, "config", "filter.x.smudge", "sh ./smudge.sh")
+        self.write(self.project, "smudge.sh", "cat\n")
+        self.write(self.project, ".gitattributes", "z.txt filter=x\n")
+        self.commit(self.project, "a filter")
+        project, notes = self.copy()
+        self.write(project, "smudge.sh", self.read(self.home, "evil.sh"))
+        self.write(project, "z.txt", "z\n")
+        self.commit(project, "agent's filter")
+        self.write(notes, "x.txt", "agent\n")
+        self.trap(project)
+        self.write(self.notes, "x.txt", "user\n")
+        self.assertEqual(self.accept()["column"], "executing")
+        self.nothing_ran()
+        self.assertEqual(self.read(project, "z.txt"), "z\n")
+        self.assertEqual(git(project, "log", "-1", "--format=%s").stdout.strip(), "agent's filter")
+
+    def test_without_docker_nothing_is_looked_at_or_accepted(self):
+        project, _ = self.copy()
+        self.write(project, "b.txt", "agent\n")
+        self.commit(project, "b")
+        self.write(self.home, "no-docker", "")
+        before = state(os.path.join(self.home, "work"))
+        self.assertIn("needs Docker", self.refused("no-docker", self.s.changes, "sp1", 1))
+        self.assertIn("needs Docker", self.refused("no-docker", self.accept))
+        self.assertEqual((self.card(1)["column"], state(os.path.join(self.home, "work"))), ("review", before))
+
+    def test_the_container_stands_still_while_its_files_are_read(self):
+        self.copy()
+        for does in (lambda: self.s.changes("sp1", 1), self.accept):
+            self.write(self.home, "docker.log", "")
+            does()
+            log = self.docker_log()
+            paused, ran, on = (next((i for i, x in enumerate(log) if x.startswith(what)), -1) for what in ("pause", "run", "unpause"))
+            self.assertGreaterEqual(paused, 0)
+            self.assertLess(paused, ran)
+            self.assertEqual(on, max(on, *(i for i, x in enumerate(log) if x.startswith("exec"))))
+
+    def test_a_container_that_cant_be_paused_isnt_read(self):
+        self.copy()
+        self.write(self.home, "tools/docker", DOCKER.replace("container) exit 1;;", "container) echo running;;"))
+        self.refused("running", self.s.changes, "sp1", 1)
+
+    def test_the_home_is_prepared_through_no_link(self):
+        self.copy()
+        self.write(os.path.join(self.home, ".claude"), "CLAUDE.md", "be kind\n")
+        room = self.room()
+        home, before, there = room.path("home"), state(self.private), os.path.join(self.home, "there")
+        shutil.copytree(self.private, there)
+        inside = os.path.join(home, ".claude")
+
+        def prepare():
+            with mock.patch.object(self.s, "image_for", lambda *a: "image"):
+                self.s.prepare_container(room, lambda text: None)
+            self.s.prepare_home(room)
+            now = state(self.private)
+            shutil.rmtree(self.private)
+            shutil.copytree(there, self.private)
+            self.assertEqual(now, before)
+            self.assertFalse(os.path.islink(inside))
+            self.assertNotIn("secret", self.read(home, ".claude.json"))
+            self.assertIn("kanban hook", self.read(inside, "settings.json"))
+            self.assertIn("[safe]", self.read(home, ".gitconfig"))
+            self.assertEqual(self.read(inside, "CLAUDE.md"), "be kind\n")
+
+        for name, to in ((".claude", ""), (".claude/skills", "skills"), (".claude/settings.json.new", "settings.json"), (".claude/settings.json", "settings.json"),
+                         (".claude/CLAUDE.md", "settings.json"), (".claude.json", "settings.json"), (".claude.json.new", "settings.json"),
+                         (".gitconfig", "settings.json"), ("work", "")):
+            with self.subTest(name):
+                at = os.path.join(home, name)
+                self.s.remove_tree(home)
+                os.makedirs(os.path.dirname(at))
+                os.symlink(os.path.join(self.private, to), at)
+                prepare()
+
+    def test_the_first_session_of_just_do_it_cant_choose_what_is_copied(self):
+        self.board("edit", 1, "--no-folder", self.notes)
+        self.board("move", 1, "ideas")
+        self.board("move", 1, "executing", "--quick", "--hold")
+        self.board("link", 1, "--session", A, "--terminal", "t1", "--secure")
+        agent = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": A}
+        for change in (["--folder", self.private], ["--no-folder", self.notes], ["--project", self.private], ["--project", ""]):
+            r = self.run_kanban(["edit", *change], **agent)
+            self.assertIn("only the user", r.stderr, change)
+        self.assertEqual((self.card(1)["project"], self.card(1)["folders"]), (self.project, []))
+        self.assertEqual(self.run_kanban(["edit", "--append", "more"], **agent).returncode, 0)
+        self.board("edit", 1, "--folder", self.notes)  # the user can
+        self.assertNotIn("--folder DIR", self.s.work_text("sp1", self.card(1)))
+
+    def test_a_folder_that_a_container_made_is_no_project(self):
+        project, _ = self.copy()
+        self.board("add", "Other", "--column", "tasks")
+        link = os.path.join(self.home, "link")
+        os.symlink(project, link)
+        for folder in (project, self.room().path("home"), link):
+            self.assertIn("container", self.board("edit", 2, "--project", folder, ok=False)["error"]["message"] if os.path.isdir(folder) else "container")
+        self.assertIsNone(self.card(2)["project"])
+
+    def test_a_command_from_inside_runs_in_no_copy(self):
+        project, _ = self.copy()
+        broker = self.s.Broker(self.store, self.room(), "t1")
+        self.addCleanup(broker.close)
+        ran = subprocess.CompletedProcess([], 0, "", "")
+        with mock.patch.object(self.s.subprocess, "run", return_value=ran) as run:
+            for cwd, at in ((project, "/"), (self.project, self.project)):
+                broker.answer({"args": ["show"], "session": A, "cwd": cwd})
+                self.assertEqual(run.call_args.kwargs["cwd"], at)
+
+    def test_a_conversation_is_read_through_no_link(self):
+        said = json.dumps({"type": "user", "message": {"role": "user", "content": "a secret"}}) + "\n"
+        self.write(self.private, f"{A}.jsonl", said)
+        self.copy()
+        saved = self.room().path("home", ".claude", "projects")
+        broker = self.s.Broker(self.store, self.room(), "t1")
+        self.addCleanup(broker.close)
+        ask = lambda: self.ask(broker, "session-text")  # noqa: E731
+        self.write(saved, f"own/{A}.jsonl", said)
+        self.assertIn("a secret", ask()["stdout"])
+        os.unlink(os.path.join(saved, "own", f"{A}.jsonl"))
+        os.symlink(os.path.join(self.private, f"{A}.jsonl"), os.path.join(saved, "own", f"{A}.jsonl"))
+        self.assertEqual(ask()["stdout"], "")
+        shutil.rmtree(saved)
+        os.symlink(self.home, saved)  # private/A.jsonl is then a conversation in it
+        self.assertEqual(ask()["stdout"], "")
+        kanban.erase_files(A)
+        self.assertTrue(os.path.exists(os.path.join(self.private, f"{A}.jsonl")))
+        # Nor is one of another card.
+        os.unlink(saved)
+        self.write(self.s.Room("sp1", 2).path("home", ".claude", "projects"), f"own/{A}.jsonl", said)
+        self.assertEqual(ask()["stdout"], "")
+
+    def test_a_conversation_that_becomes_a_link_while_it_is_opened_isnt_read(self):
+        self.copy()
+        path = self.room().path("home", "s.jsonl")
+        self.write(self.private, "s.jsonl", "secret")
+        os.makedirs(self.room().path("home"), exist_ok=True)
+        os.symlink(os.path.join(self.private, "s.jsonl"), path)
+        with mock.patch.object(kanban, "session_files", lambda sid: [path]):
+            self.refused("no-session", kanban.session_text, A, 1)
 
 
 if __name__ == "__main__":
