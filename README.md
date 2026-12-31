@@ -98,7 +98,8 @@ What is still not verified or not done:
   "add more context" in an issue, changing the Status in a real GitHub Project (only read), "Just do it" that starts by
   itself for a new issue, and a board of another machine.
   A secure card was tried with the real Claude and Docker on a git project and a plain folder: work, Review, a conflict,
-  combining, Accept and clean-up. An image of a project's own was built and run, without a session. Not tried: a secure card on another machine.
+  combining, Accept and clean-up. Ways out of its container before Accept (settings of git, links in the home, a folder swapped while it
+  is read) were tried with the real Docker on a throwaway home, without Claude. An image of a project's own was built and run, without a session. Not tried: a secure card on another machine.
 - **`upstream/update.sh`** is tested against a local stand-in for upstream, not GitHub.
 - **Licences.** `filetree`, `file-icons` and the session-bar Claude plugin come from cybertron288's
   MIT repository (kept as MIT, with file-icons under Apache-2.0 because its marketplace notice says

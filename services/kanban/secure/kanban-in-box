@@ -3,15 +3,19 @@
 
 It does nothing itself: it hands what it was asked to the kanban command outside, over a socket, and prints the
 answer. That one works on this card only. `kanban hold` is the container's first process: it stays connected for
-as long as the session outside runs, and the container ends with it.
+as long as the session outside runs, and the container ends with it. Meanwhile it takes what Claude and git send to
+PORT to the proxy outside, which has their tokens (Proxy in secure.py): they can't use a socket that is a file.
 """
 
 import json
 import os
 import socket
 import sys
+import threading
 
 SOCKET = "/kanban/io/s"
+PROXY = "/kanban/io/p"
+PORT = 48377  # also in secure.py
 
 
 def ask(request):
@@ -23,9 +27,41 @@ def ask(request):
             return json.loads(f.read())
 
 
+def pump(source, target):
+    try:
+        while data := source.recv(1 << 16):
+            target.sendall(data)
+        target.shutdown(socket.SHUT_WR)
+    except OSError:  # one side is gone, so the other one has nobody to talk to
+        for s in (source, target):
+            try:
+                s.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+
+def carry(inside):
+    with inside, socket.socket(socket.AF_UNIX) as outside:
+        try:
+            outside.connect(PROXY)
+        except OSError:
+            return
+        back = threading.Thread(target=pump, args=(outside, inside), daemon=True)
+        back.start()
+        pump(inside, outside)
+        back.join()
+
+
+def listen():
+    with socket.create_server(("127.0.0.1", PORT), backlog=64) as server:
+        while True:
+            threading.Thread(target=carry, args=(server.accept()[0],), daemon=True).start()
+
+
 def main():
     args = sys.argv[1:]
     if args == ["hold"]:
+        threading.Thread(target=listen, daemon=True).start()
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(SOCKET)
             s.sendall(b'{"hold": true}\n')

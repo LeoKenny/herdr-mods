@@ -3,11 +3,16 @@ back at Accept.
 
 A git folder comes back as commits, a plain one file by file. Everything is looked at before anything is written,
 and what can't be written makes nothing change. `k` is the kanban command (see secure() there).
+
+Once a session had a copy, git runs on it only in a `box` (Box in secure.py): the settings in its .git can start any
+program. What comes out of there is data: text, and commits by git's own protocol.
 """
 
+import concurrent.futures
 import contextlib
 import json
 import os
+import shlex
 import shutil
 import stat
 
@@ -16,6 +21,7 @@ k = None  # set by whoever loads this
 SMALL = 1 << 20          # files up to this size are kept as they were, to compare and combine with
 START = "refs/kanban/start"   # in a copy: the commit that the card's work starts from
 SAFE = ("-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "commit.gpgSign=false")
+PLAINLY = ("--no-ext-diff", "--no-textconv")   # a diff shows what is there, not what a program makes of it
 COPIES_IN = 1800         # seconds that git may take for one step in a large repository
 AS_IT_WAS = "Files as they were when they were copied, not committed by the user"
 
@@ -149,7 +155,7 @@ class Plain:
     was copied, and the small files as they were."""
 
     def __init__(self, folder, at, kept):
-        self.folder, self.path, self.at, self.kept = folder, folder["path"], at, kept
+        self.folder, self.path, self.at, self.kept, self.box = folder, folder["path"], at, kept, None
 
     def make(self):
         entries, left_out = copy_tree(self.path, self.at)
@@ -229,7 +235,7 @@ class Plain:
                 good = self.unchanged(was[name], name, there, target, "times") or (there is None and wanted is None)
             else:
                 good = there is None or there["t"] == wanted["t"] == "d"
-            if good and wanted is not None:
+            if good:
                 good = self.reachable(onto, name, changes)
             if good:
                 ready[name] = what
@@ -238,7 +244,7 @@ class Plain:
         return ready, conflicts
 
     def reachable(self, onto, name, changes):
-        """Whether the folder of a path is a real one, or becomes one by the same changes: nothing is written through a link."""
+        """Whether the folder of a path is a real one, or becomes one by the same changes: nothing is written or deleted through a link."""
         folder = os.path.dirname(name)
         while folder:
             there, mine = look(os.path.join(onto, folder)), look(os.path.join(self.at, folder))
@@ -322,24 +328,32 @@ class Plain:
 
     def diff(self):
         """The changes as text."""
-        parts = []
-        for name, what in sorted(self.changes().items()):
+
+        def part(change):
+            name, what = change
             new, old = os.path.join(self.at, name), os.path.join(self.kept, "files", name)
             now = look(new)
             if (now or {"t": "f"})["t"] != "f":
-                parts.append(f"{what}: {name}\n")
-                continue
+                return f"{what}: {name}\n"
             if what != "added" and not os.path.exists(old):
-                parts.append(f"{what}: {name} (large)\n")
-                continue
-            r = k.git(self.at, *SAFE, "diff", "--no-index", "--", old if what != "added" else os.devnull, new if now else os.devnull)
+                return f"{what}: {name} (large)\n"
+            r = k.git("/", *SAFE, "diff", *PLAINLY, "--no-index", "--", old if what != "added" else os.devnull, new if now else os.devnull, through=boxed(self))
             lines = r.stdout.splitlines(keepends=True)
             start = next((i for i, x in enumerate(lines) if x.startswith(("@@", "Binary"))), len(lines))
-            parts.append(f"{what}: {name}\n" + "".join(lines[start:]))
-        return "\n".join(parts)
+            return f"{what}: {name}\n" + "".join(lines[start:])
+
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:  # each one is a `docker exec`, which takes a moment
+            return "\n".join(pool.map(part, sorted(self.changes().items())))
 
 
 # --- A git folder --------------------------------------------------------------------------------
+
+
+def boxed(copy):
+    """The command in front of git on a copy. Never without one: see above."""
+    if not copy.box:
+        raise k.Refused("no-box", f"git runs on the copy of {copy.path} only in a container")
+    return copy.box
 
 
 def must(r, what):
@@ -366,10 +380,28 @@ class Git:
     """
 
     def __init__(self, folder, at, kept):
-        self.folder, self.path, self.at, self.kept = folder, folder["path"], at, kept
+        self.folder, self.path, self.at, self.kept, self.box = folder, folder["path"], at, kept, None
 
-    def git(self, *args, timeout=COPIES_IN, **more):
-        return k.git(self.at, *SAFE, *args, timeout=timeout, **more)
+    def git(self, *args):
+        return k.git(self.at, *SAFE, *args, timeout=COPIES_IN, through=boxed(self))
+
+    def git_here(self, *args, **more):
+        """Git on this computer, only while the copy is made: no session had it yet."""
+        return k.git(self.at, *SAFE, *args, timeout=COPIES_IN, **more)
+
+    def side(self, command):
+        """The other side of a fetch or push: git in the box, which gets the path of the copy as its last argument."""
+        return shlex.join([*boxed(self), "git", *SAFE, command])
+
+    def fetch(self, into, *refs):
+        """Fetches from the copy into a repository that no session can reach."""
+        must(k.git(into, *SAFE, "fetch", "-q", "--no-tags", f"--upload-pack={self.side('upload-pack')}", self.at, *refs, timeout=COPIES_IN),
+             "git couldn't read the work in the copy")
+
+    def push(self, source, *refs):
+        """The other way: pushes from such a repository into the copy."""
+        must(k.git(source, *SAFE, "push", "-q", "--no-verify", "--no-signed", "--no-follow-tags", f"--receive-pack={self.side('receive-pack')}",
+                   self.at, *refs, timeout=COPIES_IN), "git couldn't put the earlier work into the fresh copy")
 
     def skipped(self):
         """What isn't copied: git's own folder, which is put together below, and other worktrees inside this one."""
@@ -405,7 +437,7 @@ class Git:
         self.clean_config()
         borrowed = os.path.join(repo, "objects", "info", "alternates")
         if os.path.exists(borrowed):  # objects in a folder that the container doesn't have
-            must(self.git("repack", "-a", "-d", "-q"), "git couldn't complete the copy")
+            must(self.git_here("repack", "-a", "-d", "-q"), "git couldn't complete the copy")
             os.unlink(borrowed)
 
         def taken(name):
@@ -415,30 +447,27 @@ class Git:
         while taken(name):
             n += 1
             name = f"{branch}-{n}"
-        must(self.git("checkout", "-q", "-B", name), "git couldn't make the branch in the copy")
-        self.git("update-index", "-q", "--refresh")  # the copied files have other times: without this every look reads all of them
-        dirty = must(self.git("status", "--porcelain"), "git can't read the copy")
+        must(self.git_here("checkout", "-q", "-B", name), "git couldn't make the branch in the copy")
+        self.git_here("update-index", "-q", "--refresh")  # the copied files have other times: without this every look reads all of them
+        dirty = must(self.git_here("status", "--porcelain"), "git can't read the copy")
         if dirty:
-            must(self.git("add", "-A"), "git couldn't add the files that aren't committed")
-            must(self.git("commit", "-q", "--no-verify", "--allow-empty", "-m", AS_IT_WAS, env=IDENTITY), "git couldn't keep the files that aren't committed")
-        must(self.git("update-ref", START, "HEAD"), "git couldn't mark the start")
+            must(self.git_here("add", "-A"), "git couldn't add the files that aren't committed")
+            must(self.git_here("commit", "-q", "--no-verify", "--allow-empty", "-m", AS_IT_WAS, env=IDENTITY), "git couldn't keep the files that aren't committed")
+        must(self.git_here("update-ref", START, "HEAD"), "git couldn't mark the start")
         self.folder.update({"branch": name, "target": target, "snapshot": bool(dirty), "left_out": left_out})
 
     def clean_config(self):
         """The copy's settings, without where the original is, and without passwords: the container has one of its own."""
         config = ("config", "--file", os.path.join(self.at, ".git", "config"))
-        self.git(*config, "core.bare", "false")
-        self.git(*config, "--unset-all", "core.worktree")
-        for line in self.git(*config, "--null", "--list").stdout.split("\0"):
+        self.git_here(*config, "core.bare", "false")
+        self.git_here(*config, "--unset-all", "core.worktree")
+        for line in self.git_here(*config, "--null", "--list").stdout.split("\0"):
             key, _, value = line.partition("\n")
             if key.startswith("credential.") or key.endswith(".extraheader"):
-                self.git(*config, "--unset-all", key)
+                self.git_here(*config, "--unset-all", key)
             elif key.startswith("remote.") and key.endswith(("url",)) and value.startswith("http") and "@" in value.split("/")[2]:
                 scheme, _, rest = value.partition("://")
-                self.git(*config, "--replace-all", key, f"{scheme}://{rest.partition('@')[2]}")
-
-    def start(self):
-        return must(self.git("rev-parse", "--verify", START), "the copy has lost the commit it started from")
+                self.git_here(*config, "--replace-all", key, f"{scheme}://{rest.partition('@')[2]}")
 
     def unfinished(self):
         """Why the copy isn't ready for Accept, for its session; None when it is."""
@@ -446,10 +475,10 @@ class Git:
         branch = self.folder["branch"]
         if on != branch:
             return f"{self.path} is on {on or 'no branch'}, and only commits on {branch} are brought back"
-        what = k.under_way(self.at)
+        what = k.under_way(self.at, os.path.join(self.at, ".git"))
         if what:
             return f"{what} is under way in {self.path}"
-        left = k.tree_state(self.at, timeout=k.MERGE_TIMEOUT)["dirty"]
+        left = k.tree_state(self.at, timeout=k.MERGE_TIMEOUT, through=boxed(self))["dirty"]
         return f"{self.path} has files that aren't committed: {k.shorten(', '.join(left), 300)}" if left else None
 
     def changes(self):
@@ -465,17 +494,13 @@ class Git:
     def diff(self):
         log = self.git("log", "--reverse", "--format=%h %s", f"{START}..HEAD").stdout
         new = self.git("ls-files", "--others", "--exclude-standard").stdout
-        return (f"Commits:\n{log}\n" if log else "") + self.git("diff", START).stdout \
+        return (f"Commits:\n{log}\n" if log else "") + self.git("diff", *PLAINLY, START).stdout \
             + (f"\nNew files that aren't committed:\n{new}" if new else "")
 
     # Bringing it back. Everything is tried in `scratch`, a repository that only borrows the original's objects.
 
-    def prepare(self, scratch):
-        """Looks whether the work can be merged. Returns (commit to merge or None, why the user has to do
-        something first or None, conflicting files)."""
-        path, branch, target = self.path, self.folder["branch"], self.folder["target"]
-        if self.folder.get("merged"):  # an Accept before this one got as far as the push
-            return self.folder["merged"], None, []
+    def borrow(self, scratch):
+        """Makes `scratch`, and fetches the work and its start into it. Returns their commits, (start, tip)."""
         shutil.rmtree(scratch, ignore_errors=True)
         os.makedirs(scratch)
         must(k.git(scratch, "init", "-q", "--bare"), "git couldn't try the merge")
@@ -484,9 +509,16 @@ class Git:
             f.write(os.path.join(common, "objects") + "\n")
         if os.path.exists(os.path.join(common, "shallow")):
             shutil.copy2(os.path.join(common, "shallow"), scratch)
-        must(k.git(scratch, "fetch", "-q", "--no-tags", self.at, f"+refs/heads/{branch}:refs/heads/work", f"+{START}:{START}", timeout=COPIES_IN),
-             "git couldn't read the work in the copy")
-        start, tip = k.git_sha(scratch, START), k.git_sha(scratch, "refs/heads/work")
+        self.fetch(scratch, f"+refs/heads/{self.folder['branch']}:refs/heads/work", f"+{START}:{START}")
+        return k.git_sha(scratch, START), k.git_sha(scratch, "refs/heads/work")
+
+    def prepare(self, scratch):
+        """Looks whether the work can be merged. Returns (commit to merge or None, why the user has to do
+        something first or None, conflicting files)."""
+        path, target = self.path, self.folder["target"]
+        if self.folder.get("merged"):  # an Accept before this one got as far as the push
+            return self.folder["merged"], None, []
+        start, tip = self.borrow(scratch)
         if start == tip:
             return None, None, []
         modules = [x for x in k.git(scratch, "diff-tree", "-r", "--no-renames", start, tip).stdout.splitlines() if "160000" in x.split()[:2]]
@@ -553,18 +585,19 @@ class Git:
         k.clean_up(path, work)
         return None
 
-    def carry_over(self, old):
+    def carry_over(self, old, scratch):
         """In a fresh copy: the work of the copy before it, when it still fits. Its branch and its start are
         there in any case, as BRANCH-before and START-before. Returns the conflicting files."""
-        branch = self.folder["branch"]
-        must(self.git("fetch", "-q", "--no-tags", old.at, f"+refs/heads/{old.folder['branch']}:refs/heads/{branch}-before",
-                      f"+{START}:{START}-before"), "git couldn't read the earlier work")
-        start, tip = k.git_sha(self.at, f"{START}-before"), k.git_sha(self.at, f"refs/heads/{branch}-before")
+        start, tip = old.borrow(scratch)
+        self.push(scratch, f"refs/heads/work:refs/heads/{self.folder['branch']}-before", f"{START}:{START}-before")
         if start == tip:
             return []
-        result, conflicts = replay(self.at, start, tip, self.start())
+        self.fetch(scratch, f"+{START}:{START}-fresh")
+        result, conflicts = replay(scratch, start, tip, k.git_sha(scratch, f"{START}-fresh"))
         if not conflicts:
+            self.push(scratch, f"{result}:{START}-result")
             must(self.git("reset", "-q", "--hard", result), "git couldn't put the earlier work on the fresh copy")
+            self.git("update-ref", "-d", f"{START}-result")
         return conflicts
 
 
