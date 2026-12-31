@@ -69,6 +69,13 @@ test("a host is added at the end once, and removed by name", () => {
   assert.equal(S.removeHost('["local","duat"]', "duat"), '["local"]');
 });
 
+test("a hosts file with a typo is not rewritten, so its servers are not lost", () => {
+  const typo = '["local","duat","dgx01",]';
+  assert.throws(() => S.addHost(typo, "new"), /hosts\.json is not valid JSON/);
+  assert.throws(() => S.removeHost(typo, "duat"), /hosts\.json is not valid JSON/);
+  assert.equal(S.addHost(" \n", "duat"), '["local","duat"]', "a blank file holds nothing to lose");
+});
+
 test("a server behind a gateway is reached through it, and shown by its own name", () => {
   const args = S.sshArgs("dgx01 via hypnos");
   assert.equal(args.at(-2), "hypnos");

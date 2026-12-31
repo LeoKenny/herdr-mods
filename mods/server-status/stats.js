@@ -178,13 +178,22 @@ export function readHosts(text) {
   }
 }
 
+// The hosts of a file about to be rewritten. Throws on text that isn't JSON: readHosts' fallback,
+// saved over a typo, would erase the other servers.
+function hostsToEdit(text) {
+  if (text?.trim()) {
+    try { JSON.parse(text); } catch { throw new Error("hosts.json is not valid JSON; fix it first"); }
+  }
+  return readHosts(text);
+}
+
 // The hosts file with a server added (at the end) or taken out.
 export function addHost(text, entry) {
-  const hosts = readHosts(text);
+  const hosts = hostsToEdit(text);
   return JSON.stringify(hosts.includes(entry) ? hosts : [...hosts, entry]);
 }
 export function removeHost(text, entry) {
-  return JSON.stringify(readHosts(text).filter((h) => h !== entry));
+  return JSON.stringify(hostsToEdit(text).filter((h) => h !== entry));
 }
 
 // How long to wait before probing a server again: `every` while it answers; after `fails` misses
