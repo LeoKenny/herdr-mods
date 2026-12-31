@@ -7,6 +7,7 @@ that were copied. It has the internet, and Accept brings back what it made. So w
   files    of a copy are read while the card's container is paused: Room.still(). No link in them is followed
   home/    is prepared while no container runs, and a link in it is removed, never written through: real_folder()
   kanban   from inside knows this card only (AGENT_COMMANDS, KANBAN_CARD), and runs in no folder of a room
+  tokens   stay here: Claude and git inside send their requests to Proxy, which adds them, for the few it lets through
 
 Each card has a room, ~/.local/share/herdr-kanban/secure/CARD, outside every project:
   meta.json   which folders were copied, and how far the card is: see Room
@@ -15,6 +16,7 @@ Each card has a room, ~/.local/share/herdr-kanban/secure/CARD, outside every pro
   before/     the copies before the last ones, when the originals had changed at Accept
   home/       the home folder in the container, with Claude's conversations
   io/s        the socket on which the container reaches `kanban`, for this card only
+  io/p        the one on which it reaches Proxy
   still       a lock: see Room.turn()
   run.json    the session that runs now, under the lock `running`
 
@@ -23,10 +25,13 @@ it, and answers `kanban` from inside for as long as Claude runs. The container e
 `k` is the kanban command (see secure() there).
 """
 
+import base64
 import contextlib
 import csv
 import fcntl
 import hashlib
+import http.client
+import http.server
 import io
 import json
 import os
@@ -34,6 +39,7 @@ import re
 import shutil
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -48,6 +54,7 @@ SPARE = 2 << 30          # bytes that stay free on the disk
 SYSTEM = ("/bin", "/boot", "/dev", "/etc", "/kanban", "/lib", "/lib64", "/proc", "/root", "/run", "/sbin", "/sys", "/usr", "/var")
 AGENT_COMMANDS = ("show", "edit", "step", "needs", "idea", "ideas", "session-text", "simple", "not-simple", "agree", "start", "ask",
                   "stuck", "review", "done", "hook")
+PORT = 48377             # where the container has the proxy; also in kanban-in-box
 LOGIN = "Run `kanban secure-login` in a terminal"
 
 
@@ -530,6 +537,8 @@ def container_args(room, image):
     return ["--init", "--user", f"{os.getuid()}:{os.getgid()}", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--pids-limit", "8192", "--shm-size", "1g", "--hostname", room.name, "--workdir", room.meta["cwd"],
             "--env", f"HOME={home}", "--env", f"TZ={time_zone()}",
+            # Claude wants a token to start. This one is worth nothing: Proxy puts the real one in its place.
+            "--env", f"ANTHROPIC_BASE_URL=http://127.0.0.1:{PORT}/anthropic", "--env", "CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-kept-outside-the-container",
             *[x for m in mounts for x in mount(*m)], "--entrypoint", "kanban", image, "hold"]
 
 
@@ -596,17 +605,129 @@ def prepare_home(room):
     for folder in {room.meta["cwd"], *(f["path"] for f in room.meta["folders"])}:
         state.setdefault("projects", {}).setdefault(folder, {})["hasTrustDialogAccepted"] = True
     write_json(kept, state)
-    # The user's name for commits, and GitHub by the token, also for addresses that would use an SSH key.
-    helper = '!f() { test "$1" = get && echo username=x-access-token && echo "password=$KANBAN_GIT_TOKEN"; }; f'
-    lines = ["[safe]\n\tdirectory = *", "[init]\n\tdefaultBranch = main",
-             f'[credential "https://github.com"]\n\thelper = {json.dumps(helper)}',
-             '[url "https://github.com/"]\n\tinsteadOf = git@github.com:\n\tinsteadOf = ssh://git@github.com/']
+    # The user's name for commits, and GitHub through Proxy, also for addresses that would use an SSH key.
+    lines = ["[safe]\n\tdirectory = *", "[init]\n\tdefaultBranch = main", f'[url "http://127.0.0.1:{PORT}/github/"]\n'
+             + "\n".join(f"\tinsteadOf = {address}" for address in ("https://github.com/", "git@github.com:", "ssh://git@github.com/"))]
     project = room.meta["folders"][0]["path"]
     who = {name: k.git(project, "config", f"user.{name}").stdout.strip() for name in ("name", "email")}
     lines.append("[user]\n" + "\n".join(f"\t{name} = {json.dumps(value, ensure_ascii=False)}" for name, value in who.items() if value))
     remove_tree(room.path("home", ".gitconfig"))
     with open(room.path("home", ".gitconfig"), "x", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
+
+
+# --- The proxy that has the tokens ---------------------------------------------------------------
+
+
+BODY = 64 << 20          # bytes of a request; Anthropic takes 32 MB
+HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"}
+OURS = HOP | {"host", "content-length", "expect", "authorization", "x-api-key", "cookie"}
+REPO = r"/(?!\.)[\w.-]+/(?!\.)[\w.-]+"
+
+
+def way_out(method, path):
+    """Where a request from the container goes, as (host, path, Authorization); None when it goes nowhere. Only what a session
+    needs: questions to Claude, and reading a repository, as a push is another address."""
+    saved = tokens()
+    if (method == "POST" and re.fullmatch(r"/anthropic/v1/messages(/count_tokens)?(\?[\w=&.-]*)?", path)) \
+            or (method in ("GET", "HEAD") and re.fullmatch(r"/anthropic/(v1/models(/[\w.-]+)?(\?[\w=&.-]*)?|api/hello)", path)):
+        return "api.anthropic.com", path.removeprefix("/anthropic"), f"Bearer {saved.get('claude')}"
+    if (method == "GET" and re.fullmatch(rf"/github{REPO}/info/refs\?service=git-upload-pack", path)) \
+            or (method == "POST" and re.fullmatch(rf"/github{REPO}/git-upload-pack", path)):
+        user = base64.b64encode(f"x-access-token:{saved['git']}".encode()).decode() if saved.get("git") else None
+        return "github.com", path.removeprefix("/github"), user and f"Basic {user}"
+    return None
+
+
+class Forward(http.server.BaseHTTPRequestHandler):
+    """One request of the container. Its own idea of who it is, is dropped."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_args):  # the terminal is Claude's
+        pass
+
+    def body(self):
+        """What came with the request; None when it can't be read or is too much."""
+        if "chunked" not in self.headers.get("Transfer-Encoding", "").lower():
+            size = self.headers.get("Content-Length", "0")
+            return self.rfile.read(int(size)) if re.fullmatch(r"\d{1,9}", size) and int(size) <= BODY else None
+        parts, total = [], 0
+        while True:
+            line = self.rfile.readline(100).split(b";")[0].strip()
+            if not re.fullmatch(rb"[0-9a-fA-F]{1,8}", line):
+                return None
+            size = int(line, 16)
+            total += size
+            if total > BODY:
+                return None
+            if not size:
+                while self.rfile.readline(1 << 16).strip():  # trailers
+                    pass
+                return b"".join(parts)
+            parts.append(self.rfile.read(size))
+            self.rfile.readline(10)
+
+    def forward(self):
+        self.close_connection = True
+        to, body = way_out(self.command, self.path), self.body()
+        if not to or body is None:
+            return self.say(403, "kanban: this isn't let out of the container of a secure card: only questions to Claude and reading from GitHub are")
+        host, path, who = to
+        headers = {name: value for name, value in self.headers.items() if name.lower() not in OURS}
+        if who:
+            headers["Authorization"] = who
+        there = http.client.HTTPSConnection(host, timeout=900)
+        try:
+            there.request(self.command, path, body=body if self.command == "POST" else None, headers=headers)
+            answer = there.getresponse()
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            there.close()
+            return self.say(502, f"kanban: {host} can't be reached: {type(e).__name__}")
+        with contextlib.closing(there):
+            self.send_response_only(answer.status, answer.reason)
+            for name, value in answer.getheaders():
+                if name.lower() == "location":  # a repository that was renamed
+                    value = value.replace("https://github.com/", f"http://127.0.0.1:{PORT}/github/")
+                if name.lower() not in HOP | {"set-cookie"}:
+                    self.send_header(name, value)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            while data := answer.read1(1 << 16):  # as it comes: Claude shows it while it is written
+                self.wfile.write(data)
+
+    do_GET = do_HEAD = do_POST = forward
+
+    def say(self, code, text):
+        data = text.encode()
+        self.send_response_only(code)
+        for name, value in (("Content-Type", "text/plain"), ("Content-Length", str(len(data))), ("Connection", "close")):
+            self.send_header(name, value)
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+
+class Proxy(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    """Takes the container's requests to Anthropic and GitHub, and adds the user's tokens, which so never get into it."""
+
+    daemon_threads = True
+    request_queue_size = 64
+
+    def __init__(self, room):
+        path = room.path("io", "p")
+        os.makedirs(room.path("io"), mode=0o700, exist_ok=True)
+        remove_tree(path)
+        super().__init__(path, Forward)
+        os.chmod(path, 0o600)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def handle_error(self, request, client_address):  # a side that went away; the terminal is Claude's
+        pass
+
+    def close(self):
+        self.shutdown()
+        self.server_close()
 
 
 # --- `kanban` from inside ------------------------------------------------------------------------
@@ -810,7 +931,7 @@ def make_copies(store, room, board, card, say):
 
 
 def in_container(store, room, terminal, card, args):
-    broker = Broker(store, room, terminal)
+    broker, proxy = Broker(store, room, terminal), Proxy(room)
     try:
         with room.turn():
             r = docker("start", room.container)
@@ -819,12 +940,9 @@ def in_container(store, room, terminal, card, args):
         if at_work(card):
             begin(store, room, card)
         report("clear")
-        saved = tokens()
-        secrets = {"CLAUDE_CODE_OAUTH_TOKEN": saved["claude"], "KANBAN_GIT_TOKEN": saved.get("git") or ""}
         passed = [name for name in ("TERM", "COLORTERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION") if os.environ.get(name)]
-        # Only the names of the secrets are in the arguments, which every user of the machine can read.
-        claude = subprocess.Popen(["docker", "exec", *(["-it"] if sys.stdin.isatty() else ["-i"]), *[x for name in (*passed, *secrets) for x in ("--env", name)],
-                                   "--workdir", room.meta["cwd"], room.container, *args], env={**os.environ, **secrets})
+        claude = subprocess.Popen(["docker", "exec", *(["-it"] if sys.stdin.isatty() else ["-i"]), *[x for name in passed for x in ("--env", name)],
+                                   "--workdir", room.meta["cwd"], room.container, *args])
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         try:
             return claude.wait()
@@ -834,6 +952,7 @@ def in_container(store, room, terminal, card, args):
     finally:
         broker.close()  # `kanban hold` ends, and the container with it
         docker("stop", "-t", "3", room.container)
+        proxy.close()
 
 
 def not_started(store, space, card_id, session, why, undo):

@@ -170,6 +170,11 @@ keeps them in `~/.local/share/herdr-kanban/tokens.json`, readable for you only:
 - a fine-grained GitHub token with *Contents: Read-only*, so that the agent can fetch but never push. It is only
   needed for projects with a remote.
 
+Neither token gets into the container. Claude and git there send their requests to a small proxy in the card's tab, which adds the
+tokens. It lets through questions to Claude and reading from GitHub, and nothing else. The agent can still use both that way
+while its session runs: ask Claude on your account, and read every repository that the GitHub token can read. So
+give that token only the repositories that such cards need. `gh`, the GitHub API and Git LFS have no login in the container.
+
 **What is copied:** the card's project (the whole repository, when it is in one), as it is at that moment, with
 uncommitted and ignored files, but without other worktrees; and the folders that you add with **Copy another folder**.
 In the container they have the same paths. The copies are made when the work starts. Nothing else of yours is there but copies of

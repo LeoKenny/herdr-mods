@@ -4,15 +4,21 @@ ones in a temporary home.
 
     python3 -I -m unittest discover -s tests/kanban
 """
+import base64
 import contextlib
 import hashlib
+import http.client
+import http.server
 import json
 import os
 import shutil
 import socket
 import subprocess
 import sys
+import threading
+import time
 import unittest
+from importlib.machinery import SourceFileLoader
 from unittest import mock
 
 from test_accept import GIT_ENV, IDENTITY, git, has_ref
@@ -559,13 +565,28 @@ class Starting(Secure):
         self.assertIn(f"--user {os.getuid()}:{os.getgid()} --cap-drop ALL --security-opt no-new-privileges", create)
         ran = next(x for x in log if x.startswith("exec"))
         self.assertTrue(ran.endswith(f"claude --permission-mode=auto --session-id {A} do it"), ran)
-        self.assertNotIn("sk-ant", "\n".join(log))
+        self.assertNotIn("sk-ant-oat01-x", "\n".join(log))
+        self.assertNotIn("github_pat", "\n".join(log))
+        self.assertIn("ANTHROPIC_BASE_URL=http://127.0.0.1:", create)
+        self.assertFalse(os.path.exists(room.path("io", "p")) and self.reaches(room.path("io", "p")))  # it ended with the session
         inside = room.path("home", ".claude")
         self.assertEqual((self.read(inside, "CLAUDE.md"), self.read(inside, "skills/mine/SKILL.md")), ("be kind\n", "mine\n"))
         settings = json.loads(self.read(inside, "settings.json"))
         self.assertEqual((settings["model"], "permissions" in settings, len(settings["hooks"])), ("sonnet", False, 8))
         self.assertEqual(state(user), before)
         self.assertEqual(self.card(1)["work"], {"branch": "card-1-sp1", "target": "main", "worktree": None, "tip": None})
+
+    def reaches(self, path):
+        with socket.socket(socket.AF_UNIX) as s:
+            return s.connect_ex(path) == 0
+
+    def test_the_session_gets_no_token(self):
+        self.begin()
+        self.write(self.home, "claude.sh", 'env > "$HOME/env.txt"')
+        self.secure_run()
+        found = self.read(self.home, "env.txt") + self.read(self.room().path("home"), ".gitconfig") + self.read(self.room().path("home"), ".claude.json")
+        for token in ("sk-ant-oat01-x", "github_pat_x"):
+            self.assertNotIn(token, found)
 
     def test_the_copies_stay_once_the_work_has_begun(self):
         self.board("link", 1, "--session", A, "--terminal", "t1", "--secure")
@@ -625,6 +646,102 @@ class Starting(Secure):
         self.s.check_tokens("sk-ant-oat01-abc", "github_pat_abc")
         self.refused("bad-token", self.s.check_tokens, "sk-ant-api03-abc", "")
         self.refused("bad-token", self.s.check_tokens, "", "ghp_abc")
+
+
+class Upstream(http.server.BaseHTTPRequestHandler):
+    """Anthropic and GitHub: notes what it is asked, and answers in two parts, the second one once `go` is set."""
+
+    def do_GET(self):
+        self.server.seen.append((self.command, self.path, dict(self.headers), self.rfile.read(int(self.headers.get("Content-Length", 0)))))
+        self.send_response(301 if "/old/" in self.path else 200)
+        self.send_header("Location", "https://github.com/me/new/info/refs?service=git-upload-pack")
+        self.send_header("Set-Cookie", "a=b")
+        self.end_headers()
+        self.wfile.write(b"first")
+        self.server.go.wait(10)
+        self.wfile.write(b" second")
+
+    do_POST = do_GET
+
+    def log_message(self, *_args):
+        pass
+
+
+class Tokens(Secure):
+    """The proxy, asked through the port that `kanban hold` opens in the container."""
+
+    def setUp(self):
+        super().setUp()
+        self.tokens(claude="sk-ant-oat01-x", git="github_pat_x")
+        self.upstream = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+        self.upstream.seen, self.upstream.go = [], threading.Event()
+        self.upstream.go.set()
+        threading.Thread(target=self.upstream.serve_forever, daemon=True).start()
+        self.addCleanup(self.upstream.server_close)
+        self.addCleanup(self.upstream.shutdown)
+        self.hosts, plain = [], http.client.HTTPConnection
+
+        def connect(host, timeout):
+            self.hosts.append(host)
+            return plain("127.0.0.1", self.upstream.server_port, timeout=timeout)
+
+        patch = mock.patch.object(self.s.http.client, "HTTPSConnection", connect)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.copy()
+        proxy = self.s.Proxy(self.room())
+        self.addCleanup(proxy.close)
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            box = SourceFileLoader("box", os.path.join(os.path.dirname(SCRIPT), "secure", "kanban-in-box")).load_module()
+        self.assertEqual(box.PORT, self.s.PORT)
+        with socket.create_server(("127.0.0.1", 0)) as free:
+            self.port = free.getsockname()[1]
+        box.PORT, box.PROXY = self.port, self.room().path("io", "p")
+        threading.Thread(target=box.listen, daemon=True).start()
+
+    def send(self, method, path, body=None, **headers):
+        for _ in range(100):
+            there = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            try:
+                there.request(method, path, body, headers, encode_chunked=headers.get("Transfer-Encoding") == "chunked")
+                return there.getresponse()
+            except ConnectionRefusedError:  # the port isn't open yet
+                time.sleep(0.02)
+        self.fail("no port")
+
+    def test_a_question_to_claude_gets_the_token_and_comes_back_as_it_is_written(self):
+        self.upstream.go.clear()
+        r = self.send("POST", "/anthropic/v1/messages?beta=true", b"{}", **{"Authorization": "Bearer placeholder", "x-api-key": "k", "anthropic-beta": "b"})
+        self.assertEqual((r.status, r.read1(5), r.getheader("Set-Cookie")), (200, b"first", None))
+        self.upstream.go.set()
+        self.assertEqual(r.read(), b" second")
+        [(method, path, headers, body)] = self.upstream.seen
+        self.assertEqual((self.hosts, method, path, body), (["api.anthropic.com"], "POST", "/v1/messages?beta=true", b"{}"))
+        self.assertEqual((headers["Authorization"], headers.get("x-api-key"), headers["anthropic-beta"]), ("Bearer sk-ant-oat01-x", None, "b"))
+
+    def test_github_is_read_with_the_token(self):
+        r = self.send("GET", "/github/me/app.git/info/refs?service=git-upload-pack")
+        self.assertEqual(r.read(), b"first second")
+        self.send("POST", "/github/me/app.git/git-upload-pack", iter([b"want ", b"this"]), **{"Transfer-Encoding": "chunked"}).read()
+        self.assertEqual((self.hosts, self.upstream.seen[1][1], self.upstream.seen[1][3]), (["github.com"] * 2, "/me/app.git/git-upload-pack", b"want this"))
+        for _, _, headers, _ in self.upstream.seen:
+            self.assertEqual(base64.b64decode(headers["Authorization"].split()[1]), b"x-access-token:github_pat_x")
+        self.tokens(claude="sk-ant-oat01-x")  # without one, public repositories can still be read
+        self.send("GET", "/github/me/app/info/refs?service=git-upload-pack").read()
+        self.assertNotIn("Authorization", self.upstream.seen[-1][2])
+
+    def test_a_repository_that_was_renamed_is_read_through_the_proxy_too(self):
+        r = self.send("GET", "/github/old/app/info/refs?service=git-upload-pack")
+        self.assertEqual((r.status, r.getheader("Location")), (301, f"http://127.0.0.1:{self.s.PORT}/github/me/new/info/refs?service=git-upload-pack"))
+
+    def test_nothing_else_is_let_out(self):
+        for method, path in (("GET", "/github/me/app/info/refs?service=git-receive-pack"), ("POST", "/github/me/app/git-receive-pack"), ("GET", "/github/user"),
+                             ("GET", "/github/../app/info/refs?service=git-upload-pack"), ("POST", "/github/me/app/info/refs?service=git-upload-pack"),
+                             ("POST", "/anthropic/v1/files"), ("GET", "/anthropic/v1/organizations/me"), ("POST", "/anthropic/v1/messages/../files"),
+                             ("GET", "https://example.org/"), ("GET", "/")):
+            self.assertEqual(self.send(method, path, b"" if method == "POST" else None).status, 403, path)
+        self.assertEqual(self.send("POST", "/anthropic/v1/messages", None, **{"Content-Length": "999999999"}).status, 403)
+        self.assertEqual((self.hosts, self.upstream.seen), ([], []))
 
 
 class GettingOut(Secure):
