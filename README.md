@@ -15,6 +15,7 @@ My [Herdr](https://herdr.dev) mods, shared by every machine I run Herdr on.
 | `tests/sync-mods/` | checks what `sync-mods.sh` copies, deletes and leaves alone, and which removed mods it lists |
 | `tests/smoke/` | checks every mod: `mod.json` is valid and every JavaScript file parses |
 | `tests/support/` | the loader the Node tests use to run a mod's pure functions without Herdr, and the sandbox the installer tests run in |
+| `bench/` | measures on tasks of this repo whether a Claude Code plugin saves tokens, with the result for ponytail |
 | `sync-mods.sh` | copies `mods/` into Herdr's mods folder on this machine |
 | `scripts/copy-herdr-notice.sh` | copies Herdr Desktop's LICENSE (hash-checked) and writes the notices of the mods that carry its code |
 
