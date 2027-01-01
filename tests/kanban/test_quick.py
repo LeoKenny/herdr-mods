@@ -11,6 +11,7 @@ from test_accept import git
 from test_kanban import A, B, kanban
 from test_needs import STOP, Needs
 
+PINNED = {"ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5", "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-5", "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-5-5"}
 SETUPS = json.dumps({"look": {"model": "sonnet", "effort": "medium", "mode": "auto"}, "work": {"model": "task", "effort": "task", "mode": "auto"}})
 QUESTION = {"hook_event_name": "PreToolUse", "tool_name": "AskUserQuestion", "tool_input": {"questions": [{"question": "Red or blue?"}]}}
 AGREED = {"hook_event_name": "PostToolUse", "tool_name": "AskUserQuestion", "tool_response": {"answers": {kanban.AGREE_QUESTION: kanban.AGREE_ANSWER}}}
@@ -82,11 +83,13 @@ class FullSetup(Needs):
             self.assertIn(want, run)
         settings = json.loads(kanban.LEAN[0].removeprefix("--settings="))
         self.assertTrue(settings["disableBundledSkills"] and settings["disableClaudeAiConnectors"])
+        self.assertEqual(settings["env"], PINNED)
         self.assertTrue(run[-1].startswith("Do card #2"), "the message stays last")
 
     def test_a_card_with_the_full_setup_has_everything(self):
         run = self.start("--full")
-        self.assertFalse([x for x in run if x.startswith("--settings") or x == "--no-chrome"])
+        self.assertEqual([x for x in run if x.startswith("--settings") or x == "--no-chrome"], kanban.FULL)
+        self.assertEqual(json.loads(kanban.FULL[0].removeprefix("--settings=")), {"env": PINNED}, "only the versions of the models")
 
     def test_resumed_it_follows_the_card_as_it_is_then(self):
         self.start()
@@ -98,7 +101,7 @@ class FullSetup(Needs):
                 kanban.go_on(kanban.Store(self.boards, launches=False), "sp1", 2, "go on", {})
             run = [str(x) for x in self.runs[-1]]
             self.assertIn(card["session"]["id"], run)
-            self.assertEqual(kanban.LEAN[0] in run and kanban.LEAN[1] in run, lean, flag)
+            self.assertEqual([x for x in run if x.startswith("--settings") or x == "--no-chrome"], kanban.LEAN if lean else kanban.FULL, flag)
 
     def test_the_session_and_the_user_switch_it(self):
         self.linked("ideas")

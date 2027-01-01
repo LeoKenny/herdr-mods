@@ -5,8 +5,8 @@ const { test } = require("node:test");
 const assert = require("node:assert"); // loose: the loader runs modules in their own realm
 const { load, mod } = require("../support/load.cjs");
 
-const { chatNow, chatWidth, fit, agentArgv, AGENT_PROMPT, args, setupText, readSetup } =
-  load(mod("kanban", "board.js"), ["chatNow", "chatWidth", "fit", "agentArgv", "AGENT_PROMPT", "args", "setupText", "readSetup"]);
+const { chatNow, chatWidth, fit, agentArgv, FULL, AGENT_PROMPT, args, setupText, readSetup } =
+  load(mod("kanban", "board.js"), ["chatNow", "chatWidth", "fit", "agentArgv", "FULL", "AGENT_PROMPT", "args", "setupText", "readSetup"]);
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const SPACE = { id: "sp1", machine: null, folder: "/w" };
 const claude = (address, more = {}) => ({ address, argv: ["claude", "--session-id", "a"], state: "live", status: null, ...more });
@@ -62,7 +62,7 @@ test("how Claude is started: its settings, no tools that change files, and its i
   const argv = plain(agentArgv({ session: "a", resume: false, setup }));
   assert.deepEqual(argv.slice(0, 3), ["claude", "--session-id", "a"]);
   for (const x of ["--model=sonnet", "--permission-mode=auto", "--disallowedTools=Edit,Write,NotebookEdit", `--append-system-prompt=${AGENT_PROMPT}`]) assert.ok(argv.includes(x), x);
-  assert.ok(!argv.some((x) => x.startsWith("--settings") || x === "--no-chrome"), "it keeps its skills and connectors");
+  assert.deepEqual(argv.filter((x) => x.startsWith("--settings") || x === "--no-chrome"), plain(FULL), "it keeps its skills and connectors");
   assert.deepEqual(plain(agentArgv({ session: "a", resume: true, setup })).slice(0, 3), ["claude", "--resume", "a"]);
 });
 

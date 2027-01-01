@@ -134,6 +134,9 @@ when it next changes the card.
 - `LEAN` (in `board.js` and in the command; a test compares them) is what `claudeArgv()` and `open_session()` add unless
   the card has `full`: `--settings` with the settings as JSON, so that no file has to be on the card's machine, and
   `--no-chrome`. `--settings` is merged with the user's own. `agentArgv()` passes `full`, so the Kanban agent has it all.
+- `MODEL_ENV` (in both too) is the version that Opus, Sonnet and Haiku mean: `ANTHROPIC_DEFAULT_*_MODEL` in the `env` of
+  that same `--settings`, because Claude Code reads only one. With `full` it is all there is (`FULL`); `chat_argv()` takes
+  it from `LEAN`. To change a version, change both files, and check the id with `claude -p --model ID hi`.
 - Why: each start writes its skill descriptions and connectors to the cache again, 11-12k tokens of about 34k
   (measured with Claude Code 2.1.357 in card #23). Check with `/context` in a new session after a Claude Code update.
 - The switch is read at each start and resume; nothing on the link says how a running session was started.
