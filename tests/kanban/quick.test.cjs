@@ -8,7 +8,7 @@ const path = require("node:path");
 const { load, mod } = require("../support/load.cjs");
 
 const b = load(mod("kanban", "board.js"), ["args", "setupFrom", "withSetup", "forCard", "setupText", "optionsOf", "SETUP", "STATES", "looking", "quickPending", "quickSetups",
-  "canQuick", "canSecure", "stateOn", "lookTask", "claudeArgv", "LEAN", "sameFolder", "waitText", "noteOf", "place", "workedBefore", "startHow", "startAs"]);
+  "canQuick", "canSecure", "stateOn", "lookTask", "claudeArgv", "LEAN", "FULL", "sameFolder", "waitText", "noteOf", "place", "workedBefore", "startHow", "startAs"]);
 const plain = (x) => JSON.parse(JSON.stringify(x));
 const card = (id, column, more = {}) => ({ id, column, title: `card ${id}`, description: "", project: "/w", checklist: [], history: [{ from: null, to: column }], session: null, needs: [], ...more });
 const FIXED = { model: "opus", effort: "medium", mode: "" };
@@ -78,11 +78,11 @@ with tempfile.TemporaryDirectory() as app:
     for saved in json.loads(sys.argv[2]):
         with open(os.path.join(app, "shared.json"), "w") as f: json.dump({"kanban.setup": saved}, f)
         out.append([k.read_setup(None), k.read_quick(None)])
-print(json.dumps([out, k.look_task({"id": 7, "title": "a"}), k.LEAN]))`;
+print(json.dumps([out, k.look_task({"id": 7, "title": "a"}), k.LEAN, k.FULL]))`;
   const python = JSON.parse(execFileSync("python3", ["-I", "-c", code, path.join(__dirname, "../../services/kanban/kanban"), JSON.stringify(all)], { encoding: "utf8" }));
   const clean = (setup) => Object.fromEntries(Object.entries(setup).filter(([, v]) => v));
   const mine = all.map((s) => { const q = b.quickSetups(b.setupFrom(s, "quick"), b.setupFrom(s, "work")); return [clean(b.setupFrom(s, "work")), { look: clean(q.look), work: clean(q.work) }]; });
-  assert.deepEqual(python, plain([mine, b.lookTask({ id: 7, title: "a" }), b.LEAN]));
+  assert.deepEqual(python, plain([mine, b.lookTask({ id: 7, title: "a" }), b.LEAN, b.FULL]));
 });
 
 test("a card can be made secure until its work begins", () => {

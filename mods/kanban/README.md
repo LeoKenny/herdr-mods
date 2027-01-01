@@ -143,6 +143,8 @@ choice in the plan, and can change it in the open card (**Model and effort**).
   there before it existed.
 - A fixed model or effort that you choose there is used for every card instead. The open card says so.
 - A card without a choice of its own uses your Claude Code settings.
+- Opus, Sonnet and Haiku are **version 5.5** in every session that Kanban starts: for cards, the Kanban agent and the chats
+  of issues, also with the model on Default. Fable, and the sessions you start yourself, have the version that Claude Code chooses.
 
 ## Lean sessions and the full setup
 

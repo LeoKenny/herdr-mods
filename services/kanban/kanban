@@ -1468,10 +1468,15 @@ def accept_again(store, space, card_id):
 
 NOT_MET = {"met": False, "base": False, "back": False, "due": False, "told": False}
 SETUP_FLAGS = {"model": "--model", "effort": "--effort", "mode": "--permission-mode"}
+# The versions that Opus, Sonnet and Haiku mean in every session that Kanban starts, also where the model is "Default" and in
+# subagents; other sessions of the user keep Claude Code's own. The mod has the same: MODEL_ENV in board.js.
+MODEL_ENV = {"ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-5", "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-5",
+             "ANTHROPIC_DEFAULT_HAIKU_MODEL": "claude-haiku-5-5"}
 # A card's sessions start without what few of them use: each start writes its descriptions to the cache again. The
-# user's own skills stay. A card with `full` has everything. The mod has the same: LEAN in board.js.
+# user's own skills stay. A card with `full` has everything: FULL. The mod has the same two in board.js.
 LEAN = ["--settings=" + json.dumps({"disableBundledSkills": True, "syncClaudeAiSkills": False, "syncClaudeAiPlugins": False,
-                                    "disableClaudeAiConnectors": True, "enableArtifact": False}, separators=(",", ":")), "--no-chrome"]
+                                    "disableClaudeAiConnectors": True, "enableArtifact": False, "env": MODEL_ENV}, separators=(",", ":")), "--no-chrome"]
+FULL = ["--settings=" + json.dumps({"env": MODEL_ENV}, separators=(",", ":"))]
 # What a card's session does without asking: its command, and looking at the images of cards.
 ALLOWED = "--allowedTools=Bash(kanban),Bash(kanban *),Read(~/.config/herdr-app/data/kanban/images/**)"
 START_LASTS = 180  # seconds; a start that takes longer was cut off
@@ -3582,7 +3587,7 @@ def open_session(store, space, card_id, session, folder, setup, task, resume=Fal
     """Opens Claude for a card in a new tab, and waits until it is there."""
     claude = ["claude", "--resume" if resume else "--session-id", session, ALLOWED,
               *[f"{flag}={setup[k]}" for k, flag in SETUP_FLAGS.items() if setup.get(k)],
-              *([] if full else LEAN), *(["--disallowedTools=Edit,Write,NotebookEdit"] if look else []),
+              *(FULL if full else LEAN), *(["--disallowedTools=Edit,Write,NotebookEdit"] if look else []),
               *([f"--worktree={worktree}"] if worktree and not resume else []), task]
     board = store.load(space)
     card = card_of(board, card_id) or {}

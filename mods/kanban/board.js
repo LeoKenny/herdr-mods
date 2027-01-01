@@ -339,17 +339,22 @@ export const forCard = (setup, card) => ({ ...setup,
 export const setupText = (setup) =>
   SETUP.flatMap((part) => (setup[part.key] ? [optionsOf("work", part).find(([value]) => value === setup[part.key])[1]] : [])).join(" · ") || "Default";
 
+// The versions that Opus, Sonnet and Haiku mean in every session that Kanban starts, also where the model is "Default" and
+// in subagents; other sessions of the user keep Claude Code's own. The command has the same: MODEL_ENV there.
+const MODEL_ENV = { ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-opus-5-5", ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-sonnet-5-5",
+  ANTHROPIC_DEFAULT_HAIKU_MODEL: "claude-haiku-5-5" };
 // A card's sessions start without what few of them use: each start writes its descriptions to the cache again.
-// The user's own skills stay. A card with `full` has everything. The command has the same: LEAN there.
+// The user's own skills stay. A card with `full` has everything: FULL. The command has the same two.
 export const LEAN = ["--settings=" + JSON.stringify({ disableBundledSkills: true, syncClaudeAiSkills: false, syncClaudeAiPlugins: false,
-  disableClaudeAiConnectors: true, enableArtifact: false }), "--no-chrome"];
+  disableClaudeAiConnectors: true, enableArtifact: false, env: MODEL_ENV }), "--no-chrome"];
+export const FULL = ["--settings=" + JSON.stringify({ env: MODEL_ENV })];
 
 // `claude` for a card: a new conversation with a known id, or the one it had. Only the card's own
 // command and looking at the images of cards are allowed without asking.
 export const claudeArgv = ({ session, resume, setup, worktree, look, full }) => [
   "claude", resume ? "--resume" : "--session-id", session, "--allowedTools=Bash(kanban),Bash(kanban *),Read(~/.config/herdr-app/data/kanban/images/**)",
   ...SETUP.flatMap(({ key, flag }) => (setup[key] ? [`${flag}=${setup[key]}`] : [])),
-  ...(full ? [] : LEAN),
+  ...(full ? FULL : LEAN),
   ...(look ? ["--disallowedTools=Edit,Write,NotebookEdit"] : []),
   ...(worktree && !resume ? [`--worktree=${worktree}`] : []),
 ];

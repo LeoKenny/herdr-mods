@@ -353,6 +353,8 @@ class Session(ChatCase):
         self.bring()
         claude = self.argv()[1]
         self.assertEqual([x for x in claude if x.startswith(("--model", "--effort", "--permission-mode"))], ["--permission-mode=dontAsk", "--model=opus", "--effort=high"])
+        settings = [json.loads(x.removeprefix("--settings=")) for x in claude if x.startswith("--settings=")]
+        self.assertEqual([s["env"] for s in settings], [kanban.MODEL_ENV])
 
     def test_the_board_never_takes_it_for_the_cards_session(self):
         self.bring()
